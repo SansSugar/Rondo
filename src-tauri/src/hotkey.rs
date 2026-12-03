@@ -1,0 +1,609 @@
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use crate::config::GlobalHotkeyConfig;
+
+/// 单项系统全局热键注册状态。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalHotkeyEntryStatus {
+    pub action: String,
+    pub combo: String,
+    pub registered: bool,
+    pub conflict: bool,
+    pub error: Option<String>,
+}
+
+/// 录制阶段单次热键探测结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalHotkeyProbeResult {
+    pub combo: String,
+    pub available: bool,
+    pub conflict: bool,
+    pub reason: Option<String>,
+}
+
+fn action_display_name(action: &str) -> &'static str {
+    match action {
+        "playPause" => "播放 / 暂停",
+        "previous" => "上一曲",
+        "next" => "下一曲",
+        "volumeUp" => "音量增加",
+        "volumeDown" => "音量减少",
+        _ => "其他热键",
+    }
+}
+
+/// 将标准按键组合字符串（如 `"Ctrl + Alt + Space"`）解析为 Win32 `(modifiers_bits, vk)`。
+/// 当主键为非功能键/非媒体键时，强制要求至少包含 `Ctrl`、`Alt` 或 `Shift` 修饰键。
+pub fn parse_hotkey_combo(combo: &str) -> Result<(u32, u32), String> {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return Err("热键组合不能为空".to_string());
+    }
+
+    const MOD_ALT_BIT: u32 = 0x0001;
+    const MOD_CTRL_BIT: u32 = 0x0002;
+    const MOD_SHIFT_BIT: u32 = 0x0004;
+    const MOD_NOREPEAT_BIT: u32 = 0x4000;
+
+    let mut mods: u32 = 0;
+    let mut main_key: Option<&str> = None;
+
+    for raw_part in trimmed.split('+') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return Err(format!("无效的热键格式: {combo}"));
+        }
+        if part.eq_ignore_ascii_case("Ctrl") || part.eq_ignore_ascii_case("Control") {
+            mods |= MOD_CTRL_BIT;
+        } else if part.eq_ignore_ascii_case("Alt") {
+            mods |= MOD_ALT_BIT;
+        } else if part.eq_ignore_ascii_case("Shift") {
+            mods |= MOD_SHIFT_BIT;
+        } else if main_key.is_some() {
+            return Err(format!("热键包含多个主键: {combo}"));
+        } else {
+            main_key = Some(part);
+        }
+    }
+
+    let key = main_key.ok_or_else(|| format!("缺少主键: {combo}"))?;
+    let (vk, allow_without_mod) = parse_main_key_vk(key)?;
+
+    if mods == 0 && !allow_without_mod {
+        return Err("全局热键须包含 Ctrl / Alt / Shift 修饰键".to_string());
+    }
+
+    Ok((mods | MOD_NOREPEAT_BIT, vk))
+}
+
+fn parse_main_key_vk(key: &str) -> Result<(u32, bool), String> {
+    let upper = key.trim().to_ascii_uppercase();
+    if upper.len() == 1 {
+        let ch = upper.as_bytes()[0];
+        if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+            return Ok((ch as u32, false));
+        }
+    }
+
+    if let Some(rest) = upper.strip_prefix('F') {
+        if let Ok(num) = rest.parse::<u32>() {
+            if (1..=12).contains(&num) {
+                return Ok((0x70 + (num - 1), true));
+            }
+        }
+    }
+
+    match upper.as_str() {
+        "SPACE" => Ok((0x20, false)),
+        "LEFT" => Ok((0x25, false)),
+        "UP" => Ok((0x26, false)),
+        "RIGHT" => Ok((0x27, false)),
+        "DOWN" => Ok((0x28, false)),
+        "HOME" => Ok((0x24, false)),
+        "END" => Ok((0x23, false)),
+        "PAGEUP" => Ok((0x21, false)),
+        "PAGEDOWN" => Ok((0x22, false)),
+        "MEDIAPLAYPAUSE" => Ok((0xB3, true)),
+        "MEDIANEXTTRACK" => Ok((0xB0, true)),
+        "MEDIAPREVTRACK" => Ok((0xB1, true)),
+        "MEDIASTOP" => Ok((0xB2, true)),
+        _ => Err(format!("不支持的按键名: {key}")),
+    }
+}
+
+fn build_action_entries(config: &GlobalHotkeyConfig) -> [(&'static str, i32, &str); 5] {
+    [
+        ("playPause", 1, config.play_pause.as_str()),
+        ("previous", 2, config.previous.as_str()),
+        ("next", 3, config.next.as_str()),
+        ("volumeUp", 4, config.volume_up.as_str()),
+        ("volumeDown", 5, config.volume_down.as_str()),
+    ]
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{mpsc, Arc};
+    use parking_lot::Mutex;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY,
+        WM_QUIT, WM_USER,
+    };
+
+    const WM_APP_SYNC: u32 = WM_APP + 1;
+    const WM_APP_PROBE: u32 = WM_APP + 2;
+    const PROBE_HOTKEY_ID: i32 = 99;
+    const WIN32_ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
+
+    fn classify_register_hotkey_error(err: &windows::core::Error) -> (bool, String) {
+        let code = err.code().0 as u32;
+        if (code & 0xFFFF) == WIN32_ERROR_HOTKEY_ALREADY_REGISTERED {
+            (true, "该组合键已被 Windows 或其他应用占用".to_string())
+        } else {
+            (false, format!("系统注册失败 (错误码 0x{code:08X})"))
+        }
+    }
+
+    struct SharedState {
+        enabled: bool,
+        suspended: bool,
+        config: GlobalHotkeyConfig,
+        statuses: Vec<GlobalHotkeyEntryStatus>,
+        pending_ack: Option<mpsc::Sender<Vec<GlobalHotkeyEntryStatus>>>,
+        pending_probe: Option<(String, mpsc::Sender<GlobalHotkeyProbeResult>)>,
+    }
+
+    pub struct GlobalHotkeyManager {
+        thread_id: u32,
+        shared: Arc<Mutex<SharedState>>,
+        thread_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    }
+
+    impl GlobalHotkeyManager {
+        pub fn new(app: AppHandle, enabled: bool, config: GlobalHotkeyConfig) -> Self {
+            let shared = Arc::new(Mutex::new(SharedState {
+                enabled,
+                suspended: false,
+                config,
+                statuses: Vec::new(),
+                pending_ack: None,
+                pending_probe: None,
+            }));
+
+            let (ready_tx, ready_rx) = mpsc::channel::<u32>();
+            let shared_worker = shared.clone();
+
+            let handle = std::thread::Builder::new()
+                .name("rondo-global-hotkey".to_string())
+                .spawn(move || {
+                    unsafe {
+                        // 强制初始化 Win32 线程消息队列，确保外部 PostThreadMessageW 立即可用
+                        let mut dummy = MSG::default();
+                        let _ = PeekMessageW(&mut dummy, None, WM_USER, WM_USER, PM_NOREMOVE);
+                    }
+                    let tid = unsafe { GetCurrentThreadId() };
+
+                    let initial_statuses = {
+                        let st = shared_worker.lock();
+                        apply_registrations(st.enabled && !st.suspended, &st.config)
+                    };
+                    shared_worker.lock().statuses = initial_statuses;
+                    let _ = ready_tx.send(tid);
+
+                    let mut msg = MSG::default();
+                    unsafe {
+                        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                            match msg.message {
+                                WM_HOTKEY => {
+                                    let is_active = {
+                                        let st = shared_worker.lock();
+                                        st.enabled && !st.suspended
+                                    };
+                                    if is_active {
+                                        if let Some(action) = id_to_action(msg.wParam.0 as i32) {
+                                            let _ = app.emit("player://hotkey-action", action);
+                                        }
+                                    }
+                                }
+                                WM_APP_SYNC => {
+                                    let (active, cfg_snapshot, ack_tx) = {
+                                        let mut st = shared_worker.lock();
+                                        (
+                                            st.enabled && !st.suspended,
+                                            st.config.clone(),
+                                            st.pending_ack.take(),
+                                        )
+                                    };
+                                    let statuses = apply_registrations(active, &cfg_snapshot);
+                                    shared_worker.lock().statuses = statuses.clone();
+                                    if let Some(tx) = ack_tx {
+                                        let _ = tx.send(statuses);
+                                    }
+                                }
+                                WM_APP_PROBE => {
+                                    let probe_req = {
+                                        let mut st = shared_worker.lock();
+                                        st.pending_probe.take()
+                                    };
+                                    if let Some((combo, tx)) = probe_req {
+                                        let result = probe_registration(&combo);
+                                        let _ = tx.send(result);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    unregister_all();
+                })
+                .expect("failed to spawn global hotkey thread");
+
+            let thread_id = ready_rx.recv().unwrap_or(0);
+
+            Self {
+                thread_id,
+                shared,
+                thread_handle: Mutex::new(Some(handle)),
+            }
+        }
+
+        pub fn sync(&self, enabled: bool, config: GlobalHotkeyConfig) -> Vec<GlobalHotkeyEntryStatus> {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            {
+                let mut st = self.shared.lock();
+                st.enabled = enabled;
+                st.config = config;
+                st.pending_ack = Some(ack_tx);
+            }
+            if self.thread_id != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        self.thread_id,
+                        WM_APP_SYNC,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            ack_rx
+                .recv_timeout(std::time::Duration::from_millis(800))
+                .unwrap_or_else(|_| self.status())
+        }
+
+        pub fn recheck(&self) -> Vec<GlobalHotkeyEntryStatus> {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            {
+                let mut st = self.shared.lock();
+                st.pending_ack = Some(ack_tx);
+            }
+            if self.thread_id != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        self.thread_id,
+                        WM_APP_SYNC,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            ack_rx
+                .recv_timeout(std::time::Duration::from_millis(800))
+                .unwrap_or_else(|_| self.status())
+        }
+
+        pub fn probe(&self, combo: &str) -> GlobalHotkeyProbeResult {
+            let trimmed = combo.trim().to_string();
+            if let Err(err) = parse_hotkey_combo(&trimmed) {
+                return GlobalHotkeyProbeResult {
+                    combo: trimmed,
+                    available: false,
+                    conflict: false,
+                    reason: Some(err),
+                };
+            }
+            let (ack_tx, ack_rx) = mpsc::channel();
+            {
+                let mut st = self.shared.lock();
+                st.pending_probe = Some((trimmed.clone(), ack_tx));
+            }
+            if self.thread_id != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        self.thread_id,
+                        WM_APP_PROBE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            ack_rx
+                .recv_timeout(std::time::Duration::from_millis(800))
+                .unwrap_or(GlobalHotkeyProbeResult {
+                    combo: trimmed,
+                    available: false,
+                    conflict: false,
+                    reason: Some("热键检测超时，请稍后重试".to_string()),
+                })
+        }
+
+        pub fn set_suspended(&self, suspended: bool) -> Vec<GlobalHotkeyEntryStatus> {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            {
+                let mut st = self.shared.lock();
+                if st.suspended == suspended {
+                    return st.statuses.clone();
+                }
+                st.suspended = suspended;
+                st.pending_ack = Some(ack_tx);
+            }
+            if self.thread_id != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        self.thread_id,
+                        WM_APP_SYNC,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            ack_rx
+                .recv_timeout(std::time::Duration::from_millis(800))
+                .unwrap_or_else(|_| self.status())
+        }
+
+        pub fn status(&self) -> Vec<GlobalHotkeyEntryStatus> {
+            self.shared.lock().statuses.clone()
+        }
+
+        pub fn shutdown(&self) {
+            if self.thread_id != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
+            if let Some(handle) = self.thread_handle.lock().take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn id_to_action(id: i32) -> Option<&'static str> {
+        match id {
+            1 => Some("playPause"),
+            2 => Some("previous"),
+            3 => Some("next"),
+            4 => Some("volumeUp"),
+            5 => Some("volumeDown"),
+            _ => None,
+        }
+    }
+
+    fn unregister_all() {
+        for id in 1..=5 {
+            unsafe {
+                let _ = UnregisterHotKey(None, id);
+            }
+        }
+    }
+
+    fn probe_registration(combo: &str) -> GlobalHotkeyProbeResult {
+        let trimmed = combo.trim();
+        match parse_hotkey_combo(trimmed) {
+            Ok((mods, vk)) => {
+                let res = unsafe {
+                    RegisterHotKey(None, PROBE_HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk)
+                };
+                match res {
+                    Ok(()) => {
+                        unsafe {
+                            let _ = UnregisterHotKey(None, PROBE_HOTKEY_ID);
+                        }
+                        GlobalHotkeyProbeResult {
+                            combo: trimmed.to_string(),
+                            available: true,
+                            conflict: false,
+                            reason: None,
+                        }
+                    }
+                    Err(err) => {
+                        let (conflict, reason) = classify_register_hotkey_error(&err);
+                        GlobalHotkeyProbeResult {
+                            combo: trimmed.to_string(),
+                            available: false,
+                            conflict,
+                            reason: Some(reason),
+                        }
+                    }
+                }
+            }
+            Err(err) => GlobalHotkeyProbeResult {
+                combo: trimmed.to_string(),
+                available: false,
+                conflict: false,
+                reason: Some(err),
+            },
+        }
+    }
+
+    fn apply_registrations(active: bool, config: &GlobalHotkeyConfig) -> Vec<GlobalHotkeyEntryStatus> {
+        unregister_all();
+        let entries = build_action_entries(config);
+        let mut results = Vec::with_capacity(entries.len());
+        let mut seen_combos: HashMap<(u32, u32), &str> = HashMap::new();
+
+        for (action, id, combo) in entries {
+            let trimmed = combo.trim();
+            if !active || trimmed.is_empty() {
+                results.push(GlobalHotkeyEntryStatus {
+                    action: action.to_string(),
+                    combo: trimmed.to_string(),
+                    registered: false,
+                    conflict: false,
+                    error: None,
+                });
+                continue;
+            }
+
+            match parse_hotkey_combo(trimmed) {
+                Ok((mods, vk)) => {
+                    if let Some(prev_action) = seen_combos.get(&(mods, vk)) {
+                        results.push(GlobalHotkeyEntryStatus {
+                            action: action.to_string(),
+                            combo: trimmed.to_string(),
+                            registered: false,
+                            conflict: true,
+                            error: Some(format!("与「{}」热键重复", action_display_name(prev_action))),
+                        });
+                        continue;
+                    }
+                    seen_combos.insert((mods, vk), action);
+
+                    let res = unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods), vk) };
+                    match res {
+                        Ok(()) => results.push(GlobalHotkeyEntryStatus {
+                            action: action.to_string(),
+                            combo: trimmed.to_string(),
+                            registered: true,
+                            conflict: false,
+                            error: None,
+                        }),
+                        Err(err) => {
+                            let (conflict, msg) = classify_register_hotkey_error(&err);
+                            tracing::warn!("注册全局热键失败 ({action} = {trimmed}): {err}");
+                            results.push(GlobalHotkeyEntryStatus {
+                                action: action.to_string(),
+                                combo: trimmed.to_string(),
+                                registered: false,
+                                conflict,
+                                error: Some(msg),
+                            });
+                        }
+                    }
+                }
+                Err(err) => results.push(GlobalHotkeyEntryStatus {
+                    action: action.to_string(),
+                    combo: trimmed.to_string(),
+                    registered: false,
+                    conflict: false,
+                    error: Some(err),
+                }),
+            }
+        }
+
+        results
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    use super::*;
+    use parking_lot::Mutex;
+
+    pub struct GlobalHotkeyManager {
+        statuses: Mutex<Vec<GlobalHotkeyEntryStatus>>,
+    }
+
+    impl GlobalHotkeyManager {
+        pub fn new(_app: AppHandle, _enabled: bool, config: GlobalHotkeyConfig) -> Self {
+            let statuses = build_action_entries(&config)
+                .into_iter()
+                .map(|(action, _, combo)| GlobalHotkeyEntryStatus {
+                    action: action.to_string(),
+                    combo: combo.trim().to_string(),
+                    registered: false,
+                    conflict: false,
+                    error: None,
+                })
+                .collect();
+            Self {
+                statuses: Mutex::new(statuses),
+            }
+        }
+
+        pub fn sync(&self, _enabled: bool, config: GlobalHotkeyConfig) -> Vec<GlobalHotkeyEntryStatus> {
+            let next: Vec<_> = build_action_entries(&config)
+                .into_iter()
+                .map(|(action, _, combo)| GlobalHotkeyEntryStatus {
+                    action: action.to_string(),
+                    combo: combo.trim().to_string(),
+                    registered: false,
+                    conflict: false,
+                    error: None,
+                })
+                .collect();
+            *self.statuses.lock() = next.clone();
+            next
+        }
+
+        pub fn recheck(&self) -> Vec<GlobalHotkeyEntryStatus> {
+            self.status()
+        }
+
+        pub fn probe(&self, combo: &str) -> GlobalHotkeyProbeResult {
+            let trimmed = combo.trim().to_string();
+            match parse_hotkey_combo(&trimmed) {
+                Ok(_) => GlobalHotkeyProbeResult {
+                    combo: trimmed,
+                    available: true,
+                    conflict: false,
+                    reason: None,
+                },
+                Err(err) => GlobalHotkeyProbeResult {
+                    combo: trimmed,
+                    available: false,
+                    conflict: false,
+                    reason: Some(err),
+                },
+            }
+        }
+
+        pub fn set_suspended(&self, _suspended: bool) -> Vec<GlobalHotkeyEntryStatus> {
+            self.status()
+        }
+
+        pub fn status(&self) -> Vec<GlobalHotkeyEntryStatus> {
+            self.statuses.lock().clone()
+        }
+
+        pub fn shutdown(&self) {}
+    }
+}
+
+pub use imp::GlobalHotkeyManager;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_hotkey_combo_valid() {
+        assert_eq!(parse_hotkey_combo("Ctrl + Alt + Space"), Ok((0x4003, 0x20)));
+        assert_eq!(parse_hotkey_combo("ctrl+alt+left"), Ok((0x4003, 0x25)));
+        assert_eq!(parse_hotkey_combo("Shift + F9"), Ok((0x4004, 0x78)));
+        assert_eq!(parse_hotkey_combo("F8"), Ok((0x4000, 0x77)));
+        assert_eq!(parse_hotkey_combo("MediaPlayPause"), Ok((0x4000, 0xB3)));
+        assert_eq!(parse_hotkey_combo("Ctrl + Shift + A"), Ok((0x4006, 0x41)));
+    }
+
+    #[test]
+    fn test_parse_hotkey_combo_rejects_unmodified_global_keys() {
+        assert!(parse_hotkey_combo("Space").is_err());
+        assert!(parse_hotkey_combo("Left").is_err());
+        assert!(parse_hotkey_combo("A").is_err());
+        assert!(parse_hotkey_combo("").is_err());
+        assert!(parse_hotkey_combo("Ctrl +").is_err());
+        assert!(parse_hotkey_combo("Ctrl + Alt").is_err());
+        assert!(parse_hotkey_combo("Ctrl + UnknownKey").is_err());
+    }
+}

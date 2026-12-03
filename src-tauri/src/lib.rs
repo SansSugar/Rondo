@@ -1,0 +1,622 @@
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use parking_lot::Mutex;
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, WebviewUrl, WebviewWindowBuilder,
+};
+
+pub mod app_paths;
+pub mod audio;
+pub mod config;
+pub mod file_associations;
+pub mod hotkey;
+pub mod ipc;
+pub mod library;
+pub mod windows_integration;
+
+use app_paths::{resolve_app_paths, AppPaths};
+use audio::{backend_str_to_code, AudioEngine};
+use config::ConfigManager;
+use hotkey::GlobalHotkeyManager;
+use ipc::{
+    add_track_to_playlist, add_tracks_to_playlist, adjust_track_lyric_offset, apply_file_associations, batch_set_tracks_favorite,
+    bind_track_cover_dialog, bind_track_lyric_dialog, clean_missing_tracks, clear_file_associations, clear_playlist_tracks, clear_recent_tracks,
+    create_library_playlist, cycle_ab_repeat, delete_library_playlist, export_playlist_to_m3u8, extract_track_cover,
+    fetch_and_apply_online_cover, fetch_and_apply_online_lyric, get_app_config, get_app_runtime_info, get_audio_output_status,
+    get_file_association_status, get_global_hotkey_status, get_library_playlists,
+    get_library_tracks, get_monitored_folders, get_player_snapshot, get_playlist_tracks, get_recent_tracks, get_track_lyrics, get_track_waveform,
+    list_audio_output_devices, load_library_track_into_engine, open_data_directory, open_windows_default_apps, pause_track, pick_folder, play_library_track, play_track,
+    preload_next_library_track, probe_global_hotkey, recheck_global_hotkeys, reconfigure_audio_output, remove_monitored_folder, remove_recent_tracks,
+    remove_track_from_playlist, remove_tracks_from_playlist, rename_library_playlist, reorder_playlist_tracks, reset_settings_config, resume_track,
+    reveal_track_in_explorer, scan_library_folder, search_online_metadata,
+    seek_track, set_eq_band, set_eq_enabled, set_eq_preset, set_gapless_playback, set_global_hotkeys_suspended,
+    set_replay_gain, set_track_muted, set_track_volume,
+    finish_lyric_window_drag, get_lyric_window_state, pull_out_to_desktop_lyric,
+    set_lyric_auto_hide_fullscreen, set_lyric_window_always_on_top, set_lyric_window_locked,
+    set_lyric_window_mode, set_lyric_window_visible, start_lyric_window_drag,
+    start_realtime_stream, stop_track, sync_global_hotkeys, take_pending_launch_tracks,
+    toggle_lyric_window, toggle_track_favorite,
+    update_dock_button_order, update_eq_config, update_library_sort_config, update_playback_session, update_settings_config,
+    AppAudioState, LyricWindowManager, StreamManager, TrayMenuHandles,
+};
+use library::models::Track;
+use library::scanner::{
+    extract_audio_paths_from_args, import_audio_paths, sync_monitored_folders_on_startup,
+};
+use library::LibraryDatabase;
+use windows_integration::WindowsIntegrationManager;
+
+#[tauri::command]
+fn app_minimize(window: tauri::Window) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn app_toggle_maximize(window: tauri::Window) {
+    if let Ok(is_max) = window.is_maximized() {
+        if is_max {
+            let _ = window.unmaximize();
+        } else {
+            let _ = window.maximize();
+        }
+    }
+}
+
+#[tauri::command]
+fn app_close(window: tauri::Window) {
+    // 关闭按钮仅隐藏至系统托盘以保持后台播放
+    let _ = window.hide();
+}
+
+fn persist_and_flush_on_exit(app: &tauri::AppHandle) {
+    if let Some(hotkey_mgr) = app.try_state::<GlobalHotkeyManager>() {
+        hotkey_mgr.shutdown();
+    }
+    if let Some(audio_state) = app.try_state::<AppAudioState>() {
+        let (track_id, pos_ms) = {
+            let eng = audio_state.engine.lock();
+            (eng.current_track_id(), eng.position_ms())
+        };
+        if let Some(tid) = track_id {
+            audio_state.config_mgr.update(|cfg| {
+                cfg.playback.last_track_id = Some(tid);
+                cfg.playback.last_position_ms = pos_ms;
+            });
+        }
+        audio_state.config_mgr.flush();
+        audio_state.win_integration.shutdown();
+    }
+}
+
+#[tauri::command]
+fn app_exit(app: tauri::AppHandle) {
+    persist_and_flush_on_exit(&app);
+    app.exit(0);
+}
+
+#[tauri::command]
+fn app_start_dragging(window: tauri::Window) {
+    let _ = window.start_dragging();
+}
+
+/// 唤醒并聚焦主窗口（用于单实例唤醒与系统托盘左键点击，仅展示不隐藏）。
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    if let Some(st) = app.try_state::<AppAudioState>() {
+        st.win_integration.resync_taskbar();
+    }
+}
+
+static PANIC_LOG_PATH: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+
+fn build_app_windows(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()> {
+    let webview_dir = &app_paths.webview_dir;
+
+    let main_window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        .title("Rondo")
+        .inner_size(980.0, 620.0)
+        .min_inner_size(840.0, 560.0)
+        .resizable(true)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .disable_drag_drop_handler()
+        .center()
+        .data_directory(webview_dir.clone())
+        .build()?;
+    let _ = main_window.set_shadow(false);
+
+    let _desktop_lyric = WebviewWindowBuilder::new(app, "desktop-lyric", WebviewUrl::default())
+        .title("Rondo 桌面/任务栏歌词")
+        .inner_size(440.0, 48.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .shadow(false)
+        .visible(false)
+        .data_directory(webview_dir.clone())
+        .build()?;
+
+    let _lyric_toolbar = WebviewWindowBuilder::new(app, "lyric-toolbar", WebviewUrl::default())
+        .title("Rondo 歌词悬浮控制栏")
+        .inner_size(236.0, 44.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .shadow(false)
+        .visible(false)
+        .data_directory(webview_dir.clone())
+        .build()?;
+
+    Ok(())
+}
+
+pub fn run() {
+    let fallback_panic_log = std::env::temp_dir().join("rondo_panic.log");
+    let panic_path_lock = PANIC_LOG_PATH.get_or_init(|| Mutex::new(fallback_panic_log));
+
+    std::panic::set_hook(Box::new(move |info| {
+        let err = format!("PANIC: {info}\n");
+        let log_file = panic_path_lock.lock().clone();
+        if let Some(parent) = log_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&log_file, err);
+        eprintln!("PANIC: {info}");
+    }));
+
+    tracing_subscriber::fmt::init();
+
+    tauri::Builder::default()
+        // 单实例插件须首位注册，检测到已有进程时唤醒既有窗口并转发命令行传入的外部音频文件
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            tracing::info!("检测到新实例启动，将已有实例窗口置顶唤醒");
+            show_main_window(app);
+            if let Some(audio_state) = app.try_state::<AppAudioState>() {
+                let args_slice = argv.get(1..).unwrap_or(&[]);
+                let cwd_path = std::path::Path::new(&cwd);
+                let audio_paths = extract_audio_paths_from_args(args_slice, Some(cwd_path));
+                if !audio_paths.is_empty() {
+                    let tracks = import_audio_paths(&audio_paths, &audio_state.db);
+                    if !tracks.is_empty() {
+                        let _ = app.emit("player://open-external-tracks", &tracks);
+                    }
+                }
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let app_paths = resolve_app_paths(app.handle());
+            std::fs::create_dir_all(&app_paths.data_dir)?;
+            std::fs::create_dir_all(&app_paths.webview_dir)?;
+            if let Some(lock) = PANIC_LOG_PATH.get() {
+                *lock.lock() = app_paths.panic_log_path();
+            }
+            app.manage(app_paths.clone());
+
+            let db_path = app_paths.db_path();
+            let config_path = app_paths.config_path();
+            let config_mgr = Arc::new(ConfigManager::new(config_path));
+            let mut startup_cfg = config_mgr.snapshot();
+
+            let req_backend_code = backend_str_to_code(&startup_cfg.settings.audio_backend);
+            let req_latency_ms = startup_cfg.settings.buffer_latency_ms;
+            let req_gapless = startup_cfg.settings.gapless_playback;
+            let req_device_id = startup_cfg.settings.audio_device_id.clone();
+
+            // 在独立线程按持久化输出配置初始化 miniaudio，避免干扰 Windows 主线程 STA COM 模式
+            let engine = match std::thread::spawn(move || {
+                AudioEngine::new_with_config(
+                    req_backend_code,
+                    req_latency_ms,
+                    req_gapless,
+                    req_device_id.as_deref(),
+                )
+            })
+            .join()
+            .unwrap()
+            {
+                Ok(e) => Arc::new(Mutex::new(e)),
+                Err(err) => {
+                    eprintln!("Failed to initialize audio engine: {err}");
+                    std::process::exit(1);
+                }
+            };
+
+            {
+                let status = engine.lock().output_status();
+                if status.exclusive_fallback
+                    || status.device_fallback
+                    || status.effective_backend != startup_cfg.settings.audio_backend
+                    || status.effective_device_id != startup_cfg.settings.audio_device_id
+                {
+                    tracing::warn!(
+                        "音频输出 {:?}/{:?} 初始化受限，已切换至 {} / {:?} (exclusive_fallback={}, device_fallback={})",
+                        startup_cfg.settings.audio_backend,
+                        startup_cfg.settings.audio_device_id,
+                        status.effective_backend,
+                        status.effective_device_id,
+                        status.exclusive_fallback,
+                        status.device_fallback
+                    );
+                    startup_cfg = config_mgr.update(|cfg| {
+                        cfg.settings.audio_backend = status.effective_backend.clone();
+                        cfg.settings.buffer_latency_ms = status.buffer_latency_ms;
+                        cfg.settings.audio_device_id = status.effective_device_id.clone();
+                    });
+                }
+            }
+
+            let db = match LibraryDatabase::new(&db_path) {
+                Ok(d) => Arc::new(d),
+                Err(err) => {
+                    eprintln!("Failed to initialize library database at {}: {err}", db_path.display());
+                    std::process::exit(1);
+                }
+            };
+
+            // 先于 WindowsIntegrationManager 创建全部 WebView 窗口并注入 data_directory，确保 HWND 就绪且缓存目录隔离
+            build_app_windows(app, &app_paths)?;
+
+            let win_integration = WindowsIntegrationManager::new(app.handle().clone());
+            let pending_launch_tracks: Arc<Mutex<Vec<Track>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut initial_integration_track: Option<(Track, u32, u32, bool)> = None;
+
+            let raw_cli_args: Vec<String> = std::env::args().skip(1).collect();
+            let current_dir = std::env::current_dir().ok();
+            let cli_audio_paths =
+                extract_audio_paths_from_args(&raw_cli_args, current_dir.as_deref());
+            let launch_tracks = if !cli_audio_paths.is_empty() {
+                import_audio_paths(&cli_audio_paths, &db)
+            } else {
+                Vec::new()
+            };
+
+            {
+                let mut eng = engine.lock();
+                eng.set_volume(startup_cfg.volume);
+                eng.set_muted(startup_cfg.muted);
+                eng.set_eq_enabled(startup_cfg.eq.enabled);
+                for (i, &gain) in startup_cfg.eq.bands.iter().enumerate() {
+                    eng.set_eq_band(i, gain);
+                }
+                eng.set_replay_gain(if startup_cfg.eq.replay_gain_enabled {
+                    -6.0
+                } else {
+                    0.0
+                });
+
+                if !launch_tracks.is_empty() {
+                    let first = &launch_tracks[0];
+                    match load_library_track_into_engine(&mut eng, first, None, true) {
+                        Ok(snap) => {
+                            *pending_launch_tracks.lock() = launch_tracks.clone();
+                            config_mgr.update(|cfg| {
+                                cfg.playback.last_track_id = Some(first.id);
+                                cfg.playback.last_position_ms = 0;
+                            });
+                            initial_integration_track =
+                                Some((first.clone(), snap.position_ms, snap.duration_ms, true));
+                        }
+                        Err(err) => {
+                            tracing::warn!("冷启动加载外部音频失败 ({}): {err}", first.file_path);
+                        }
+                    }
+                } else if let Some(track_id) = startup_cfg.playback.last_track_id {
+                    match db.get_track_by_id(track_id) {
+                        Ok(Some(track)) if std::path::Path::new(&track.file_path).is_file() => {
+                            match load_library_track_into_engine(
+                                &mut eng,
+                                &track,
+                                Some(startup_cfg.playback.last_position_ms),
+                                false,
+                            ) {
+                                Ok(snap) => {
+                                    initial_integration_track = Some((
+                                        track,
+                                        snap.position_ms,
+                                        snap.duration_ms,
+                                        false,
+                                    ));
+                                }
+                                Err(err) => {
+                                    tracing::warn!("启动恢复上次曲目失败 (id={track_id}): {err}");
+                                    config_mgr.update(|cfg| {
+                                        cfg.playback.last_track_id = None;
+                                        cfg.playback.last_position_ms = 0;
+                                    });
+                                }
+                            }
+                        }
+                        Ok(Some(track)) => {
+                            tracing::warn!("启动恢复跳过缺失文件: {}", track.file_path);
+                            config_mgr.update(|cfg| {
+                                cfg.playback.last_track_id = None;
+                                cfg.playback.last_position_ms = 0;
+                            });
+                        }
+                        Ok(None) => {
+                            tracing::warn!("启动恢复未找到曲目记录 (id={track_id})，清除失效断点");
+                            config_mgr.update(|cfg| {
+                                cfg.playback.last_track_id = None;
+                                cfg.playback.last_position_ms = 0;
+                            });
+                        }
+                        Err(err) => {
+                            tracing::warn!("启动查询上次曲目失败 (id={track_id}): {err}");
+                        }
+                    }
+                }
+            }
+
+            let stream_mgr = Arc::new(StreamManager::new());
+            let startup_scan_db = db.clone();
+            let audio_state = AppAudioState {
+                engine,
+                stream_mgr,
+                db: db.clone(),
+                config_mgr,
+                win_integration: win_integration.clone(),
+                pending_launch_tracks,
+                app_paths: app_paths.clone(),
+            };
+
+            app.manage(audio_state);
+
+            let startup_scan_app = app.handle().clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("startup-library-scan".to_string())
+                .spawn(move || {
+                    let summary = sync_monitored_folders_on_startup(&startup_scan_db);
+                    if summary.has_changes() {
+                        tracing::info!(
+                            "启动目录扫描完成：新增/更新 {} 条，移除 {} 条",
+                            summary.added_or_updated,
+                            summary.removed
+                        );
+                        let _ = startup_scan_app.emit("library://tracks-updated", ());
+                    }
+                })
+            {
+                tracing::warn!("启动目录扫描线程创建失败: {err}");
+            }
+
+            if let Some((ref track, pos_ms, dur_ms, is_playing)) = initial_integration_track {
+                let custom_cover = db
+                    .get_track_media_binding(track.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|(_, c)| c)
+                    .map(std::path::PathBuf::from);
+                win_integration.on_track_changed(track, pos_ms, dur_ms, is_playing, custom_cover);
+            }
+
+            let hotkey_mgr = GlobalHotkeyManager::new(
+                app.handle().clone(),
+                startup_cfg.settings.global_hotkeys_enabled,
+                startup_cfg.settings.global_hotkeys.clone(),
+            );
+            app.manage(hotkey_mgr);
+
+            let lyric_mgr = LyricWindowManager::new();
+            lyric_mgr.apply_initial_preferences(
+                &startup_cfg.settings.lyric_preferred_mode,
+                startup_cfg.settings.lyric_locked,
+                startup_cfg.settings.lyric_auto_hide_on_fullscreen,
+                startup_cfg.settings.desktop_lyric_always_on_top,
+            );
+            app.manage(lyric_mgr.clone());
+
+            let toggle_lyric_item =
+                MenuItem::with_id(app, "toggle_lyric", "开启悬浮歌词", true, None::<&str>)?;
+            let toggle_lock_item =
+                MenuItem::with_id(app, "toggle_lyric_lock", "锁定悬浮歌词", true, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let prev_item =
+                MenuItem::with_id(app, "prev_track", "上一首歌曲", true, None::<&str>)?;
+            let play_pause_item =
+                MenuItem::with_id(app, "play_pause", "播放 / 暂停", true, None::<&str>)?;
+            let next_item =
+                MenuItem::with_id(app, "next_track", "下一首歌曲", true, None::<&str>)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let exit_item = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
+
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &toggle_lyric_item,
+                    &toggle_lock_item,
+                    &sep1,
+                    &prev_item,
+                    &play_pause_item,
+                    &next_item,
+                    &sep2,
+                    &exit_item,
+                ],
+            )?;
+
+            lyric_mgr.bind_tray_handles(TrayMenuHandles {
+                toggle_lyric: toggle_lyric_item,
+                toggle_lock: toggle_lock_item,
+            });
+
+            let mut builder = TrayIconBuilder::new()
+                .tooltip("Rondo")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    match event.id.as_ref() {
+                        "prev_track" => {
+                            let _ = app.emit("player://control-action", "previous");
+                        }
+                        "play_pause" => {
+                            let _ = app.emit("player://control-action", "toggle_play");
+                        }
+                        "next_track" => {
+                            let _ = app.emit("player://control-action", "next");
+                        }
+                        "toggle_lyric" => {
+                            let mgr = app.state::<LyricWindowManager>();
+                            let _ = mgr.toggle_visible(app);
+                        }
+                        "toggle_lyric_lock" => {
+                            let mgr = app.state::<LyricWindowManager>();
+                            let cur = mgr.snapshot();
+                            let _ = mgr.set_locked(app, !cur.locked);
+                        }
+                        "exit" => {
+                            persist_and_flush_on_exit(app);
+                            app.exit(0);
+                        }
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } | TrayIconEvent::DoubleClick {
+                            button: MouseButton::Left,
+                            ..
+                        }
+                    ) {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                builder = builder.icon(icon.clone());
+            }
+
+            let _tray = builder.build(app)?;
+
+            let _ = lyric_mgr.sync_now(app.handle());
+            lyric_mgr.start_monitor(app.handle().clone());
+
+            file_associations::repair_association_path_if_needed();
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    // 拦截 Alt+F4 与任务栏“关闭窗口”操作，统一隐藏至托盘而非销毁主窗口
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            play_track,
+            pause_track,
+            resume_track,
+            stop_track,
+            seek_track,
+            set_track_volume,
+            set_track_muted,
+            set_eq_band,
+            set_eq_preset,
+            set_eq_enabled,
+            set_replay_gain,
+            cycle_ab_repeat,
+            get_player_snapshot,
+            start_realtime_stream,
+            get_library_tracks,
+            scan_library_folder,
+            pick_folder,
+            toggle_track_favorite,
+            batch_set_tracks_favorite,
+            get_library_playlists,
+            create_library_playlist,
+            get_playlist_tracks,
+            delete_library_playlist,
+            rename_library_playlist,
+            add_track_to_playlist,
+            add_tracks_to_playlist,
+            remove_track_from_playlist,
+            remove_tracks_from_playlist,
+            clear_playlist_tracks,
+            clear_recent_tracks,
+            reorder_playlist_tracks,
+            reveal_track_in_explorer,
+            export_playlist_to_m3u8,
+            extract_track_cover,
+            play_library_track,
+            get_recent_tracks,
+            remove_recent_tracks,
+            get_monitored_folders,
+            remove_monitored_folder,
+            clean_missing_tracks,
+            search_online_metadata,
+            fetch_and_apply_online_lyric,
+            fetch_and_apply_online_cover,
+            get_track_lyrics,
+            get_track_waveform,
+            adjust_track_lyric_offset,
+            bind_track_lyric_dialog,
+            bind_track_cover_dialog,
+            app_minimize,
+            app_toggle_maximize,
+            app_close,
+            app_exit,
+            get_lyric_window_state,
+            toggle_lyric_window,
+            set_lyric_window_visible,
+            set_lyric_window_mode,
+            set_lyric_window_locked,
+            set_lyric_auto_hide_fullscreen,
+            set_lyric_window_always_on_top,
+            pull_out_to_desktop_lyric,
+            start_lyric_window_drag,
+            finish_lyric_window_drag,
+            app_start_dragging,
+            get_app_config,
+            update_settings_config,
+            reset_settings_config,
+            update_eq_config,
+            update_library_sort_config,
+            update_playback_session,
+            update_dock_button_order,
+            reconfigure_audio_output,
+            list_audio_output_devices,
+            set_gapless_playback,
+            get_audio_output_status,
+            preload_next_library_track,
+            sync_global_hotkeys,
+            get_global_hotkey_status,
+            set_global_hotkeys_suspended,
+            probe_global_hotkey,
+            recheck_global_hotkeys,
+            take_pending_launch_tracks,
+            get_app_runtime_info,
+            open_data_directory,
+            get_file_association_status,
+            apply_file_associations,
+            clear_file_associations,
+            open_windows_default_apps
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                persist_and_flush_on_exit(app_handle);
+            }
+        });
+}
