@@ -1,11 +1,14 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::path::Path;
 use std::ptr;
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::dsp::{AbRepeatState, EqPreset, EQ_BAND_COUNT};
+use super::dsp::{
+    compute_replay_gain_linear, AbRepeatState, EqPreset, ReplayGainInfo, EQ_BAND_COUNT,
+};
 use super::ffi::*;
 use super::spectrum::FFT_SIZE;
 
@@ -30,7 +33,9 @@ pub enum AudioError {
 pub struct PreloadedNextTrack {
     pub track_id: i64,
     pub file_path: String,
-    pub cue_bounds_ms: Option<(u64, u64)>,
+    /// `Some((start_ms, Some(end_ms)))` 表示普通 CUE 分轨；`Some((start_ms, None))` 表示 CUE 尾轨至文件尾。
+    pub cue_bounds_ms: Option<(u64, Option<u64>)>,
+    pub replay_gain: Option<ReplayGainInfo>,
 }
 
 /// 枚举到的音频输出设备信息。
@@ -49,6 +54,7 @@ pub struct AudioOutputStatus {
     pub requested_backend: String,
     pub effective_backend: String,
     pub buffer_latency_ms: u32,
+    pub actual_buffer_latency_ms: u32,
     pub exclusive_fallback: bool,
     pub requested_device_id: Option<String>,
     pub effective_device_id: Option<String>,
@@ -76,9 +82,12 @@ fn device_id_prefix(id: &str) -> &str {
 }
 
 fn c_buf_to_string(buf: &[c_char]) -> String {
-    unsafe { CStr::from_ptr(buf.as_ptr()) }
-        .to_string_lossy()
-        .into_owned()
+    let bytes: Vec<u8> = buf
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn c_ptr_to_string(ptr: *const c_char) -> String {
@@ -150,6 +159,7 @@ pub fn backend_code_to_str(code: u32) -> &'static str {
         RONDO_BACKEND_WASAPI_EXCLUSIVE => "WASAPI_Exclusive",
         RONDO_BACKEND_DSOUND => "DirectSound",
         RONDO_BACKEND_WINMM => "WinMM",
+        RONDO_BACKEND_NULL => "Null",
         _ => "WASAPI_Shared",
     }
 }
@@ -163,12 +173,13 @@ pub struct AudioEngine {
     gapless_enabled: bool,
     eq_enabled: bool,
     eq_gains_db: [f32; EQ_BAND_COUNT],
-    replay_gain_db: f32,
+    replay_gain_enabled: bool,
+    current_replay_gain: Option<ReplayGainInfo>,
     volume: f32,
     muted: bool,
     current_ab_state: AbRepeatState,
     current_file: Option<String>,
-    cue_bounds_ms: Option<(u64, u64)>,
+    cue_bounds_ms: Option<(u64, Option<u64>)>,
     current_track_id: Option<i64>,
     play_session_id: u64,
     preloaded_next: Option<PreloadedNextTrack>,
@@ -226,7 +237,8 @@ impl AudioEngine {
             gapless_enabled,
             eq_enabled: true,
             eq_gains_db: [0.0; EQ_BAND_COUNT],
-            replay_gain_db: 0.0,
+            replay_gain_enabled: false,
+            current_replay_gain: None,
             volume: 1.0,
             muted: false,
             current_ab_state: AbRepeatState::Idle,
@@ -243,10 +255,32 @@ impl AudioEngine {
         })
     }
 
+    fn effective_replay_gain_linear(&self, info: Option<ReplayGainInfo>) -> f32 {
+        if self.replay_gain_enabled {
+            compute_replay_gain_linear(info)
+        } else {
+            1.0
+        }
+    }
+
     pub fn output_status(&self) -> AudioOutputStatus {
+        if self.raw.is_null() {
+            return AudioOutputStatus {
+                requested_backend: backend_code_to_str(self.requested_backend).to_string(),
+                effective_backend: "Null".to_string(),
+                buffer_latency_ms: self.buffer_latency_ms,
+                actual_buffer_latency_ms: self.buffer_latency_ms,
+                exclusive_fallback: false,
+                requested_device_id: self.requested_device_id.clone(),
+                effective_device_id: None,
+                effective_device_name: String::new(),
+                device_fallback: false,
+            };
+        }
         let effective_code = unsafe { rondo_audio_engine_get_effective_backend(self.raw) };
         let exclusive_fallback = unsafe { rondo_audio_engine_did_exclusive_fallback(self.raw) != 0 };
         let latency = unsafe { rondo_audio_engine_get_buffer_latency_ms(self.raw) };
+        let actual_latency = unsafe { rondo_audio_engine_get_actual_buffer_latency_ms(self.raw) };
         let effective_dev_raw =
             c_ptr_to_string(unsafe { rondo_audio_engine_get_effective_device_id(self.raw) });
         let effective_dev_id = normalize_device_id(Some(effective_dev_raw.as_str()));
@@ -258,6 +292,7 @@ impl AudioEngine {
             requested_backend: backend_code_to_str(self.requested_backend).to_string(),
             effective_backend: backend_code_to_str(effective_code).to_string(),
             buffer_latency_ms: latency,
+            actual_buffer_latency_ms: actual_latency,
             exclusive_fallback,
             requested_device_id: self.requested_device_id.clone(),
             effective_device_id: effective_dev_id,
@@ -272,7 +307,9 @@ impl AudioEngine {
 
     pub fn set_gapless_enabled(&mut self, enabled: bool) {
         self.gapless_enabled = enabled;
-        unsafe { rondo_audio_engine_set_gapless_enabled(self.raw, if enabled { 1 } else { 0 }) };
+        if !self.raw.is_null() {
+            unsafe { rondo_audio_engine_set_gapless_enabled(self.raw, if enabled { 1 } else { 0 }) };
+        }
         if !enabled {
             self.preloaded_next = None;
         }
@@ -283,8 +320,11 @@ impl AudioEngine {
         &mut self,
         track_id: i64,
         file_path: &str,
-        cue_bounds_ms: Option<(u64, u64)>,
+        cue_bounds_ms: Option<(u64, Option<u64>)>,
     ) -> Result<(), AudioError> {
+        if self.raw.is_null() {
+            return Err(AudioError::EngineInitFailed);
+        }
         if !self.gapless_enabled {
             return Ok(());
         }
@@ -300,12 +340,21 @@ impl AudioEngine {
         let c_path = CString::new(file_path)
             .map_err(|_| AudioError::LoadFileFailed(file_path.to_string()))?;
         let (start_ms, end_ms) = match cue_bounds_ms {
-            Some((s, e)) => (s as u32, e as u32),
+            Some((s, Some(e))) => (s as u32, e as u32),
+            Some((s, None)) => (s as u32, 0),
             None => (0, 0),
         };
+        let replay_gain = crate::library::metadata::read_replay_gain_info(Path::new(file_path));
+        let rg_linear = self.effective_replay_gain_linear(replay_gain);
 
         let res = unsafe {
-            rondo_audio_engine_preload_next(self.raw, c_path.as_ptr(), start_ms, end_ms)
+            rondo_audio_engine_preload_next(
+                self.raw,
+                c_path.as_ptr(),
+                start_ms,
+                end_ms,
+                rg_linear,
+            )
         };
         if res != MA_SUCCESS {
             self.preloaded_next = None;
@@ -316,17 +365,23 @@ impl AudioEngine {
             track_id,
             file_path: file_path.to_string(),
             cue_bounds_ms,
+            replay_gain,
         });
         Ok(())
     }
 
     pub fn clear_preloaded_next(&mut self) {
         self.preloaded_next = None;
-        unsafe { rondo_audio_engine_clear_next(self.raw) };
+        if !self.raw.is_null() {
+            unsafe { rondo_audio_engine_clear_next(self.raw) };
+        }
     }
 
-    /// 轮询 C 层双槽位无缝切换事件；若发生晋升切换则同步更新当前曲目镜像并返回新 `track_id`。
+    /// 轮询 C 层双槽位无缝切换事件；若自上次轮询以来发生过无缝晋升则同步更新当前曲目镜像并返回新 `track_id`。
     pub fn poll_gapless_transition(&mut self) -> Option<i64> {
+        if self.raw.is_null() {
+            return None;
+        }
         let switched = unsafe { rondo_audio_engine_poll_gapless_transition(self.raw) };
         if switched == 0 {
             return None;
@@ -336,11 +391,31 @@ impl AudioEngine {
             self.play_session_id = self.play_session_id.wrapping_add(1);
             self.current_file = Some(next.file_path);
             self.cue_bounds_ms = next.cue_bounds_ms;
+            self.current_replay_gain = next.replay_gain;
             self.current_ab_state = AbRepeatState::Idle;
             unsafe { rondo_audio_engine_set_ab_repeat(self.raw, 0, 0, 0) };
             return Some(next.track_id);
         }
         None
+    }
+
+    fn spawn_create_engine(
+        backend_type: u32,
+        buffer_latency_ms: u32,
+        gapless_enabled: bool,
+        device_id: Option<String>,
+    ) -> usize {
+        let gapless_flag = if gapless_enabled { 1u32 } else { 0u32 };
+        std::thread::spawn(move || {
+            let dev_c_str = device_id.as_deref().and_then(|s| CString::new(s).ok());
+            let dev_ptr = dev_c_str.as_ref().map_or(ptr::null(), |c| c.as_ptr());
+            unsafe {
+                rondo_audio_engine_create_ex(backend_type, buffer_latency_ms, gapless_flag, dev_ptr)
+                    as usize
+            }
+        })
+        .join()
+        .unwrap_or(0)
     }
 
     /// 运行时热切换音频后端、输出设备与缓冲延迟，完整保留播放态、游标、EQ、音量、区间循环与预加载槽位。
@@ -371,11 +446,21 @@ impl AudioEngine {
             }
         }
 
-        if self.requested_backend == backend_type
+        if !self.raw.is_null()
+            && self.requested_backend == backend_type
             && self.buffer_latency_ms == clamped_latency
             && self.requested_device_id == resolved_device_id
         {
-            return Ok(self.output_status());
+            let cur_status = self.output_status();
+            let req_name = backend_code_to_str(backend_type);
+            let backend_matches = if backend_type == RONDO_BACKEND_AUTO {
+                cur_status.effective_backend != "Null"
+            } else {
+                cur_status.effective_backend == req_name
+            };
+            if !cur_status.exclusive_fallback && !cur_status.device_fallback && backend_matches {
+                return Ok(cur_status);
+            }
         }
 
         let old_backend = self.requested_backend;
@@ -390,7 +475,6 @@ impl AudioEngine {
         let saved_session_id = self.play_session_id;
         let saved_ab = self.current_ab_state;
         let saved_next = self.preloaded_next.clone();
-        let gapless_flag = if self.gapless_enabled { 1u32 } else { 0u32 };
 
         // 切换至 WASAPI 独占等排他模式前须先销毁既有音频设备，避免自身句柄占用冲突
         if !self.raw.is_null() {
@@ -398,35 +482,29 @@ impl AudioEngine {
             self.raw = ptr::null_mut();
         }
 
-        let req_dev_for_thread = resolved_device_id.clone();
-        let new_raw_addr = std::thread::spawn(move || {
-            let dev_c_str = req_dev_for_thread
-                .as_deref()
-                .and_then(|s| CString::new(s).ok());
-            let dev_ptr = dev_c_str.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-            unsafe {
-                rondo_audio_engine_create_ex(backend_type, clamped_latency, gapless_flag, dev_ptr)
-                    as usize
-            }
-        })
-        .join()
-        .unwrap_or(0);
+        let new_raw_addr = Self::spawn_create_engine(
+            backend_type,
+            clamped_latency,
+            self.gapless_enabled,
+            resolved_device_id.clone(),
+        );
 
         if new_raw_addr == 0 {
-            // 新配置完全失败时，按原参数重建回退，防止引擎处于悬空态
-            let old_dev_for_thread = old_device_id.clone();
-            let fallback_addr = std::thread::spawn(move || {
-                let dev_c_str = old_dev_for_thread
-                    .as_deref()
-                    .and_then(|s| CString::new(s).ok());
-                let dev_ptr = dev_c_str.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-                unsafe {
-                    rondo_audio_engine_create_ex(old_backend, old_latency, gapless_flag, dev_ptr)
-                        as usize
-                }
-            })
-            .join()
-            .unwrap_or(0);
+            // 新配置失败时按原参数重建，若仍失败则降级 AUTO 兜底，防止 self.raw 悬空瘫痪
+            let mut fallback_addr = Self::spawn_create_engine(
+                old_backend,
+                old_latency,
+                self.gapless_enabled,
+                old_device_id,
+            );
+            if fallback_addr == 0 {
+                fallback_addr = Self::spawn_create_engine(
+                    RONDO_BACKEND_AUTO,
+                    old_latency,
+                    self.gapless_enabled,
+                    None,
+                );
+            }
 
             if fallback_addr != 0 {
                 self.raw = fallback_addr as *mut RondoAudioEngine;
@@ -478,7 +556,7 @@ impl AudioEngine {
         volume: f32,
         saved_file: Option<&str>,
         saved_track_id: Option<i64>,
-        saved_cue: Option<(u64, u64)>,
+        saved_cue: Option<(u64, Option<u64>)>,
         saved_pos_ms: u32,
         saved_ab: AbRepeatState,
         was_playing: bool,
@@ -489,7 +567,7 @@ impl AudioEngine {
         for i in 0..EQ_BAND_COUNT {
             self.set_eq_band(i, self.eq_gains_db[i]);
         }
-        self.set_replay_gain(self.replay_gain_db);
+        self.set_replay_gain_enabled(self.replay_gain_enabled);
         self.set_gapless_enabled(self.gapless_enabled);
 
         if let Some(path) = saved_file {
@@ -513,6 +591,48 @@ impl AudioEngine {
         let now = Instant::now();
         self.last_recovery_attempt_at = Some(now);
         tracing::warn!("{reason}，正在重建音频输出设备...");
+        if self.raw.is_null() {
+            let saved_file = self.current_file.clone();
+            let saved_next = self.preloaded_next.clone();
+            let mut addr = Self::spawn_create_engine(
+                self.requested_backend,
+                self.buffer_latency_ms,
+                self.gapless_enabled,
+                self.requested_device_id.clone(),
+            );
+            if addr == 0 {
+                addr = Self::spawn_create_engine(
+                    RONDO_BACKEND_AUTO,
+                    self.buffer_latency_ms,
+                    self.gapless_enabled,
+                    None,
+                );
+            }
+            if addr == 0 {
+                tracing::warn!("音频引擎重建失败（句柄仍为空）");
+                return false;
+            }
+            self.raw = addr as *mut RondoAudioEngine;
+            let saved_session_id = self.play_session_id;
+            self.restore_state_after_reinit(
+                self.volume,
+                saved_file.as_deref(),
+                self.current_track_id,
+                self.cue_bounds_ms,
+                0,
+                self.current_ab_state,
+                false,
+                saved_next.as_ref(),
+            );
+            self.play_session_id = saved_session_id;
+            let mut hb = 0u32;
+            unsafe { rondo_audio_engine_get_device_health(self.raw, &mut hb) };
+            self.last_heartbeat = hb;
+            self.last_heartbeat_advance_at = Instant::now();
+            self.stopped_since = None;
+            tracing::info!("空句柄音频引擎重建成功");
+            return true;
+        }
         let res = unsafe { rondo_audio_engine_recover_device(self.raw) };
         if res == MA_SUCCESS {
             let mut hb = 0u32;
@@ -543,6 +663,11 @@ impl AudioEngine {
     /// 轮询底层音频输出设备状态与回调心跳；当空间音效切换或热插拔导致流中断时自动重建设备。
     pub fn poll_device_health(&mut self) {
         let now = Instant::now();
+        if self.raw.is_null() {
+            self.try_recover_device_with_cooldown(now, "音频引擎句柄为空");
+            self.last_poll_at = now;
+            return;
+        }
         let mut hb = 0u32;
         let health = unsafe { rondo_audio_engine_get_device_health(self.raw, &mut hb) };
 
@@ -580,6 +705,10 @@ impl AudioEngine {
     }
 
     fn ensure_device_ready(&mut self) {
+        if self.raw.is_null() {
+            self.recover_device_now("播放前检测到音频引擎句柄为空");
+            return;
+        }
         let mut hb = 0u32;
         let health = unsafe { rondo_audio_engine_get_device_health(self.raw, &mut hb) };
         if health == RONDO_DEVICE_HEALTH_STOPPED || health == RONDO_DEVICE_HEALTH_UNINITIALIZED {
@@ -587,13 +716,21 @@ impl AudioEngine {
         }
     }
 
-    /// 加载音频文件并重置 CUE 分轨边界、预加载槽位与 区间循环状态；加载完成后处于暂停态，需调用 `play` 启动。
+    /// 加载音频文件并重置 CUE 分轨边界、预加载槽位与区间循环状态；加载完成后处于暂停态，需调用 `play` 启动。
     pub fn load_file(&mut self, path: &str) -> Result<(), AudioError> {
+        if self.raw.is_null() {
+            return Err(AudioError::EngineInitFailed);
+        }
         let c_path = CString::new(path).map_err(|_| AudioError::LoadFileFailed(path.to_string()))?;
         let res = unsafe { rondo_audio_engine_load_file(self.raw, c_path.as_ptr()) };
         if res != MA_SUCCESS {
             return Err(AudioError::LoadFileFailed(format!("{path} (码: {res})")));
         }
+
+        let rg = crate::library::metadata::read_replay_gain_info(Path::new(path));
+        self.current_replay_gain = rg;
+        let rg_linear = self.effective_replay_gain_linear(rg);
+        unsafe { rondo_audio_engine_set_slot_replay_gain_linear(self.raw, 0, rg_linear) };
 
         self.current_file = Some(path.to_string());
         self.play_session_id = self.play_session_id.wrapping_add(1);
@@ -604,13 +741,15 @@ impl AudioEngine {
         Ok(())
     }
 
-    pub fn set_cue_bounds(&mut self, bounds: Option<(u64, u64)>) {
+    pub fn set_cue_bounds(&mut self, bounds: Option<(u64, Option<u64>)>) {
         self.cue_bounds_ms = bounds;
-        let end_ms = bounds.map(|(_s, e)| e as u32).unwrap_or(0);
-        unsafe { rondo_audio_engine_set_active_end_ms(self.raw, end_ms) };
+        let end_ms = bounds.and_then(|(_s, e)| e).unwrap_or(0) as u32;
+        if !self.raw.is_null() {
+            unsafe { rondo_audio_engine_set_active_end_ms(self.raw, end_ms) };
+        }
     }
 
-    pub fn cue_bounds(&self) -> Option<(u64, u64)> {
+    pub fn cue_bounds(&self) -> Option<(u64, Option<u64>)> {
         self.cue_bounds_ms
     }
 
@@ -628,6 +767,9 @@ impl AudioEngine {
 
     pub fn play(&mut self) -> Result<(), AudioError> {
         self.ensure_device_ready();
+        if self.raw.is_null() {
+            return Err(AudioError::EngineInitFailed);
+        }
         let res = unsafe { rondo_audio_engine_play(self.raw) };
         if res != MA_SUCCESS {
             return Err(AudioError::OperationFailed(res));
@@ -636,6 +778,9 @@ impl AudioEngine {
     }
 
     pub fn pause(&mut self) -> Result<(), AudioError> {
+        if self.raw.is_null() {
+            return Err(AudioError::NoAudioLoaded);
+        }
         let res = unsafe { rondo_audio_engine_pause(self.raw) };
         if res != MA_SUCCESS {
             return Err(AudioError::OperationFailed(res));
@@ -644,6 +789,14 @@ impl AudioEngine {
     }
 
     pub fn stop(&mut self) -> Result<(), AudioError> {
+        if self.raw.is_null() {
+            return Err(AudioError::NoAudioLoaded);
+        }
+        if self.cue_bounds_ms.is_some() {
+            self.pause()?;
+            self.seek(0)?;
+            return Ok(());
+        }
         let res = unsafe { rondo_audio_engine_stop(self.raw) };
         if res != MA_SUCCESS {
             return Err(AudioError::OperationFailed(res));
@@ -653,11 +806,15 @@ impl AudioEngine {
 
     /// 定位播放进度（单位：毫秒）。设置 CUE 边界时按分轨起点相对偏移并钳制至终点。
     pub fn seek(&mut self, position_ms: u32) -> Result<(), AudioError> {
-        let actual_pos = if let Some((start_ms, end_ms)) = self.cue_bounds_ms {
-            let offset = position_ms as u64;
-            (start_ms + offset).min(end_ms) as u32
-        } else {
-            position_ms
+        if self.raw.is_null() {
+            return Err(AudioError::NoAudioLoaded);
+        }
+        let actual_pos = match self.cue_bounds_ms {
+            Some((start_ms, Some(end_ms))) => {
+                start_ms.saturating_add(position_ms as u64).min(end_ms) as u32
+            }
+            Some((start_ms, None)) => start_ms.saturating_add(position_ms as u64) as u32,
+            None => position_ms,
         };
         let res = unsafe { rondo_audio_engine_seek(self.raw, actual_pos) };
         if res != MA_SUCCESS {
@@ -666,33 +823,49 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// 返回当前播放位置（单位：毫秒）。设置 CUE 边界时返回相对分轨起点的位置；区间循环激活时底层会触发 B→A 回跳。
+    /// 返回当前播放位置（单位：毫秒）。设置 CUE 边界时返回相对分轨起点的位置。
     pub fn position_ms(&self) -> u32 {
+        if self.raw.is_null() {
+            return 0;
+        }
         let raw_pos = unsafe { rondo_audio_engine_get_position_ms(self.raw) } as u64;
-        if let Some((start_ms, end_ms)) = self.cue_bounds_ms {
-            let rel = raw_pos.saturating_sub(start_ms);
-            rel.min(end_ms.saturating_sub(start_ms)) as u32
-        } else {
-            raw_pos as u32
+        match self.cue_bounds_ms {
+            Some((start_ms, Some(end_ms))) => {
+                raw_pos.saturating_sub(start_ms).min(end_ms.saturating_sub(start_ms)) as u32
+            }
+            Some((start_ms, None)) => raw_pos.saturating_sub(start_ms) as u32,
+            None => raw_pos as u32,
         }
     }
 
     /// 返回当前音频总时长（单位：毫秒）；设置 CUE 边界时返回分轨区间时长。
     pub fn duration_ms(&self) -> u32 {
-        if let Some((start_ms, end_ms)) = self.cue_bounds_ms {
-            end_ms.saturating_sub(start_ms) as u32
-        } else {
-            unsafe { rondo_audio_engine_get_duration_ms(self.raw) }
+        if self.raw.is_null() {
+            return 0;
+        }
+        match self.cue_bounds_ms {
+            Some((start_ms, Some(end_ms))) => end_ms.saturating_sub(start_ms) as u32,
+            Some((start_ms, None)) => {
+                let raw_dur = unsafe { rondo_audio_engine_get_duration_ms(self.raw) } as u64;
+                raw_dur.saturating_sub(start_ms) as u32
+            }
+            None => unsafe { rondo_audio_engine_get_duration_ms(self.raw) },
         }
     }
 
     pub fn is_playing(&self) -> bool {
+        if self.raw.is_null() {
+            return false;
+        }
         unsafe { rondo_audio_engine_is_playing(self.raw) != 0 }
     }
 
     /// 判断当前曲目是否播放结束；若已预加载无缝下一曲，保留由音频线程执行双槽位晋升。
     pub fn is_track_ended(&mut self) -> bool {
-        if let Some((_start_ms, end_ms)) = self.cue_bounds_ms {
+        if self.raw.is_null() {
+            return false;
+        }
+        if let Some((_start_ms, Some(end_ms))) = self.cue_bounds_ms {
             if self.gapless_enabled
                 && self.preloaded_next.is_some()
                 && !self.current_ab_state.is_active()
@@ -721,6 +894,9 @@ impl AudioEngine {
     }
 
     fn apply_effective_volume(&self) {
+        if self.raw.is_null() {
+            return;
+        }
         let effective = if self.muted { 0.0 } else { self.volume };
         unsafe { rondo_audio_engine_set_volume(self.raw, effective) }
     }
@@ -748,15 +924,26 @@ impl AudioEngine {
         self.muted
     }
 
-    pub fn set_replay_gain(&mut self, gain_db: f32) {
-        self.replay_gain_db = gain_db;
-        unsafe { rondo_audio_engine_set_replay_gain(self.raw, gain_db) }
+    pub fn set_replay_gain_enabled(&mut self, enabled: bool) {
+        self.replay_gain_enabled = enabled;
+        if self.raw.is_null() {
+            return;
+        }
+        let active_linear = self.effective_replay_gain_linear(self.current_replay_gain);
+        unsafe { rondo_audio_engine_set_slot_replay_gain_linear(self.raw, 0, active_linear) };
+        if let Some(ref next) = self.preloaded_next {
+            let next_linear = self.effective_replay_gain_linear(next.replay_gain);
+            unsafe { rondo_audio_engine_set_slot_replay_gain_linear(self.raw, 1, next_linear) };
+        }
     }
 
     pub fn set_eq_band(&mut self, band_idx: usize, gain_db: f32) {
-        if band_idx < EQ_BAND_COUNT {
-            self.eq_gains_db[band_idx] = gain_db;
-            unsafe { rondo_audio_engine_set_eq_band(self.raw, band_idx as u32, gain_db) }
+        if band_idx < EQ_BAND_COUNT && gain_db.is_finite() {
+            let clamped = gain_db.clamp(-12.0, 12.0);
+            self.eq_gains_db[band_idx] = clamped;
+            if !self.raw.is_null() {
+                unsafe { rondo_audio_engine_set_eq_band(self.raw, band_idx as u32, clamped) }
+            }
         }
     }
 
@@ -769,11 +956,16 @@ impl AudioEngine {
 
     pub fn set_eq_enabled(&mut self, enabled: bool) {
         self.eq_enabled = enabled;
-        unsafe { rondo_audio_engine_set_eq_enabled(self.raw, if enabled { 1 } else { 0 }) }
+        if !self.raw.is_null() {
+            unsafe { rondo_audio_engine_set_eq_enabled(self.raw, if enabled { 1 } else { 0 }) }
+        }
     }
 
     pub fn set_ab_repeat(&mut self, state: AbRepeatState) {
         self.current_ab_state = state;
+        if self.raw.is_null() {
+            return;
+        }
         match state {
             AbRepeatState::Idle | AbRepeatState::MarkedA { .. } => {
                 unsafe { rondo_audio_engine_set_ab_repeat(self.raw, 0, 0, 0) }
@@ -782,7 +974,24 @@ impl AudioEngine {
                 point_a_ms,
                 point_b_ms,
             } => {
-                unsafe { rondo_audio_engine_set_ab_repeat(self.raw, 1, point_a_ms, point_b_ms) }
+                let (abs_a, abs_b) = match self.cue_bounds_ms {
+                    Some((start_ms, Some(end_ms))) => {
+                        let a = start_ms.saturating_add(point_a_ms as u64).min(end_ms);
+                        let b = start_ms.saturating_add(point_b_ms as u64).min(end_ms);
+                        (a as u32, b as u32)
+                    }
+                    Some((start_ms, None)) => {
+                        let a = start_ms.saturating_add(point_a_ms as u64);
+                        let b = start_ms.saturating_add(point_b_ms as u64);
+                        (a as u32, b as u32)
+                    }
+                    None => (point_a_ms, point_b_ms),
+                };
+                if abs_b > abs_a {
+                    unsafe { rondo_audio_engine_set_ab_repeat(self.raw, 1, abs_a, abs_b) }
+                } else {
+                    unsafe { rondo_audio_engine_set_ab_repeat(self.raw, 0, 0, 0) }
+                }
             }
         }
     }
@@ -792,12 +1001,17 @@ impl AudioEngine {
     }
 
     pub fn sample_rate(&self) -> u32 {
+        if self.raw.is_null() {
+            return 48000;
+        }
         unsafe { rondo_audio_engine_get_sample_rate(self.raw) }
     }
 
     pub fn get_fft_samples(&self) -> [f32; FFT_SIZE] {
         let mut samples = [0.0f32; FFT_SIZE];
-        unsafe { rondo_audio_engine_get_fft_samples(self.raw, samples.as_mut_ptr(), FFT_SIZE as u32) }
+        if !self.raw.is_null() {
+            unsafe { rondo_audio_engine_get_fft_samples(self.raw, samples.as_mut_ptr(), FFT_SIZE as u32) }
+        }
         samples
     }
 
@@ -1049,5 +1263,94 @@ mod tests {
         assert!(!eng.is_muted());
         let effective_restored = unsafe { rondo_audio_engine_get_volume(eng.raw) };
         assert!((effective_restored - 0.42).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_cue_bounds_stop_ab_repeat_and_tail_track() {
+        let wav_path = write_test_wav("cue_bounds", 3000);
+        let path_str = wav_path.to_string_lossy().to_string();
+
+        let mut eng = AudioEngine::new_with_config(RONDO_BACKEND_AUTO, 30, true, None)
+            .expect("init audio engine");
+        eng.set_volume(0.0);
+        eng.load_file(&path_str).expect("load wav");
+
+        // 非首轨分轨：[800ms, 1800ms)
+        eng.set_cue_bounds(Some((800, Some(1800))));
+        eng.seek(0).expect("seek cue start");
+        assert_eq!(eng.duration_ms(), 1000);
+        assert!(eng.position_ms() <= 50);
+
+        eng.seek(350).expect("seek within cue");
+        let pos_after_seek = eng.position_ms();
+        assert!(
+            (300..=400).contains(&pos_after_seek),
+            "expected relative position ~350ms, got {pos_after_seek}"
+        );
+
+        // stop() 应回到分轨起点而非整张专辑 0ms
+        eng.stop().expect("stop cue track");
+        let raw_pos_after_stop = unsafe { rondo_audio_engine_get_position_ms(eng.raw) };
+        assert!(
+            (750..=850).contains(&raw_pos_after_stop),
+            "expected raw cursor at cue start ~800ms, got {raw_pos_after_stop}"
+        );
+        assert_eq!(eng.position_ms(), 0);
+
+        // A-B 循环必须叠加 cue_start_ms
+        eng.set_ab_repeat(AbRepeatState::ActiveLoop {
+            point_a_ms: 200,
+            point_b_ms: 600,
+        });
+        eng.play().expect("play cue ab loop");
+        std::thread::sleep(Duration::from_millis(550));
+        let raw_pos_during_ab = unsafe { rondo_audio_engine_get_position_ms(eng.raw) };
+        assert!(
+            (800..=1450).contains(&raw_pos_during_ab),
+            "A-B loop should stay within [1000, 1400] absolute ms, got {raw_pos_during_ab}"
+        );
+
+        // 尾轨分轨（cue_end_ms = None）
+        eng.set_ab_repeat(AbRepeatState::Idle);
+        eng.set_cue_bounds(Some((1500, None)));
+        eng.seek(200).expect("seek tail track");
+        let tail_dur = eng.duration_ms();
+        assert!(
+            (1450..=1550).contains(&tail_dur),
+            "expected tail cue duration ~1500ms, got {tail_dur}"
+        );
+        let tail_pos = eng.position_ms();
+        assert!(
+            (150..=260).contains(&tail_pos),
+            "expected tail relative pos ~200ms, got {tail_pos}"
+        );
+
+        drop(eng);
+        let _ = std::fs::remove_file(wav_path);
+    }
+
+    #[test]
+    fn test_eq_nan_sanitization_and_backend_null_mapping() {
+        assert_eq!(backend_code_to_str(RONDO_BACKEND_NULL), "Null");
+
+        let mut eng = AudioEngine::new_with_config(RONDO_BACKEND_AUTO, 50, true, None)
+            .expect("init audio engine");
+        eng.set_eq_band(0, 3.5);
+        eng.set_eq_band(0, f32::NAN);
+        eng.set_eq_band(0, f32::INFINITY);
+        assert!((eng.eq_gains_db[0] - 3.5).abs() < 1e-6);
+
+        eng.set_eq_band(1, 30.0);
+        assert!((eng.eq_gains_db[1] - 12.0).abs() < 1e-6);
+
+        // 触发设备回退后再次提交同一配置不应被去重短路，应重新执行并保持 device_fallback 状态
+        let first_fb = eng
+            .reconfigure_output(RONDO_BACKEND_WASAPI_SHARED, 50, Some("wasapi:missing-id"))
+            .expect("fallback on missing device");
+        assert!(first_fb.device_fallback);
+        let second_fb = eng
+            .reconfigure_output(RONDO_BACKEND_WASAPI_SHARED, 50, Some("wasapi:missing-id"))
+            .expect("retry after fallback should still run");
+        assert!(second_fb.device_fallback);
     }
 }

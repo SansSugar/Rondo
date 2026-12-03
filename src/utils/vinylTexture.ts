@@ -399,19 +399,19 @@ export function getTonearmAssets(theme: TurntableTheme): TonearmAssetPair {
   // 1× 解析几何定义（转轴 213, 35 -> 直线1 -> G1 圆弧 -> 颈段 -> 唱头接口）
   const px = 213;
   const py = 35;
-  const ax = 205;
-  const ay = 138;
+  const ax = 208;
+  const ay = 128;
   const len1 = Math.hypot(ax - px, ay - py);
   const u1x = (ax - px) / len1;
   const u1y = (ay - py) / len1;
   const n1x = u1y;
   const n1y = -u1x;
 
-  const rArc = 28.0;
+  const rArc = 24.0;
   const ox = ax - rArc * n1x;
   const oy = ay - rArc * n1y;
   const thetaA = Math.atan2(ay - oy, ax - ox);
-  const thetaB = (43.0 * Math.PI) / 180;
+  const thetaB = (30.0 * Math.PI) / 180;
 
   const bx = ox + rArc * Math.cos(thetaB);
   const by = oy + rArc * Math.sin(thetaB);
@@ -420,7 +420,7 @@ export function getTonearmAssets(theme: TurntableTheme): TonearmAssetPair {
   const n2x = u2y;
   const n2y = -u2x;
 
-  const len2 = 22.0;
+  const len2 = 16.0;
   const hx = bx + len2 * u2x;
   const hy = by + len2 * u2y;
 
@@ -438,10 +438,10 @@ export function getTonearmAssets(theme: TurntableTheme): TonearmAssetPair {
     const data = imgData.data;
 
     const rTube = 2.05;
-    const xStart = Math.max(0, Math.floor(168 * scaleM));
+    const xStart = Math.max(0, Math.floor(184 * scaleM));
     const xEnd = Math.min(sizeM, Math.ceil(222 * scaleM));
     const yStart = Math.max(0, Math.floor(27 * scaleM));
-    const yEnd = Math.min(sizeM, Math.ceil(186 * scaleM));
+    const yEnd = Math.min(sizeM, Math.ceil(166 * scaleM));
 
     for (let y = yStart; y < yEnd; y++) {
       const qy = (y + 0.5) / scaleM;

@@ -272,12 +272,17 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         bufferLatencyMs,
         deviceId: prevDeviceId,
       });
-      const effectiveBackend = status?.effectiveBackend ?? audioBackend;
+      const effectiveBackend =
+        status?.effectiveBackend && status.effectiveBackend !== "Null"
+          ? status.effectiveBackend
+          : audioBackend;
       set({
         audioBackend: effectiveBackend,
         audioDeviceId: status?.effectiveDeviceId ?? null,
       });
-      void get().fetchAudioDevices(effectiveBackend);
+      if (status?.effectiveBackend !== "Null") {
+        void get().fetchAudioDevices(effectiveBackend);
+      }
       return status;
     } catch (err) {
       set({ audioBackend: prevBackend });
@@ -297,12 +302,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         bufferLatencyMs,
         deviceId: normalizedId,
       });
-      const effectiveBackend = status?.effectiveBackend ?? audioBackend;
+      const effectiveBackend =
+        status?.effectiveBackend && status.effectiveBackend !== "Null"
+          ? status.effectiveBackend
+          : audioBackend;
       set({
         audioBackend: effectiveBackend,
         audioDeviceId: status?.effectiveDeviceId ?? null,
       });
-      if (status?.deviceFallback) {
+      if (status?.deviceFallback && status.effectiveBackend !== "Null") {
         void get().fetchAudioDevices(effectiveBackend);
       }
       return status;
@@ -511,10 +519,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     await invoke("reset_settings_config").catch(() => {});
     void get().fetchAudioDevices(DEFAULT_SETTINGS.audioBackend);
     await get().refreshGlobalHotkeyStatus();
-    invoke("set_lyric_window_mode", { mode: DEFAULT_SETTINGS.lyricPreferredMode }).catch(() => {});
-    invoke("set_lyric_window_locked", { locked: DEFAULT_SETTINGS.lyricLocked }).catch(() => {});
-    invoke("set_lyric_auto_hide_fullscreen", { enabled: DEFAULT_SETTINGS.lyricAutoHideOnFullscreen }).catch(() => {});
-    invoke("set_lyric_window_always_on_top", { enabled: DEFAULT_SETTINGS.desktopLyricAlwaysOnTop }).catch(() => {});
   },
 }));
 

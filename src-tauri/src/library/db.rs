@@ -25,8 +25,46 @@ fn current_timestamp_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// 剥离 Windows 扩展路径前缀并裁剪目录末尾多余分隔符（保留盘符或根目录）。
+pub(crate) fn normalize_path_for_storage(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    let mut out = stripped;
+    while out.len() > 1 && (out.ends_with('/') || out.ends_with('\\')) {
+        let bytes = out.as_bytes();
+        // 保留 Windows 盘符根目录如 C:\ 或 C:/
+        if out.len() == 3 && bytes[1] == b':' {
+            break;
+        }
+        // 保留 UNC 根前缀 \\
+        if out == r"\\" {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
+fn escape_sql_like(input: &str, escape_char: char) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch == escape_char || ch == '%' || ch == '_' {
+            out.push(escape_char);
+        }
+        out.push(ch);
+    }
+    out
+}
+
 impl LibraryDatabase {
-    /// 打开或初始化 SQLite 数据库（启用 WAL 与外键约束），并执行历史 `cue_index IS NULL` 数据去重迁移。
+    /// 打开或初始化 SQLite 数据库（启用 WAL、busy_timeout 与外键约束），并执行历史重复记录清理迁移。
     pub fn new<P: AsRef<Path>>(db_path: P) -> SqlResult<Self> {
         let path = db_path.as_ref();
         if let Some(parent) = path.parent() {
@@ -36,6 +74,7 @@ impl LibraryDatabase {
         let conn = Connection::open(path)?;
         conn.execute_batch(
             r#"
+            PRAGMA busy_timeout = 5000;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
@@ -125,12 +164,13 @@ impl LibraryDatabase {
                 FOREIGN KEY(track_id) REFERENCES tracks(id) ON DELETE CASCADE
             );
 
-            -- 数据库自愈与清洗迁移
-            UPDATE tracks SET cue_index = 0 WHERE cue_index IS NULL;
-
+            -- 先去重（兼容 NULL 与 Windows 大小写/斜杠差异），再归一化 cue_index = 0，避免触发唯一约束冲突
             DELETE FROM tracks WHERE id NOT IN (
-                SELECT MIN(id) FROM tracks GROUP BY file_path, COALESCE(cue_index, 0)
+                SELECT MIN(id) FROM tracks
+                GROUP BY LOWER(REPLACE(file_path, '/', '\')), COALESCE(cue_index, 0)
             );
+
+            UPDATE tracks SET cue_index = 0 WHERE cue_index IS NULL;
 
             CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_unique_file_cue ON tracks(file_path, cue_index);
 
@@ -145,13 +185,81 @@ impl LibraryDatabase {
         })
     }
 
-    /// 按 `(file_path, cue_index)` 幂等插入或更新曲目（物理单曲的 `cue_index` 归一化为 `0`），返回行 ID。
-    pub fn upsert_track(&self, track: &Track) -> SqlResult<i64> {
-        let conn = self.conn.lock();
-        let now = current_timestamp();
+    fn upsert_track_with_conn(conn: &Connection, track: &Track, now: u64) -> SqlResult<i64> {
         let cue_idx = track.cue_index.unwrap_or(0);
+        let stored_path = normalize_path_for_storage(&track.file_path);
+        let stored_cue_sheet = track
+            .cue_sheet_path
+            .as_deref()
+            .map(normalize_path_for_storage);
 
-        conn.execute(
+        let existing_id: Option<i64> = conn
+            .query_row(
+                r#"
+                SELECT id FROM tracks
+                WHERE LOWER(REPLACE(file_path, '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
+                  AND COALESCE(cue_index, 0) = ?2
+                LIMIT 1
+                "#,
+                params![stored_path, cue_idx],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(id) = existing_id {
+            conn.execute(
+                r#"
+                UPDATE tracks SET
+                    file_path = ?1,
+                    title = ?2,
+                    artist = ?3,
+                    album = ?4,
+                    genre = ?5,
+                    year = ?6,
+                    track_number = ?7,
+                    duration_ms = ?8,
+                    bitrate = ?9,
+                    sample_rate = ?10,
+                    channels = ?11,
+                    bit_depth = ?12,
+                    format = ?13,
+                    file_size = ?14,
+                    mtime = ?15,
+                    cue_sheet_path = ?16,
+                    cue_index = ?17,
+                    cue_start_ms = ?18,
+                    cue_end_ms = ?19,
+                    updated_at = ?20
+                WHERE id = ?21
+                "#,
+                params![
+                    stored_path,
+                    track.title,
+                    track.artist,
+                    track.album,
+                    track.genre,
+                    track.year,
+                    track.track_number,
+                    track.duration_ms,
+                    track.bitrate,
+                    track.sample_rate,
+                    track.channels,
+                    track.bit_depth,
+                    track.format,
+                    track.file_size,
+                    track.mtime,
+                    stored_cue_sheet,
+                    cue_idx,
+                    track.cue_start_ms,
+                    track.cue_end_ms,
+                    now,
+                    id,
+                ],
+            )?;
+            return Ok(id);
+        }
+
+        conn.query_row(
             r#"
             INSERT INTO tracks (
                 file_path, title, artist, album, genre, year, track_number,
@@ -177,10 +285,11 @@ impl LibraryDatabase {
                 cue_sheet_path = excluded.cue_sheet_path,
                 cue_start_ms = excluded.cue_start_ms,
                 cue_end_ms = excluded.cue_end_ms,
-                updated_at = excluded.updated_at;
+                updated_at = excluded.updated_at
+            RETURNING id;
             "#,
             params![
-                track.file_path,
+                stored_path,
                 track.title,
                 track.artist,
                 track.album,
@@ -195,16 +304,39 @@ impl LibraryDatabase {
                 track.format,
                 track.file_size,
                 track.mtime,
-                track.cue_sheet_path,
+                stored_cue_sheet,
                 cue_idx,
                 track.cue_start_ms,
                 track.cue_end_ms,
                 now,
                 now,
             ],
-        )?;
+            |row| row.get(0),
+        )
+    }
 
-        Ok(conn.last_insert_rowid())
+    /// 按 `(file_path, cue_index)`（忽略大小写与斜杠差异）幂等插入或更新曲目，返回真实行 ID。
+    pub fn upsert_track(&self, track: &Track) -> SqlResult<i64> {
+        let conn = self.conn.lock();
+        let now = current_timestamp();
+        Self::upsert_track_with_conn(&conn, track, now)
+    }
+
+    /// 在单事务内批量幂等插入或更新曲目，返回成功处理条数。
+    pub fn upsert_tracks_batch(&self, tracks: &[Track]) -> SqlResult<usize> {
+        if tracks.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let now = current_timestamp();
+        let mut count = 0usize;
+        for track in tracks {
+            Self::upsert_track_with_conn(&tx, track, now)?;
+            count += 1;
+        }
+        tx.commit()?;
+        Ok(count)
     }
 
     /// 获取全部曲目（附带收藏标记与收藏时间），按艺术家、专辑、音轨号、标题排序。
@@ -291,9 +423,10 @@ impl LibraryDatabase {
         })
     }
 
-    /// 按文件路径（忽略大小写）查询独立音频曲目（排除 CUE 虚拟分轨）。
+    /// 按文件路径（忽略大小写与斜杠差异）查询独立音频曲目（排除 CUE 虚拟分轨）。
     pub fn get_track_by_file_path(&self, file_path: &str) -> SqlResult<Option<Track>> {
         let conn = self.conn.lock();
+        let norm_input = normalize_path_for_storage(file_path);
         let mut stmt = conn.prepare(
             r#"
             SELECT
@@ -305,12 +438,13 @@ impl LibraryDatabase {
                 f.added_at AS favorite_added_at
             FROM tracks t
             LEFT JOIN favorites f ON t.id = f.track_id
-            WHERE LOWER(t.file_path) = LOWER(?1) AND COALESCE(t.cue_index, 0) = 0
+            WHERE LOWER(REPLACE(t.file_path, '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
+              AND COALESCE(t.cue_index, 0) = 0
             LIMIT 1;
             "#,
         )?;
 
-        let mut rows = stmt.query_map(params![file_path], Self::map_track_row)?;
+        let mut rows = stmt.query_map(params![norm_input], Self::map_track_row)?;
         if let Some(res) = rows.next() {
             Ok(Some(res?))
         } else {
@@ -318,9 +452,10 @@ impl LibraryDatabase {
         }
     }
 
-    /// 按 `.cue` 索引路径（忽略大小写）按音轨序查询全部分轨曲目。
+    /// 按 `.cue` 索引路径（忽略大小写与斜杠差异）按音轨序查询全部分轨曲目。
     pub fn get_tracks_by_cue_sheet(&self, cue_sheet_path: &str) -> SqlResult<Vec<Track>> {
         let conn = self.conn.lock();
+        let norm_input = normalize_path_for_storage(cue_sheet_path);
         let mut stmt = conn.prepare(
             r#"
             SELECT
@@ -332,17 +467,37 @@ impl LibraryDatabase {
                 f.added_at AS favorite_added_at
             FROM tracks t
             LEFT JOIN favorites f ON t.id = f.track_id
-            WHERE LOWER(t.cue_sheet_path) = LOWER(?1)
+            WHERE LOWER(REPLACE(COALESCE(t.cue_sheet_path, ''), '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
             ORDER BY t.cue_index ASC;
             "#,
         )?;
 
-        let rows = stmt.query_map(params![cue_sheet_path], Self::map_track_row)?;
+        let rows = stmt.query_map(params![norm_input], Self::map_track_row)?;
         let mut tracks = Vec::new();
         for r in rows {
             tracks.push(r?);
         }
         Ok(tracks)
+    }
+
+    /// 校验指定本地路径是否已登记在曲库中（独立曲目路径或 CUE 索引路径，忽略大小写与斜杠差异）。
+    pub fn has_track_path(&self, file_path: &str) -> SqlResult<bool> {
+        let conn = self.conn.lock();
+        let norm_input = normalize_path_for_storage(file_path);
+        let exists: Option<i64> = conn
+            .query_row(
+                r#"
+                SELECT 1
+                FROM tracks
+                WHERE LOWER(REPLACE(file_path, '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
+                   OR LOWER(REPLACE(COALESCE(cue_sheet_path, ''), '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
+                LIMIT 1
+                "#,
+                params![norm_input],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(exists.is_some())
     }
 
     /// 切换曲目收藏状态，返回切换后的状态。
@@ -545,6 +700,17 @@ impl LibraryDatabase {
         Ok(())
     }
 
+    /// 更新歌单关联的本地 `.m3u8` 文件路径。
+    pub fn update_playlist_path(&self, playlist_id: i64, path: Option<&str>) -> SqlResult<()> {
+        let conn = self.conn.lock();
+        let now = current_timestamp();
+        conn.execute(
+            "UPDATE playlists SET path = ?1, updated_at = ?2 WHERE id = ?3",
+            params![path, now, playlist_id],
+        )?;
+        Ok(())
+    }
+
     /// 在单事务内按顺序批量追加曲目到歌单末尾（重复项忽略），返回实际新增行数。
     pub fn add_tracks_to_playlist(&self, playlist_id: i64, track_ids: &[i64]) -> SqlResult<usize> {
         let mut conn = self.conn.lock();
@@ -603,14 +769,31 @@ impl LibraryDatabase {
         Ok(())
     }
 
-    /// 注册监控目录（已存在时忽略），返回行 ID。
+    /// 注册监控目录（规范化路径并忽略大小写/斜杠差异去重），返回真实行 ID。
     pub fn add_monitored_folder(&self, path: &str) -> SqlResult<i64> {
         let conn = self.conn.lock();
-        conn.execute(
-            "INSERT OR IGNORE INTO monitored_folders (path, is_monitored, last_scanned_at) VALUES (?1, 1, 0)",
-            params![path],
-        )?;
-        Ok(conn.last_insert_rowid())
+        let normalized = normalize_path_for_storage(path);
+        if let Some(existing_id) = conn
+            .query_row(
+                r#"
+                SELECT id FROM monitored_folders
+                WHERE LOWER(REPLACE(RTRIM(RTRIM(path, '/'), '\'), '/', '\'))
+                    = LOWER(REPLACE(RTRIM(RTRIM(?1, '/'), '\'), '/', '\'))
+                LIMIT 1
+                "#,
+                params![normalized],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            return Ok(existing_id);
+        }
+
+        conn.query_row(
+            "INSERT INTO monitored_folders (path, is_monitored, last_scanned_at) VALUES (?1, 1, 0) RETURNING id",
+            params![normalized],
+            |row| row.get(0),
+        )
     }
 
     /// 获取全部已注册的监控目录。
@@ -634,10 +817,12 @@ impl LibraryDatabase {
         Ok(folders)
     }
 
-    /// 移除监控目录，并按正反斜杠前缀级联删除其下全部曲目记录。
+    /// 在单事务内移除监控目录，并通过转义 LIKE 通配符精确前缀匹配级联删除其下全部曲目记录。
     pub fn remove_monitored_folder(&self, id: i64) -> SqlResult<()> {
-        let conn = self.conn.lock();
-        let folder_path: Option<String> = conn
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        let folder_path: Option<String> = tx
             .query_row(
                 "SELECT path FROM monitored_folders WHERE id = ?1",
                 params![id],
@@ -646,34 +831,55 @@ impl LibraryDatabase {
             .optional()?;
 
         if let Some(folder) = folder_path {
-            conn.execute("DELETE FROM monitored_folders WHERE id = ?1", params![id])?;
+            tx.execute("DELETE FROM monitored_folders WHERE id = ?1", params![id])?;
 
-            let norm_prefix = format!("{}/", folder.replace('\\', "/").trim_end_matches('/'));
-            let win_prefix = format!("{}\\", folder.replace('/', "\\").trim_end_matches('\\'));
+            let mut norm = normalize_path_for_storage(&folder)
+                .replace('\\', "/")
+                .to_lowercase();
+            while norm.len() > 1 && norm.ends_with('/') {
+                norm.pop();
+            }
 
-            conn.execute(
-                "DELETE FROM tracks WHERE file_path LIKE ?1 || '%' OR file_path LIKE ?2 || '%'",
-                params![norm_prefix, win_prefix],
-            )?;
-        }
-        Ok(())
-    }
+            if !norm.is_empty() {
+                let prefix = if norm.ends_with('/') {
+                    norm
+                } else {
+                    format!("{norm}/")
+                };
+                let pattern = format!("{}%", escape_sql_like(&prefix, '!'));
 
-    /// 扫描并删除磁盘文件已不存在的曲目记录，返回清理数量。
-    pub fn clean_missing_tracks(&self) -> SqlResult<usize> {
-        let all_tracks = self.get_all_tracks()?;
-        let mut deleted_count = 0;
-        let conn = self.conn.lock();
-
-        for track in all_tracks {
-            let p = Path::new(&track.file_path);
-            if !p.exists() {
-                conn.execute("DELETE FROM tracks WHERE id = ?1", params![track.id])?;
-                deleted_count += 1;
+                tx.execute(
+                    r#"
+                    DELETE FROM tracks
+                    WHERE REPLACE(LOWER(file_path), '\', '/') LIKE ?1 ESCAPE '!'
+                       OR REPLACE(LOWER(COALESCE(cue_sheet_path, '')), '\', '/') LIKE ?1 ESCAPE '!'
+                    "#,
+                    params![pattern],
+                )?;
             }
         }
 
-        Ok(deleted_count)
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 无锁检查磁盘音频或关联 `.cue` 是否缺失，并在单事务内批量清理失效曲目记录，返回清理数量。
+    pub fn clean_missing_tracks(&self) -> SqlResult<usize> {
+        let all_tracks = self.get_all_tracks()?;
+        let missing_ids: Vec<i64> = all_tracks
+            .into_iter()
+            .filter(|track| {
+                let audio_missing = !Path::new(&track.file_path).is_file();
+                let cue_missing = track
+                    .cue_sheet_path
+                    .as_deref()
+                    .is_some_and(|cue| !Path::new(cue).is_file());
+                audio_missing || cue_missing
+            })
+            .map(|track| track.id)
+            .collect();
+
+        self.delete_tracks_by_ids(&missing_ids)
     }
 
     /// 批量删除指定 ID 的曲目记录（外键级联清理收藏、歌单关联、波形缓存与播放历史），返回实际删除条数。
@@ -1176,5 +1382,181 @@ mod tests {
 
         db.delete_tracks_by_ids(&[tid]).expect("delete track failed");
         assert!(db.get_track_media_binding(tid).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_legacy_null_cue_index_migration_and_dedup() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_dir = std::env::temp_dir().join(format!("rondo_db_mig_{nanos}"));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("legacy.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE tracks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    file_path TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    album TEXT NOT NULL,
+                    genre TEXT,
+                    year INTEGER,
+                    track_number INTEGER,
+                    duration_ms INTEGER NOT NULL,
+                    bitrate INTEGER,
+                    sample_rate INTEGER,
+                    channels INTEGER,
+                    bit_depth INTEGER,
+                    format TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL,
+                    cue_sheet_path TEXT,
+                    cue_index INTEGER,
+                    cue_start_ms INTEGER,
+                    cue_end_ms INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO tracks (file_path, title, artist, album, duration_ms, format, file_size, mtime, cue_index, created_at, updated_at)
+                VALUES
+                    ('D:\Music\A.flac', 'A1', 'Art', 'Alb', 1000, 'FLAC', 10, 1, NULL, 1, 1),
+                    ('d:/music/a.flac', 'A2', 'Art', 'Alb', 1000, 'FLAC', 10, 1, NULL, 2, 2);
+                "#,
+            )
+            .unwrap();
+        }
+
+        let db = LibraryDatabase::new(&db_path).expect("旧库迁移不应触发 UNIQUE 冲突");
+        let tracks = db.get_all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].cue_index, Some(0));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_upsert_track_returns_real_id_across_case_and_slash() {
+        let db = LibraryDatabase::new(":memory:").unwrap();
+        let mut t = Track {
+            id: 0,
+            file_path: "D:\\Music\\Song.flac".to_string(),
+            title: "First".to_string(),
+            artist: "Art".to_string(),
+            album: "Alb".to_string(),
+            genre: None,
+            year: None,
+            track_number: Some(1),
+            duration_ms: 1000,
+            bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            format: "FLAC".to_string(),
+            file_size: 100,
+            mtime: 10,
+            cue_sheet_path: None,
+            cue_index: Some(0),
+            cue_start_ms: None,
+            cue_end_ms: None,
+            is_favorite: false,
+            favorite_added_at: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let id1 = db.upsert_track(&t).unwrap();
+
+        let mut other = t.clone();
+        other.file_path = "D:\\Music\\Other.flac".to_string();
+        let id_other = db.upsert_track(&other).unwrap();
+        assert_ne!(id1, id_other);
+
+        // 大小写与斜杠变化再更新首曲，必须返回原 id1 而不是 last_insert_rowid() 的 id_other
+        t.file_path = "d:/music/song.flac".to_string();
+        t.title = "Updated".to_string();
+        let id1_again = db.upsert_track(&t).unwrap();
+        assert_eq!(id1_again, id1);
+        assert_eq!(db.get_all_tracks().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_remove_monitored_folder_escapes_sql_wildcards_and_clean_missing_cue() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_dir = std::env::temp_dir().join(format!("rondo_db_wild_{nanos}"));
+        let dir_underscore = tmp_dir.join("Music_1");
+        let dir_alpha = tmp_dir.join("MusicA1");
+        let dir_percent = tmp_dir.join("Music%1");
+        std::fs::create_dir_all(&dir_underscore).unwrap();
+        std::fs::create_dir_all(&dir_alpha).unwrap();
+        std::fs::create_dir_all(&dir_percent).unwrap();
+
+        let db = LibraryDatabase::new(":memory:").unwrap();
+        let fid_u = db
+            .add_monitored_folder(&dir_underscore.to_string_lossy())
+            .unwrap();
+        let fid_u_dup = db
+            .add_monitored_folder(&format!("{}\\", dir_underscore.to_string_lossy()))
+            .unwrap();
+        assert_eq!(fid_u, fid_u_dup);
+
+        let make = |p: std::path::PathBuf, cue: Option<std::path::PathBuf>, idx: u32| Track {
+            id: 0,
+            file_path: p.to_string_lossy().to_string(),
+            title: "T".to_string(),
+            artist: "A".to_string(),
+            album: "Al".to_string(),
+            genre: None,
+            year: None,
+            track_number: Some(1),
+            duration_ms: 1000,
+            bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            format: "FLAC".to_string(),
+            file_size: 10,
+            mtime: 1,
+            cue_sheet_path: cue.map(|c| c.to_string_lossy().to_string()),
+            cue_index: Some(idx),
+            cue_start_ms: None,
+            cue_end_ms: None,
+            is_favorite: false,
+            favorite_added_at: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+
+        let f_alpha = dir_alpha.join("keep.flac");
+        let f_percent = dir_percent.join("keep.flac");
+        let f_u = dir_underscore.join("del.flac");
+        std::fs::write(&f_alpha, b"1").unwrap();
+        std::fs::write(&f_percent, b"2").unwrap();
+        std::fs::write(&f_u, b"3").unwrap();
+
+        db.upsert_track(&make(f_u, None, 0)).unwrap();
+        db.upsert_track(&make(f_alpha.clone(), None, 0)).unwrap();
+        db.upsert_track(&make(f_percent.clone(), None, 0)).unwrap();
+
+        db.remove_monitored_folder(fid_u).unwrap();
+        let remain = db.get_all_tracks().unwrap();
+        assert_eq!(remain.len(), 2);
+
+        // 添加一条音频存在但 .cue 已缺失的分轨记录，验证 clean_missing_tracks 能准确清除
+        let missing_cue = dir_alpha.join("gone.cue");
+        db.upsert_track(&make(f_alpha, Some(missing_cue), 1))
+            .unwrap();
+        assert_eq!(db.get_all_tracks().unwrap().len(), 3);
+        let cleaned = db.clean_missing_tracks().unwrap();
+        assert_eq!(cleaned, 1);
+        assert_eq!(db.get_all_tracks().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

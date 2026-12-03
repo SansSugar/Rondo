@@ -42,12 +42,12 @@ impl AppPaths {
 /// 判定当前是否应当进入便携模式。
 ///
 /// 开发构建（`is_debug = true`）始终启用便携模式，防止调试时污染本机已安装版的 AppData；
-/// Release 构建当可执行文件同级存在 `.portable` 标记或 `data` 目录/条目时启用便携模式。
+/// Release 构建当可执行文件同级存在 `.portable` 标记或 `data` 目录时启用便携模式。
 pub fn should_use_portable_mode(exe_dir: &Path, is_debug: bool) -> bool {
     if is_debug {
         return true;
     }
-    exe_dir.join(".portable").exists() || exe_dir.join("data").is_dir() || exe_dir.join("data").exists()
+    exe_dir.join(".portable").exists() || exe_dir.join("data").is_dir()
 }
 
 /// 解析应用运行期数据目录与 WebView2 缓存目录。
@@ -116,9 +116,14 @@ mod tests {
         std::fs::create_dir_all(dir_with_data.join("data")).unwrap();
         assert!(should_use_portable_mode(&dir_with_data, false));
 
+        let dir_with_data_file = make_temp_dir("with_data_file");
+        File::create(dir_with_data_file.join("data")).unwrap();
+        assert!(!should_use_portable_mode(&dir_with_data_file, false));
+
         let _ = std::fs::remove_dir_all(&dir_empty);
         let _ = std::fs::remove_dir_all(&dir_dot_portable);
         let _ = std::fs::remove_dir_all(&dir_with_data);
+        let _ = std::fs::remove_dir_all(&dir_with_data_file);
     }
 
     #[test]

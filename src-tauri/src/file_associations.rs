@@ -72,6 +72,13 @@ pub fn extract_exe_path_from_command(command: &str) -> Option<String> {
     }
 }
 
+/// 判断注册表 ProgID 是否属于 Rondo（精确匹配自注册 ProgID、历史 NSIS ProgID 与 Applications 项）。
+pub fn matches_rondo_prog_id(prog: &str) -> bool {
+    prog.eq_ignore_ascii_case("Rondo.Audio")
+        || prog.eq_ignore_ascii_case("Rondo Audio File")
+        || prog.eq_ignore_ascii_case("Applications\\rondo.exe")
+}
+
 #[cfg(target_os = "windows")]
 mod win32_impl {
     use super::*;
@@ -80,8 +87,9 @@ mod win32_impl {
     use windows::core::{PCWSTR, w};
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, WIN32_ERROR};
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyW,
-        RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
+        RegCreateKeyW, RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
+        RegQueryValueExW, RegSetValueExW,
     };
     use windows::Win32::UI::Shell::{
         SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW,
@@ -184,7 +192,10 @@ mod win32_impl {
                 Some(&mut byte_len),
             )
         };
-        if query_len_status != WIN32_ERROR(0) || byte_len == 0 {
+        if query_len_status != WIN32_ERROR(0)
+            || byte_len == 0
+            || (reg_type != REG_SZ.0 && reg_type != REG_EXPAND_SZ.0)
+        {
             return None;
         }
 
@@ -201,7 +212,7 @@ mod win32_impl {
                 Some(&mut read_bytes),
             )
         };
-        if status != WIN32_ERROR(0) {
+        if status != WIN32_ERROR(0) || (reg_type != REG_SZ.0 && reg_type != REG_EXPAND_SZ.0) {
             return None;
         }
         let actual_u16_len = (read_bytes as usize / 2).min(buf.len());
@@ -269,12 +280,6 @@ mod win32_impl {
         query_reg_sz(guard.0, Some(&dot_ext))
             .map(|val| val == APP_PROG_ID)
             .unwrap_or(false)
-    }
-
-    fn matches_rondo_prog_id(prog: &str) -> bool {
-        prog == APP_PROG_ID
-            || prog.starts_with(APP_NAME)
-            || prog.eq_ignore_ascii_case("Applications\\rondo.exe")
     }
 
     fn is_ext_user_default(ext: &str) -> bool {
@@ -347,7 +352,7 @@ mod win32_impl {
         set_reg_sz(prog_key.0, None, PROG_ID_DESCRIPTION)?;
 
         let icon_key = create_hkcu_subkey(&format!("{prog_subkey}\\DefaultIcon"))?;
-        set_reg_sz(icon_key.0, None, &format!("{exe_str},0"))?;
+        set_reg_sz(icon_key.0, None, &format!("\"{exe_str}\",0"))?;
 
         let cmd_key = create_hkcu_subkey(&format!("{prog_subkey}\\shell\\open\\command"))?;
         set_reg_sz(cmd_key.0, None, &format!("\"{exe_str}\" \"%1\""))?;
@@ -357,7 +362,7 @@ mod win32_impl {
         let cap_key = create_hkcu_subkey(&cap_subkey)?;
         set_reg_sz(cap_key.0, Some("ApplicationName"), APP_NAME)?;
         set_reg_sz(cap_key.0, Some("ApplicationDescription"), APP_DESCRIPTION)?;
-        set_reg_sz(cap_key.0, Some("ApplicationIcon"), &format!("{exe_str},0"))?;
+        set_reg_sz(cap_key.0, Some("ApplicationIcon"), &format!("\"{exe_str}\",0"))?;
 
         let assoc_subkey = format!("{cap_subkey}\\FileAssociations");
         let assoc_key = create_hkcu_subkey(&assoc_subkey)?;
@@ -386,7 +391,12 @@ mod win32_impl {
 
     pub fn clear_file_associations() -> Result<FileAssociationStatus, String> {
         delete_reg_tree_if_exists(&format!("Software\\Classes\\{APP_PROG_ID}"))?;
-        delete_reg_tree_if_exists(&format!("Software\\{APP_NAME}"))?;
+        delete_reg_tree_if_exists(&format!("Software\\{APP_NAME}\\Capabilities"))?;
+        let app_root_wide = to_wide_null(&format!("Software\\{APP_NAME}"));
+        unsafe {
+            // 仅当 Software\Rondo 为空键时清理，保留可能存在的其他应用设置子键
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(app_root_wide.as_ptr()));
+        }
         delete_reg_value_if_exists("Software\\RegisteredApplications", APP_NAME)?;
 
         for &ext in SUPPORTED_EXTENSIONS {
@@ -410,13 +420,21 @@ mod win32_impl {
             if registered_exe.eq_ignore_ascii_case(&current_exe) {
                 return;
             }
+            // 原已注册的 exe 仍存在时不静默抢占（避免临时运行便携版劫持安装版关联）
+            if std::path::Path::new(&registered_exe).is_file() {
+                return;
+            }
 
             let prog_subkey = format!("Software\\Classes\\{APP_PROG_ID}");
             if let Ok(icon_key) = create_hkcu_subkey(&format!("{prog_subkey}\\DefaultIcon")) {
-                let _ = set_reg_sz(icon_key.0, None, &format!("{current_exe},0"));
+                let _ = set_reg_sz(icon_key.0, None, &format!("\"{current_exe}\",0"));
             }
             if let Ok(cmd_key) = create_hkcu_subkey(&format!("{prog_subkey}\\shell\\open\\command")) {
                 let _ = set_reg_sz(cmd_key.0, None, &format!("\"{current_exe}\" \"%1\""));
+            }
+            let cap_subkey = format!("Software\\{APP_NAME}\\Capabilities");
+            if let Ok(Some(cap_key)) = open_hkcu_subkey(&cap_subkey, KEY_WRITE) {
+                let _ = set_reg_sz(cap_key.0, Some("ApplicationIcon"), &format!("\"{current_exe}\",0"));
             }
             notify_assoc_changed();
             tracing::info!(
@@ -544,5 +562,16 @@ mod tests {
             Some(r"C:\Rondo\rondo.exe".to_string())
         );
         assert_eq!(extract_exe_path_from_command("   "), None);
+    }
+
+    #[test]
+    fn test_matches_rondo_prog_id() {
+        assert!(matches_rondo_prog_id("Rondo.Audio"));
+        assert!(matches_rondo_prog_id("rondo.audio"));
+        assert!(matches_rondo_prog_id("Rondo Audio File"));
+        assert!(matches_rondo_prog_id(r"Applications\rondo.exe"));
+        assert!(!matches_rondo_prog_id("RondoEditor.Doc"));
+        assert!(!matches_rondo_prog_id("RondomPlayer"));
+        assert!(!matches_rondo_prog_id("Rondo.Audio.v2"));
     }
 }

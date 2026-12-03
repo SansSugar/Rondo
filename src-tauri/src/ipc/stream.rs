@@ -1,9 +1,9 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter};
@@ -15,6 +15,8 @@ use crate::windows_integration::WindowsIntegrationManager;
 
 const PLAYBACK_POSITION_PERSIST_INTERVAL: Duration = Duration::from_secs(10);
 const RECENT_PLAY_THRESHOLD_MS: u64 = 30_000;
+const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 struct RecentPlayTracker {
     session_id: u64,
@@ -62,16 +64,31 @@ pub struct RealtimeFrame {
 
 /// 多窗口高频实时推流管理器，按窗口标签维护 IPC 通道并以单一 60fps 后台线程广播进度与频谱帧。
 pub struct StreamManager {
-    channels: Arc<Mutex<HashMap<String, Channel<RealtimeFrame>>>>,
-    running: Arc<AtomicBool>,
+    channels: Arc<Mutex<HashMap<String, (u64, Channel<RealtimeFrame>)>>>,
+    next_channel_id: Arc<AtomicU64>,
+    active_generation: Arc<AtomicU64>,
+    next_generation: AtomicU64,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    wake_pair: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl StreamManager {
     pub fn new() -> Self {
         Self {
             channels: Arc::new(Mutex::new(HashMap::new())),
-            running: Arc::new(AtomicBool::new(false)),
+            next_channel_id: Arc::new(AtomicU64::new(1)),
+            active_generation: Arc::new(AtomicU64::new(0)),
+            next_generation: AtomicU64::new(1),
+            worker: Mutex::new(None),
+            wake_pair: Arc::new((Mutex::new(false), Condvar::new())),
         }
+    }
+
+    fn notify_worker(&self) {
+        let (lock, cvar) = &*self.wake_pair;
+        let mut signaled = lock.lock();
+        *signaled = true;
+        cvar.notify_all();
     }
 
     /// 注册或覆盖窗口的实时推流通道；首次注册时按需启动全局 60fps 推流线程，发送失败的通道自动移除。
@@ -85,31 +102,52 @@ impl StreamManager {
         win_integration: Arc<WindowsIntegrationManager>,
         app: AppHandle,
     ) {
+        let chan_id = self.next_channel_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut chans = self.channels.lock();
-            chans.insert(window_label, channel);
+            chans.insert(window_label, (chan_id, channel));
         }
+        self.notify_worker();
 
-        // CAS 保证全局仅启动单一 60fps 推流线程
-        if !self.running.swap(true, Ordering::SeqCst) {
-            let running = self.running.clone();
+        let mut worker_guard = self.worker.lock();
+        if worker_guard.is_none() {
+            let my_gen = self.next_generation.fetch_add(1, Ordering::Relaxed);
+            self.active_generation.store(my_gen, Ordering::Release);
+
+            let active_generation = self.active_generation.clone();
             let channels = self.channels.clone();
+            let wake_pair = self.wake_pair.clone();
 
-            thread::spawn(move || {
-                let mut sp = SpectrumProcessor::new();
-                let mut last_position_persist_at = Instant::now();
-                let mut recent_tracker = RecentPlayTracker::new(Instant::now());
+            match thread::Builder::new()
+                .name("rondo-realtime-stream".to_string())
+                .spawn(move || {
+                    let mut sp = SpectrumProcessor::new();
+                    let mut last_position_persist_at = Instant::now();
+                    let mut recent_tracker = RecentPlayTracker::new(Instant::now());
 
-                while running.load(Ordering::Relaxed) {
-                    let start_time = Instant::now();
+                    while active_generation.load(Ordering::Acquire) == my_gen {
+                        let start_time = Instant::now();
 
-                    let has_channels = {
-                        let chans = channels.lock();
-                        !chans.is_empty()
-                    };
+                        let channel_snapshot: Vec<(String, u64, Channel<RealtimeFrame>)> = {
+                            let chans = channels.lock();
+                            chans
+                                .iter()
+                                .map(|(label, (cid, ch))| (label.clone(), *cid, ch.clone()))
+                                .collect()
+                        };
+                        let has_channels = !channel_snapshot.is_empty();
 
-                    if has_channels {
-                        let (frame, gapless_new_track_id, play_session_id) = {
+                        let (
+                            gapless_new_track_id,
+                            play_session_id,
+                            is_playing,
+                            is_ended,
+                            track_id,
+                            position_ms,
+                            duration_ms,
+                            sample_rate,
+                            channel_payload,
+                        ) = {
                             let mut eng = engine.lock();
                             let gapless_tid = eng.poll_gapless_transition();
                             eng.poll_device_health();
@@ -117,38 +155,32 @@ impl StreamManager {
                             let is_ended = eng.is_track_ended();
                             let track_id = eng.current_track_id();
                             let session_id = eng.play_session_id();
+                            let pos_ms = eng.position_ms();
+                            let dur_ms = eng.duration_ms();
+                            let sr = eng.sample_rate();
 
-                            let sample_rate = eng.sample_rate();
-                            let frame = if is_playing {
-                                let samples = eng.get_fft_samples();
-                                let spectrum = sp.compute_spectrum(&samples, sample_rate);
-                                RealtimeFrame {
-                                    position_ms: eng.position_ms(),
-                                    duration_ms: eng.duration_ms(),
-                                    is_playing: true,
-                                    is_ended,
-                                    track_id,
-                                    volume: eng.volume(),
-                                    is_muted: eng.is_muted(),
-                                    ab_state: eng.ab_repeat_state(),
-                                    spectrum: spectrum.to_vec(),
-                                }
+                            let payload = if has_channels {
+                                let samples = if is_playing {
+                                    eng.get_fft_samples()
+                                } else {
+                                    [0.0f32; FFT_SIZE]
+                                };
+                                Some((eng.volume(), eng.is_muted(), eng.ab_repeat_state(), samples))
                             } else {
-                                let samples = [0.0f32; FFT_SIZE];
-                                let spectrum = sp.compute_spectrum(&samples, sample_rate);
-                                RealtimeFrame {
-                                    position_ms: eng.position_ms(),
-                                    duration_ms: eng.duration_ms(),
-                                    is_playing: false,
-                                    is_ended,
-                                    track_id,
-                                    volume: eng.volume(),
-                                    is_muted: eng.is_muted(),
-                                    ab_state: eng.ab_repeat_state(),
-                                    spectrum: spectrum.to_vec(),
-                                }
+                                None
                             };
-                            (frame, gapless_tid, session_id)
+
+                            (
+                                gapless_tid,
+                                session_id,
+                                is_playing,
+                                is_ended,
+                                track_id,
+                                pos_ms,
+                                dur_ms,
+                                sr,
+                                payload,
+                            )
                         };
 
                         let dt_ms = start_time
@@ -158,20 +190,20 @@ impl StreamManager {
                         recent_tracker.last_tick = start_time;
 
                         if play_session_id != recent_tracker.session_id
-                            || frame.track_id != recent_tracker.track_id
+                            || track_id != recent_tracker.track_id
                         {
                             recent_tracker.session_id = play_session_id;
-                            recent_tracker.track_id = frame.track_id;
+                            recent_tracker.track_id = track_id;
                             recent_tracker.accumulated_ms = 0;
                             recent_tracker.recorded = false;
                         }
 
-                        if !recent_tracker.recorded && frame.is_playing {
-                            if let Some(tid) = frame.track_id {
+                        if !recent_tracker.recorded && is_playing {
+                            if let Some(tid) = track_id {
                                 recent_tracker.accumulated_ms =
                                     recent_tracker.accumulated_ms.saturating_add(dt_ms);
                                 let threshold_ms =
-                                    RecentPlayTracker::compute_threshold_ms(frame.duration_ms);
+                                    RecentPlayTracker::compute_threshold_ms(duration_ms);
                                 if recent_tracker.accumulated_ms >= threshold_ms {
                                     recent_tracker.recorded = true;
                                     if let Err(e) = db.record_track_play(tid) {
@@ -203,7 +235,7 @@ impl StreamManager {
                                 win_integration.on_track_changed(
                                     &track,
                                     0,
-                                    frame.duration_ms,
+                                    duration_ms,
                                     true,
                                     custom_cover,
                                 );
@@ -212,64 +244,137 @@ impl StreamManager {
                             }
                         } else {
                             win_integration.on_realtime_tick(
-                                frame.is_playing,
-                                frame.track_id.is_some() || frame.duration_ms > 0,
-                                frame.position_ms,
-                                frame.duration_ms,
+                                is_playing,
+                                track_id.is_some() || duration_ms > 0,
+                                position_ms,
+                                duration_ms,
                             );
-                            if frame.is_playing
+                            if is_playing
                                 && start_time.duration_since(last_position_persist_at)
                                     >= PLAYBACK_POSITION_PERSIST_INTERVAL
                             {
                                 last_position_persist_at = start_time;
-                                if let Some(tid) = frame.track_id {
+                                if let Some(tid) = track_id {
                                     config_mgr.update(|cfg| {
                                         cfg.playback.last_track_id = Some(tid);
-                                        cfg.playback.last_position_ms = frame.position_ms;
+                                        cfg.playback.last_position_ms = position_ms;
                                     });
                                 }
                             }
                         }
 
-                        let mut chans = channels.lock();
-                        chans.retain(|_label, ch| ch.send(frame.clone()).is_ok());
-                    } else {
-                        recent_tracker.last_tick = start_time;
-                    }
+                        if let Some((volume, is_muted, ab_state, samples)) = channel_payload {
+                            let spectrum = sp.compute_spectrum(&samples, sample_rate);
+                            let frame = RealtimeFrame {
+                                position_ms,
+                                duration_ms,
+                                is_playing,
+                                is_ended,
+                                track_id,
+                                volume,
+                                is_muted,
+                                ab_state,
+                                spectrum: spectrum.to_vec(),
+                            };
 
-                    let elapsed = start_time.elapsed();
-                    let target_interval = Duration::from_millis(16);
-                    if elapsed < target_interval {
-                        thread::sleep(target_interval - elapsed);
+                            let mut dead_channels: Vec<(String, u64)> = Vec::new();
+                            for (label, cid, ch) in &channel_snapshot {
+                                if ch.send(frame.clone()).is_err() {
+                                    dead_channels.push((label.clone(), *cid));
+                                }
+                            }
+                            if !dead_channels.is_empty() {
+                                let mut chans = channels.lock();
+                                for (label, cid) in dead_channels {
+                                    if chans.get(&label).map(|(id, _)| *id) == Some(cid) {
+                                        chans.remove(&label);
+                                    }
+                                }
+                            }
+                        }
+
+                        if active_generation.load(Ordering::Acquire) != my_gen {
+                            break;
+                        }
+
+                        let target_interval = if has_channels {
+                            ACTIVE_FRAME_INTERVAL
+                        } else {
+                            IDLE_POLL_INTERVAL
+                        };
+                        let elapsed = start_time.elapsed();
+                        if elapsed < target_interval {
+                            let wait_dur = target_interval - elapsed;
+                            let (lock, cvar) = &*wake_pair;
+                            let mut signaled = lock.lock();
+                            if !*signaled {
+                                cvar.wait_for(&mut signaled, wait_dur);
+                            }
+                            *signaled = false;
+                        }
                     }
+                }) {
+                Ok(handle) => {
+                    *worker_guard = Some(handle);
                 }
-            });
+                Err(err) => {
+                    self.active_generation.store(0, Ordering::Release);
+                    tracing::error!("启动 60fps 实时推流线程失败: {err}");
+                }
+            }
         }
     }
 
-    pub fn start_stream(
-        &self,
-        engine: Arc<Mutex<AudioEngine>>,
-        config_mgr: Arc<ConfigManager>,
-        db: Arc<LibraryDatabase>,
-        win_integration: Arc<WindowsIntegrationManager>,
-        app: AppHandle,
-        channel: Channel<RealtimeFrame>,
-    ) {
-        self.register_channel(
-            "main".to_string(),
-            channel,
-            engine,
-            config_mgr,
-            db,
-            win_integration,
-            app,
-        );
+    pub fn stop(&self) {
+        let mut worker_guard = self.worker.lock();
+        self.active_generation.store(0, Ordering::Release);
+        {
+            let mut chans = self.channels.lock();
+            chans.clear();
+        }
+        self.notify_worker();
+        if let Some(handle) = worker_guard.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_stream_manager_stop_is_idempotent_without_worker() {
+        let mgr = StreamManager::new();
+        assert_eq!(mgr.active_generation.load(Ordering::Acquire), 0);
+        mgr.stop();
+        mgr.stop();
+        assert!(mgr.worker.lock().is_none());
+        assert!(mgr.channels.lock().is_empty());
     }
 
-    pub fn stop(&self) {
-        self.running.store(false, Ordering::SeqCst);
-        let mut chans = self.channels.lock();
-        chans.clear();
+    #[test]
+    fn test_stream_manager_stop_joins_active_worker_and_resets_generation() {
+        let mgr = StreamManager::new();
+        let active_gen = mgr.active_generation.clone();
+        let wake_pair = mgr.wake_pair.clone();
+        let my_gen = mgr.next_generation.fetch_add(1, Ordering::Relaxed);
+        active_gen.store(my_gen, Ordering::Release);
+
+        let handle = thread::spawn(move || {
+            while active_gen.load(Ordering::Acquire) == my_gen {
+                let (lock, cvar) = &*wake_pair;
+                let mut signaled = lock.lock();
+                if !*signaled {
+                    cvar.wait_for(&mut signaled, Duration::from_millis(200));
+                }
+                *signaled = false;
+            }
+        });
+        *mgr.worker.lock() = Some(handle);
+
+        mgr.stop();
+        assert_eq!(mgr.active_generation.load(Ordering::Acquire), 0);
+        assert!(mgr.worker.lock().is_none());
     }
 }

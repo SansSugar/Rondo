@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ use crate::config::{
 use crate::file_associations::{self, FileAssociationStatus};
 use crate::hotkey::{GlobalHotkeyEntryStatus, GlobalHotkeyManager, GlobalHotkeyProbeResult};
 use crate::ipc::stream::{RealtimeFrame, StreamManager};
+use crate::ipc::taskbar_lyric::LyricWindowManager;
 use crate::library::db::LibraryDatabase;
 use crate::library::models::Track;
 use crate::windows_integration::WindowsIntegrationManager;
@@ -28,6 +30,7 @@ pub struct AppAudioState {
     pub config_mgr: Arc<ConfigManager>,
     pub win_integration: Arc<WindowsIntegrationManager>,
     pub pending_launch_tracks: Arc<Mutex<Vec<Track>>>,
+    pub frontend_ready: Arc<AtomicBool>,
     pub app_paths: AppPaths,
 }
 
@@ -57,36 +60,43 @@ fn eq_preset_name(preset: EqPreset) -> &'static str {
 }
 
 #[tauri::command]
-pub fn play_track(
+pub async fn play_track(
     path: String,
     state: State<'_, AppAudioState>,
 ) -> Result<PlayerSnapshot, String> {
-    let snapshot = {
-        let mut eng = state.engine.lock();
-        eng.load_file(&path).map_err(|e| e.to_string())?;
-        eng.set_current_track_id(None);
-        eng.play().map_err(|e| e.to_string())?;
+    let engine = state.engine.clone();
+    let win_integration = state.win_integration.clone();
 
-        PlayerSnapshot {
-            is_playing: true,
-            position_ms: eng.position_ms(),
-            duration_ms: eng.duration_ms(),
-            volume: eng.volume(),
-            is_muted: eng.is_muted(),
-            current_file: eng.current_file().map(|s| s.to_string()),
-            ab_state: eng.ab_repeat_state(),
-            track_id: None,
-        }
-    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = {
+            let mut eng = engine.lock();
+            eng.load_file(&path).map_err(|e| e.to_string())?;
+            eng.set_current_track_id(None);
+            eng.play().map_err(|e| e.to_string())?;
 
-    state.win_integration.on_raw_track_changed(
-        &path,
-        snapshot.position_ms,
-        snapshot.duration_ms,
-        true,
-    );
+            PlayerSnapshot {
+                is_playing: true,
+                position_ms: eng.position_ms(),
+                duration_ms: eng.duration_ms(),
+                volume: eng.volume(),
+                is_muted: eng.is_muted(),
+                current_file: eng.current_file().map(|s| s.to_string()),
+                ab_state: eng.ab_repeat_state(),
+                track_id: None,
+            }
+        };
 
-    Ok(snapshot)
+        win_integration.on_raw_track_changed(
+            &path,
+            snapshot.position_ms,
+            snapshot.duration_ms,
+            true,
+        );
+
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|e| format!("播放曲目任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -243,13 +253,13 @@ pub fn set_eq_enabled(enabled: bool, state: State<'_, AppAudioState>) {
 }
 
 #[tauri::command]
-pub fn set_replay_gain(gain_db: f32, state: State<'_, AppAudioState>) {
+pub fn set_replay_gain(enabled: bool, state: State<'_, AppAudioState>) {
     {
         let mut eng = state.engine.lock();
-        eng.set_replay_gain(gain_db);
+        eng.set_replay_gain_enabled(enabled);
     }
     state.config_mgr.update(|cfg| {
-        cfg.eq.replay_gain_enabled = gain_db < -0.1;
+        cfg.eq.replay_gain_enabled = enabled;
     });
 }
 
@@ -279,6 +289,7 @@ pub fn get_player_snapshot(state: State<'_, AppAudioState>) -> PlayerSnapshot {
 
 #[tauri::command]
 pub fn take_pending_launch_tracks(state: State<'_, AppAudioState>) -> Vec<Track> {
+    state.frontend_ready.store(true, Ordering::Release);
     let mut guard = state.pending_launch_tracks.lock();
     std::mem::take(&mut *guard)
 }
@@ -302,42 +313,55 @@ pub fn start_realtime_stream(
 }
 
 #[tauri::command]
-pub fn list_audio_output_devices(
+pub async fn list_audio_output_devices(
     backend: Option<String>,
     state: State<'_, AppAudioState>,
-) -> Vec<AudioOutputDevice> {
-    let backend_code = match backend.as_deref() {
-        Some(b) => backend_str_to_code(b),
-        None => {
-            let status = state.engine.lock().output_status();
-            backend_str_to_code(&status.requested_backend)
-        }
-    };
-    enumerate_playback_devices(backend_code)
+) -> Result<Vec<AudioOutputDevice>, String> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let backend_code = match backend.as_deref() {
+            Some(b) => backend_str_to_code(b),
+            None => {
+                let status = engine.lock().output_status();
+                backend_str_to_code(&status.requested_backend)
+            }
+        };
+        enumerate_playback_devices(backend_code)
+    })
+    .await
+    .map_err(|e| format!("枚举音频设备任务调度失败: {e}"))
 }
 
 #[tauri::command]
-pub fn reconfigure_audio_output(
+pub async fn reconfigure_audio_output(
     backend: String,
     buffer_latency_ms: u32,
     device_id: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<AudioOutputStatus, String> {
-    let backend_code = backend_str_to_code(&backend);
-    let status = state
-        .engine
-        .lock()
-        .reconfigure_output(backend_code, buffer_latency_ms, device_id.as_deref())
-        .map_err(|e| e.to_string())?;
+    let engine = state.engine.clone();
+    let config_mgr = state.config_mgr.clone();
 
-    let updated = state.config_mgr.update(|cfg| {
-        cfg.settings.audio_backend = status.effective_backend.clone();
-        cfg.settings.buffer_latency_ms = status.buffer_latency_ms;
-        cfg.settings.audio_device_id = status.effective_device_id.clone();
-    });
-    let _ = app.emit("config://updated", &updated);
-    Ok(status)
+    tauri::async_runtime::spawn_blocking(move || {
+        let backend_code = backend_str_to_code(&backend);
+        let status = engine
+            .lock()
+            .reconfigure_output(backend_code, buffer_latency_ms, device_id.as_deref())
+            .map_err(|e| e.to_string())?;
+
+        let updated = config_mgr.update(|cfg| {
+            if status.effective_backend != "Null" {
+                cfg.settings.audio_backend = status.effective_backend.clone();
+            }
+            cfg.settings.buffer_latency_ms = status.buffer_latency_ms;
+            cfg.settings.audio_device_id = status.effective_device_id.clone();
+        });
+        let _ = app.emit("config://updated", &updated);
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("重配音频输出任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -428,29 +452,84 @@ pub fn update_settings_config(
 }
 
 #[tauri::command]
-pub fn reset_settings_config(
+pub async fn reset_settings_config(
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
     hotkey_mgr: State<'_, GlobalHotkeyManager>,
-) -> SettingsConfig {
-    let updated = state.config_mgr.update(|cfg| {
+    lyric_mgr: State<'_, LyricWindowManager>,
+) -> Result<SettingsConfig, String> {
+    let mut updated = state.config_mgr.update(|cfg| {
         cfg.settings = SettingsConfig::default();
+        cfg.desktop_lyric_pos = None;
     });
-    {
-        let mut eng = state.engine.lock();
-        eng.set_gapless_enabled(updated.settings.gapless_playback);
-        let _ = eng.reconfigure_output(
-            backend_str_to_code(&updated.settings.audio_backend),
-            updated.settings.buffer_latency_ms,
-            updated.settings.audio_device_id.as_deref(),
-        );
+
+    let engine = state.engine.clone();
+    let config_mgr = state.config_mgr.clone();
+    let target_backend = updated.settings.audio_backend.clone();
+    let target_latency = updated.settings.buffer_latency_ms;
+    let target_device_id = updated.settings.audio_device_id.clone();
+    let target_gapless = updated.settings.gapless_playback;
+
+    let reconfig_res = tauri::async_runtime::spawn_blocking(move || {
+        let mut eng = engine.lock();
+        eng.set_gapless_enabled(target_gapless);
+        eng.reconfigure_output(
+            backend_str_to_code(&target_backend),
+            target_latency,
+            target_device_id.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("重置音频输出任务调度失败: {e}"))?;
+
+    match reconfig_res {
+        Ok(status) => {
+            if status.exclusive_fallback
+                || status.device_fallback
+                || (status.effective_backend != "Null"
+                    && status.effective_backend != updated.settings.audio_backend)
+                || status.buffer_latency_ms != updated.settings.buffer_latency_ms
+                || status.effective_device_id != updated.settings.audio_device_id
+            {
+                updated = config_mgr.update(|cfg| {
+                    if status.effective_backend != "Null" {
+                        cfg.settings.audio_backend = status.effective_backend.clone();
+                    }
+                    cfg.settings.buffer_latency_ms = status.buffer_latency_ms;
+                    cfg.settings.audio_device_id = status.effective_device_id.clone();
+                });
+            }
+        }
+        Err(err) => {
+            tracing::warn!("重置设置时重配音频输出失败: {}", err);
+        }
     }
+
     hotkey_mgr.sync(
         updated.settings.global_hotkeys_enabled,
         updated.settings.global_hotkeys.clone(),
     );
+
+    let lyric_mgr_cloned = lyric_mgr.inner().clone();
+    let app_for_lyric = app.clone();
+    let settings_for_lyric = updated.settings.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        lyric_mgr_cloned.apply_settings_reset(&app_for_lyric, &settings_for_lyric)
+    })
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            tracing::warn!("重置设置时同步双栖歌词窗口失败: {}", err);
+        }
+        Err(err) => {
+            tracing::warn!("重置设置时调度歌词窗口同步任务失败: {}", err);
+        }
+    }
+
     let _ = app.emit("config://updated", &updated);
-    updated.settings
+    Ok(updated.settings)
 }
 
 #[tauri::command]
@@ -468,11 +547,7 @@ pub fn update_eq_config(
         for (i, &gain) in updated.eq.bands.iter().enumerate() {
             eng.set_eq_band(i, gain);
         }
-        eng.set_replay_gain(if updated.eq.replay_gain_enabled {
-            -6.0
-        } else {
-            0.0
-        });
+        eng.set_replay_gain_enabled(updated.eq.replay_gain_enabled);
     }
     let _ = app.emit("config://updated", &updated);
     updated.eq

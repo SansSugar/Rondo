@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -576,6 +578,8 @@ pub struct AppConfig {
     pub library_sort: LibrarySortConfig,
     #[serde(default = "default_dock_button_order")]
     pub dock_button_order: Vec<String>,
+    #[serde(default)]
+    pub desktop_lyric_pos: Option<[i32; 2]>,
 }
 
 impl Default for AppConfig {
@@ -588,6 +592,7 @@ impl Default for AppConfig {
             playback: PlaybackSessionConfig::default(),
             library_sort: LibrarySortConfig::default(),
             dock_button_order: default_dock_button_order(),
+            desktop_lyric_pos: None,
         }
     }
 }
@@ -623,6 +628,13 @@ impl AppConfig {
     }
 }
 
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct ConfigState {
+    cfg: AppConfig,
+    revision: u64,
+}
+
 enum ConfigMsg {
     MarkDirty,
     Flush(mpsc::Sender<()>),
@@ -631,7 +643,7 @@ enum ConfigMsg {
 /// 便携化配置管理器（对应 `./data/config.json`），采用 200ms 防抖异步落盘与临时文件 rename 原子写入。
 pub struct ConfigManager {
     config_path: PathBuf,
-    current: Arc<Mutex<AppConfig>>,
+    state: Arc<Mutex<ConfigState>>,
     tx: Sender<ConfigMsg>,
 }
 
@@ -639,51 +651,77 @@ impl ConfigManager {
     /// 加载磁盘配置（缺失或解析失败时回退默认值）并启动后台防抖写盘线程。
     pub fn new(config_path: PathBuf) -> Self {
         let initial = Self::load_from_disk(&config_path);
-        let current = Arc::new(Mutex::new(initial));
+        let state = Arc::new(Mutex::new(ConfigState {
+            cfg: initial,
+            revision: 0,
+        }));
         let (tx, rx) = mpsc::channel::<ConfigMsg>();
 
         let path_for_thread = config_path.clone();
-        let current_for_thread = current.clone();
+        let state_for_thread = state.clone();
 
         std::thread::Builder::new()
             .name("rondo-config-writer".to_string())
             .spawn(move || {
-                let mut dirty = false;
+                const MAX_AUTO_RETRIES: u32 = 5;
+                let mut persisted_revision = 0u64;
+                let mut consecutive_failures = 0u32;
+
+                let persist_if_needed = |persisted_rev: &mut u64, failures: &mut u32, is_flush: bool| {
+                    let pending = {
+                        let guard = state_for_thread.lock();
+                        if guard.revision == *persisted_rev {
+                            None
+                        } else {
+                            Some((guard.cfg.clone(), guard.revision))
+                        }
+                    };
+                    if let Some((snapshot, rev)) = pending {
+                        match Self::write_to_disk(&path_for_thread, &snapshot) {
+                            Ok(()) => {
+                                *persisted_rev = rev;
+                                *failures = 0;
+                            }
+                            Err(err) => {
+                                *failures = failures.saturating_add(1);
+                                if is_flush {
+                                    tracing::warn!("退出刷盘 config.json 失败: {err}");
+                                } else {
+                                    tracing::warn!("防抖保存 config.json 失败: {err}");
+                                }
+                            }
+                        }
+                    }
+                };
+
                 loop {
-                    let recv_res = if dirty {
+                    let has_unpersisted = {
+                        let guard = state_for_thread.lock();
+                        guard.revision != persisted_revision
+                    };
+
+                    let recv_res = if has_unpersisted && consecutive_failures == 0 {
                         rx.recv_timeout(Duration::from_millis(200))
+                    } else if has_unpersisted && consecutive_failures < MAX_AUTO_RETRIES {
+                        rx.recv_timeout(Duration::from_millis(1000))
                     } else {
                         rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                     };
 
                     match recv_res {
                         Ok(ConfigMsg::MarkDirty) => {
-                            dirty = true;
+                            // 新修改触发时重置退避计数，确保后续防抖定时器可重新介入
+                            consecutive_failures = 0;
                         }
                         Ok(ConfigMsg::Flush(ack)) => {
-                            if dirty {
-                                let snapshot = current_for_thread.lock().clone();
-                                if let Err(err) = Self::write_to_disk(&path_for_thread, &snapshot) {
-                                    tracing::warn!("退出刷盘 config.json 失败: {err}");
-                                }
-                                dirty = false;
-                            }
+                            persist_if_needed(&mut persisted_revision, &mut consecutive_failures, true);
                             let _ = ack.send(());
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if dirty {
-                                let snapshot = current_for_thread.lock().clone();
-                                if let Err(err) = Self::write_to_disk(&path_for_thread, &snapshot) {
-                                    tracing::warn!("防抖保存 config.json 失败: {err}");
-                                }
-                                dirty = false;
-                            }
+                            persist_if_needed(&mut persisted_revision, &mut consecutive_failures, false);
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            if dirty {
-                                let snapshot = current_for_thread.lock().clone();
-                                let _ = Self::write_to_disk(&path_for_thread, &snapshot);
-                            }
+                            persist_if_needed(&mut persisted_revision, &mut consecutive_failures, true);
                             break;
                         }
                     }
@@ -693,7 +731,7 @@ impl ConfigManager {
 
         Self {
             config_path,
-            current,
+            state,
             tx,
         }
     }
@@ -724,26 +762,46 @@ impl ConfigManager {
         }
         let json = serde_json::to_string_pretty(cfg)
             .map_err(|e| format!("序列化配置失败: {e}"))?;
-        let tmp_path = path.with_extension("json.tmp");
-        fs::write(&tmp_path, json.as_bytes()).map_err(|e| format!("写入临时配置失败: {e}"))?;
-        fs::rename(&tmp_path, path).map_err(|e| format!("替换配置文件失败: {e}"))?;
-        Ok(())
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!("config.{}.{}.tmp", std::process::id(), seq);
+        let tmp_path = path.with_file_name(tmp_name);
+
+        let write_res = (|| -> Result<(), String> {
+            let mut file = fs::File::create(&tmp_path)
+                .map_err(|e| format!("创建临时配置失败: {e}"))?;
+            file.write_all(json.as_bytes())
+                .map_err(|e| format!("写入临时配置失败: {e}"))?;
+            file.sync_all()
+                .map_err(|e| format!("刷新临时配置磁盘缓存失败: {e}"))?;
+            drop(file);
+            fs::rename(&tmp_path, path)
+                .map_err(|e| format!("替换配置文件失败: {e}"))?;
+            Ok(())
+        })();
+
+        if write_res.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        write_res
     }
 
     /// 获取当前内存配置完整快照。
     pub fn snapshot(&self) -> AppConfig {
-        self.current.lock().clone()
+        self.state.lock().cfg.clone()
     }
 
-    /// 原子修改内存配置并执行校验钳制；仅当实际发生变化时投递防抖落盘信号，返回更新后快照。
+    /// 原子修改内存配置并执行校验钳制；仅当实际发生变化时递增修订号并投递防抖落盘信号，返回更新后快照。
     pub fn update<F: FnOnce(&mut AppConfig)>(&self, updater: F) -> AppConfig {
         let (next, changed) = {
-            let mut guard = self.current.lock();
-            let before = guard.clone();
-            updater(&mut guard);
-            guard.sanitize();
-            let changed = *guard != before;
-            (guard.clone(), changed)
+            let mut guard = self.state.lock();
+            let before = guard.cfg.clone();
+            updater(&mut guard.cfg);
+            guard.cfg.sanitize();
+            let changed = guard.cfg != before;
+            if changed {
+                guard.revision = guard.revision.wrapping_add(1);
+            }
+            (guard.cfg.clone(), changed)
         };
         if changed {
             let _ = self.tx.send(ConfigMsg::MarkDirty);
@@ -752,11 +810,11 @@ impl ConfigManager {
     }
 
     pub fn volume(&self) -> f32 {
-        self.current.lock().volume
+        self.state.lock().cfg.volume
     }
 
     pub fn is_muted(&self) -> bool {
-        self.current.lock().muted
+        self.state.lock().cfg.muted
     }
 
     /// 更新内存音量并投递 200ms 防抖写盘请求；入参自动经 `clamp_volume` 钳制。
@@ -787,7 +845,7 @@ impl ConfigManager {
         if self.tx.send(ConfigMsg::Flush(ack_tx)).is_ok() {
             let _ = ack_rx.recv_timeout(Duration::from_millis(500));
         } else {
-            let snapshot = self.current.lock().clone();
+            let snapshot = self.state.lock().cfg.clone();
             let _ = Self::write_to_disk(&self.config_path, &snapshot);
         }
     }
@@ -1036,5 +1094,39 @@ mod tests {
         cfg.eq.active_preset = "Acoustic".to_string();
         cfg.sanitize();
         assert_eq!(cfg.eq.active_preset, "Electronic");
+    }
+
+    #[test]
+    fn test_concurrent_update_and_immediate_flush_preserves_latest() {
+        let path = temp_config_path("concurrent_flush");
+        let mgr = Arc::new(ConfigManager::new(path.clone()));
+
+        let handles: Vec<_> = (0..8)
+            .map(|worker| {
+                let mgr_ref = mgr.clone();
+                std::thread::spawn(move || {
+                    for step in 1..=20 {
+                        let vol = ((worker * 20 + step) as f32) / 160.0;
+                        mgr_ref.schedule_save_volume(vol);
+                        if step % 5 == 0 {
+                            mgr_ref.flush();
+                        }
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().unwrap();
+        }
+        mgr.schedule_save_volume(0.77);
+        mgr.flush();
+
+        let mgr2 = ConfigManager::new(path.clone());
+        assert!((mgr2.volume() - 0.77).abs() < 1e-6);
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
     }
 }

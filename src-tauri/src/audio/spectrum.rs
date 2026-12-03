@@ -71,6 +71,10 @@ impl SpectrumProcessor {
         let mut current_bands = [0.0f32; SPECTRUM_BANDS];
         for b in 0..SPECTRUM_BANDS {
             let f_center = F_MIN * 2.0f32.powf(b as f32 * step_oct);
+            if f_center > fs * 0.495 {
+                current_bands[b] = 0.0;
+                continue;
+            }
             let f_low = (f_center * 2.0f32.powf(-0.5 * step_oct)).max(bin_hz);
             let f_high = (f_center * 2.0f32.powf(0.5 * step_oct)).min(fs * 0.495);
 
@@ -225,5 +229,25 @@ mod tests {
         // 8kHz 在第 8 个倍频程：round(8/9 * 127) = 113
         assert!((peak_8k as isize - 113).abs() <= 1, "peak_8k={peak_8k}");
         assert!(val_8k > 0.4, "val_8k={val_8k}");
+    }
+
+    #[test]
+    fn test_low_sample_rate_above_nyquist_is_zero() {
+        let sample_rate = 16000u32;
+        let mut sp = SpectrumProcessor::new();
+        let mut samples = [0.0f32; FFT_SIZE];
+        for i in 0..FFT_SIZE {
+            // 7.5kHz 接近 16kHz 的奈奎斯特极限，应不导致 8kHz 以上频段被镜像拉高
+            samples[i] = 0.5 * (2.0 * PI * 7500.0 * i as f32 / sample_rate as f32).sin();
+        }
+        let bands = sp.compute_spectrum(&samples, sample_rate);
+        let total_octaves = (F_MAX / F_MIN).log2();
+        let step_oct = total_octaves / (SPECTRUM_BANDS - 1) as f32;
+        for b in 0..SPECTRUM_BANDS {
+            let f_center = F_MIN * 2.0f32.powf(b as f32 * step_oct);
+            if f_center > sample_rate as f32 * 0.495 {
+                assert_eq!(bands[b], 0.0, "band {b} ({f_center}Hz) should be 0 above Nyquist");
+            }
+        }
     }
 }

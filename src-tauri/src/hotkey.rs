@@ -127,7 +127,8 @@ fn build_action_entries(config: &GlobalHotkeyConfig) -> [(&'static str, i32, &st
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{mpsc, Arc};
     use parking_lot::Mutex;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -159,12 +160,13 @@ mod imp {
         suspended: bool,
         config: GlobalHotkeyConfig,
         statuses: Vec<GlobalHotkeyEntryStatus>,
-        pending_ack: Option<mpsc::Sender<Vec<GlobalHotkeyEntryStatus>>>,
-        pending_probe: Option<(String, mpsc::Sender<GlobalHotkeyProbeResult>)>,
+        active_combos: HashSet<(u32, u32)>,
+        pending_acks: Vec<mpsc::Sender<Vec<GlobalHotkeyEntryStatus>>>,
+        pending_probes: VecDeque<(String, mpsc::Sender<GlobalHotkeyProbeResult>)>,
     }
 
     pub struct GlobalHotkeyManager {
-        thread_id: u32,
+        thread_id: AtomicU32,
         shared: Arc<Mutex<SharedState>>,
         thread_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     }
@@ -176,8 +178,9 @@ mod imp {
                 suspended: false,
                 config,
                 statuses: Vec::new(),
-                pending_ack: None,
-                pending_probe: None,
+                active_combos: HashSet::new(),
+                pending_acks: Vec::new(),
+                pending_probes: VecDeque::new(),
             }));
 
             let (ready_tx, ready_rx) = mpsc::channel::<u32>();
@@ -193,16 +196,27 @@ mod imp {
                     }
                     let tid = unsafe { GetCurrentThreadId() };
 
-                    let initial_statuses = {
+                    let (initial_statuses, initial_active) = {
                         let st = shared_worker.lock();
                         apply_registrations(st.enabled && !st.suspended, &st.config)
                     };
-                    shared_worker.lock().statuses = initial_statuses;
+                    {
+                        let mut st = shared_worker.lock();
+                        st.statuses = initial_statuses;
+                        st.active_combos = initial_active;
+                    }
                     let _ = ready_tx.send(tid);
 
                     let mut msg = MSG::default();
                     unsafe {
-                        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        loop {
+                            let ret = GetMessageW(&mut msg, None, 0, 0).0;
+                            if ret <= 0 {
+                                if ret < 0 {
+                                    tracing::warn!("全局热键 GetMessageW 返回错误: {ret}");
+                                }
+                                break;
+                            }
                             match msg.message {
                                 WM_HOTKEY => {
                                     let is_active = {
@@ -216,30 +230,34 @@ mod imp {
                                     }
                                 }
                                 WM_APP_SYNC => {
-                                    let (active, cfg_snapshot, ack_tx) = {
+                                    let (active, cfg_snapshot, acks) = {
                                         let mut st = shared_worker.lock();
                                         (
                                             st.enabled && !st.suspended,
                                             st.config.clone(),
-                                            st.pending_ack.take(),
+                                            std::mem::take(&mut st.pending_acks),
                                         )
                                     };
-                                    let statuses = apply_registrations(active, &cfg_snapshot);
-                                    shared_worker.lock().statuses = statuses.clone();
-                                    if let Some(tx) = ack_tx {
-                                        let _ = tx.send(statuses);
-                                    }
-                                }
-                                WM_APP_PROBE => {
-                                    let probe_req = {
+                                    let (statuses, active_combos) =
+                                        apply_registrations(active, &cfg_snapshot);
+                                    {
                                         let mut st = shared_worker.lock();
-                                        st.pending_probe.take()
-                                    };
-                                    if let Some((combo, tx)) = probe_req {
-                                        let result = probe_registration(&combo);
-                                        let _ = tx.send(result);
+                                        st.statuses = statuses.clone();
+                                        st.active_combos = active_combos;
+                                    }
+                                    for tx in acks {
+                                        let _ = tx.send(statuses.clone());
                                     }
                                 }
+                                WM_APP_PROBE => loop {
+                                    let next_req = shared_worker.lock().pending_probes.pop_front();
+                                    let Some((combo, tx)) = next_req else {
+                                        break;
+                                    };
+                                    let active_combos = shared_worker.lock().active_combos.clone();
+                                    let result = probe_registration(&combo, &active_combos);
+                                    let _ = tx.send(result);
+                                },
                                 _ => {}
                             }
                         }
@@ -252,29 +270,29 @@ mod imp {
             let thread_id = ready_rx.recv().unwrap_or(0);
 
             Self {
-                thread_id,
+                thread_id: AtomicU32::new(thread_id),
                 shared,
                 thread_handle: Mutex::new(Some(handle)),
             }
         }
 
         pub fn sync(&self, enabled: bool, config: GlobalHotkeyConfig) -> Vec<GlobalHotkeyEntryStatus> {
+            let tid = self.thread_id.load(Ordering::Acquire);
+            if tid == 0 {
+                let mut st = self.shared.lock();
+                st.enabled = enabled;
+                st.config = config;
+                return st.statuses.clone();
+            }
             let (ack_tx, ack_rx) = mpsc::channel();
             {
                 let mut st = self.shared.lock();
                 st.enabled = enabled;
                 st.config = config;
-                st.pending_ack = Some(ack_tx);
+                st.pending_acks.push(ack_tx);
             }
-            if self.thread_id != 0 {
-                unsafe {
-                    let _ = PostThreadMessageW(
-                        self.thread_id,
-                        WM_APP_SYNC,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_APP_SYNC, WPARAM(0), LPARAM(0));
             }
             ack_rx
                 .recv_timeout(std::time::Duration::from_millis(800))
@@ -282,20 +300,17 @@ mod imp {
         }
 
         pub fn recheck(&self) -> Vec<GlobalHotkeyEntryStatus> {
+            let tid = self.thread_id.load(Ordering::Acquire);
+            if tid == 0 {
+                return self.status();
+            }
             let (ack_tx, ack_rx) = mpsc::channel();
             {
                 let mut st = self.shared.lock();
-                st.pending_ack = Some(ack_tx);
+                st.pending_acks.push(ack_tx);
             }
-            if self.thread_id != 0 {
-                unsafe {
-                    let _ = PostThreadMessageW(
-                        self.thread_id,
-                        WM_APP_SYNC,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_APP_SYNC, WPARAM(0), LPARAM(0));
             }
             ack_rx
                 .recv_timeout(std::time::Duration::from_millis(800))
@@ -312,20 +327,22 @@ mod imp {
                     reason: Some(err),
                 };
             }
+            let tid = self.thread_id.load(Ordering::Acquire);
+            if tid == 0 {
+                return GlobalHotkeyProbeResult {
+                    combo: trimmed,
+                    available: false,
+                    conflict: false,
+                    reason: Some("热键服务已停止".to_string()),
+                };
+            }
             let (ack_tx, ack_rx) = mpsc::channel();
             {
                 let mut st = self.shared.lock();
-                st.pending_probe = Some((trimmed.clone(), ack_tx));
+                st.pending_probes.push_back((trimmed.clone(), ack_tx));
             }
-            if self.thread_id != 0 {
-                unsafe {
-                    let _ = PostThreadMessageW(
-                        self.thread_id,
-                        WM_APP_PROBE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_APP_PROBE, WPARAM(0), LPARAM(0));
             }
             ack_rx
                 .recv_timeout(std::time::Duration::from_millis(800))
@@ -338,6 +355,7 @@ mod imp {
         }
 
         pub fn set_suspended(&self, suspended: bool) -> Vec<GlobalHotkeyEntryStatus> {
+            let tid = self.thread_id.load(Ordering::Acquire);
             let (ack_tx, ack_rx) = mpsc::channel();
             {
                 let mut st = self.shared.lock();
@@ -345,17 +363,13 @@ mod imp {
                     return st.statuses.clone();
                 }
                 st.suspended = suspended;
-                st.pending_ack = Some(ack_tx);
-            }
-            if self.thread_id != 0 {
-                unsafe {
-                    let _ = PostThreadMessageW(
-                        self.thread_id,
-                        WM_APP_SYNC,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                if tid == 0 {
+                    return st.statuses.clone();
                 }
+                st.pending_acks.push(ack_tx);
+            }
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_APP_SYNC, WPARAM(0), LPARAM(0));
             }
             ack_rx
                 .recv_timeout(std::time::Duration::from_millis(800))
@@ -367,9 +381,10 @@ mod imp {
         }
 
         pub fn shutdown(&self) {
-            if self.thread_id != 0 {
+            let tid = self.thread_id.swap(0, Ordering::AcqRel);
+            if tid != 0 {
                 unsafe {
-                    let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                    let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
                 }
             }
             if let Some(handle) = self.thread_handle.lock().take() {
@@ -397,10 +412,22 @@ mod imp {
         }
     }
 
-    fn probe_registration(combo: &str) -> GlobalHotkeyProbeResult {
+    fn probe_registration(
+        combo: &str,
+        active_combos: &HashSet<(u32, u32)>,
+    ) -> GlobalHotkeyProbeResult {
         let trimmed = combo.trim();
         match parse_hotkey_combo(trimmed) {
             Ok((mods, vk)) => {
+                // Rondo 自身当前已注册的组合键直接视为可用，避免未挂起探测产生自冲突误报
+                if active_combos.contains(&(mods, vk)) {
+                    return GlobalHotkeyProbeResult {
+                        combo: trimmed.to_string(),
+                        available: true,
+                        conflict: false,
+                        reason: None,
+                    };
+                }
                 let res = unsafe {
                     RegisterHotKey(None, PROBE_HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk)
                 };
@@ -436,11 +463,15 @@ mod imp {
         }
     }
 
-    fn apply_registrations(active: bool, config: &GlobalHotkeyConfig) -> Vec<GlobalHotkeyEntryStatus> {
+    fn apply_registrations(
+        active: bool,
+        config: &GlobalHotkeyConfig,
+    ) -> (Vec<GlobalHotkeyEntryStatus>, HashSet<(u32, u32)>) {
         unregister_all();
         let entries = build_action_entries(config);
         let mut results = Vec::with_capacity(entries.len());
         let mut seen_combos: HashMap<(u32, u32), &str> = HashMap::new();
+        let mut active_combos: HashSet<(u32, u32)> = HashSet::new();
 
         for (action, id, combo) in entries {
             let trimmed = combo.trim();
@@ -471,13 +502,16 @@ mod imp {
 
                     let res = unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods), vk) };
                     match res {
-                        Ok(()) => results.push(GlobalHotkeyEntryStatus {
-                            action: action.to_string(),
-                            combo: trimmed.to_string(),
-                            registered: true,
-                            conflict: false,
-                            error: None,
-                        }),
+                        Ok(()) => {
+                            active_combos.insert((mods, vk));
+                            results.push(GlobalHotkeyEntryStatus {
+                                action: action.to_string(),
+                                combo: trimmed.to_string(),
+                                registered: true,
+                                conflict: false,
+                                error: None,
+                            });
+                        }
                         Err(err) => {
                             let (conflict, msg) = classify_register_hotkey_error(&err);
                             tracing::warn!("注册全局热键失败 ({action} = {trimmed}): {err}");
@@ -501,7 +535,7 @@ mod imp {
             }
         }
 
-        results
+        (results, active_combos)
     }
 }
 

@@ -28,6 +28,7 @@ pub const RONDO_BACKEND_WASAPI_SHARED: u32 = 1;
 pub const RONDO_BACKEND_WASAPI_EXCLUSIVE: u32 = 2;
 pub const RONDO_BACKEND_DSOUND: u32 = 3;
 pub const RONDO_BACKEND_WINMM: u32 = 4;
+pub const RONDO_BACKEND_NULL: u32 = 5;
 
 extern "C" {
     pub fn rondo_audio_engine_create(backend_type: c_uint, device_id: *const c_char) -> *mut RondoAudioEngine;
@@ -41,6 +42,7 @@ extern "C" {
     pub fn rondo_audio_engine_get_effective_backend(engine: *mut RondoAudioEngine) -> c_uint;
     pub fn rondo_audio_engine_did_exclusive_fallback(engine: *mut RondoAudioEngine) -> u32;
     pub fn rondo_audio_engine_get_buffer_latency_ms(engine: *mut RondoAudioEngine) -> c_uint;
+    pub fn rondo_audio_engine_get_actual_buffer_latency_ms(engine: *mut RondoAudioEngine) -> c_uint;
     pub fn rondo_audio_engine_get_effective_device_id(engine: *mut RondoAudioEngine) -> *const c_char;
     pub fn rondo_audio_engine_get_effective_device_name(engine: *mut RondoAudioEngine) -> *const c_char;
     pub fn rondo_audio_engine_did_device_fallback(engine: *mut RondoAudioEngine) -> u32;
@@ -61,6 +63,7 @@ extern "C" {
         file_path: *const c_char,
         start_ms: c_uint,
         end_ms: c_uint,
+        replay_gain_linear: c_float,
     ) -> MaResult;
     pub fn rondo_audio_engine_clear_next(engine: *mut RondoAudioEngine);
     pub fn rondo_audio_engine_poll_gapless_transition(engine: *mut RondoAudioEngine) -> c_uint;
@@ -74,7 +77,11 @@ extern "C" {
     pub fn rondo_audio_engine_is_at_end(engine: *mut RondoAudioEngine) -> u32;
     pub fn rondo_audio_engine_set_volume(engine: *mut RondoAudioEngine, volume: c_float);
     pub fn rondo_audio_engine_get_volume(engine: *mut RondoAudioEngine) -> c_float;
-    pub fn rondo_audio_engine_set_replay_gain(engine: *mut RondoAudioEngine, gain_db: c_float);
+    pub fn rondo_audio_engine_set_slot_replay_gain_linear(
+        engine: *mut RondoAudioEngine,
+        for_next: u32,
+        linear: c_float,
+    );
     pub fn rondo_audio_engine_set_eq_band(engine: *mut RondoAudioEngine, band_idx: c_uint, gain_db: c_float);
     pub fn rondo_audio_engine_set_eq_enabled(engine: *mut RondoAudioEngine, enabled: u32);
     pub fn rondo_audio_engine_set_ab_repeat(engine: *mut RondoAudioEngine, active: u32, a_ms: c_uint, b_ms: c_uint);

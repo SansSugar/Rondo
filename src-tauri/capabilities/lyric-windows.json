@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "lyric-windows",
+  "description": "Minimal capability for desktop lyric and toolbar windows",
+  "windows": ["desktop-lyric", "lyric-toolbar"],
+  "permissions": [
+    "core:event:default",
+    "core:resources:default"
+  ]
+}
