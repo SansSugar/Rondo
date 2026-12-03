@@ -554,28 +554,6 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
               <div className="w-[208px] h-[208px] rounded-full rondo-platter-well flex items-center justify-center">
                 <div className="w-full h-full rounded-full rondo-platter-cavity" />
               </div>
-
-              {/* 唱臂休止支架（锁定于 -17.5° 停靠位臂管 t=88 处，随底座显隐切换） */}
-              <div
-                style={{
-                  left: "234.9px",
-                  top: "120.2px",
-                  transform: "translate(-50%, -50%)",
-                }}
-                className="absolute w-[12px] h-[12px] flex items-center justify-center pointer-events-none"
-              >
-                <div className="w-[9.5px] h-[9.5px] rounded-full rondo-rest-socket flex items-center justify-center">
-                  <div className="w-[7px] h-[7px] rounded-full rondo-rest-post" />
-                </div>
-                <div
-                  style={{ transform: "rotate(-14.4deg)" }}
-                  className="absolute w-[10px] h-[5.2px] rounded-[1.8px] rondo-rest-cradle flex items-stretch justify-between overflow-hidden"
-                >
-                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
-                  <div className="w-[4.4px] h-full rondo-rest-groove" />
-                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
-                </div>
-              </div>
             </motion.div>
 
             {/* 196×196 物理级各向异性黑胶唱盘主体（嵌于 200×200 深黑内腔，留出 2px 物理空气缝隙） */}
@@ -781,6 +759,28 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
               >
                 <div className="w-[23.5px] h-[23.5px] rounded-full rondo-bearing-dark-ring flex items-center justify-center">
                   <div className="w-[21.5px] h-[21.5px] rounded-full rondo-tonearm-bearing" />
+                </div>
+              </div>
+
+              {/* 唱臂休止支架（锁定于 -17.5° 停靠位臂管 t=88 处，与唱臂总成同层常驻显示） */}
+              <div
+                style={{
+                  left: "234.9px",
+                  top: "120.2px",
+                  transform: "translate(-50%, -50%)",
+                }}
+                className="absolute z-0 w-[12px] h-[12px] flex items-center justify-center pointer-events-none"
+              >
+                <div className="w-[9.5px] h-[9.5px] rounded-full rondo-rest-socket flex items-center justify-center">
+                  <div className="w-[7px] h-[7px] rounded-full rondo-rest-post" />
+                </div>
+                <div
+                  style={{ transform: "rotate(-14.4deg)" }}
+                  className="absolute w-[10px] h-[5.2px] rounded-[1.8px] rondo-rest-cradle flex items-stretch justify-between overflow-hidden"
+                >
+                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
+                  <div className="w-[4.4px] h-full rondo-rest-groove" />
+                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
                 </div>
               </div>
 
@@ -999,4 +999,3 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     </div>
   );
 };
-
