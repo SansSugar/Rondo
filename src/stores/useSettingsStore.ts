@@ -1,0 +1,560 @@
+import { create } from "zustand";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  AppConfig,
+  AudioBackendType,
+  AudioOutputDevice,
+  AudioOutputStatus,
+  GlobalHotkeyConfig,
+  GlobalHotkeyEntryStatus,
+  HotkeyConfig,
+  LyricMode,
+  SettingsConfig,
+  ThemeMode,
+} from "../types/settings";
+
+export const DEFAULT_DOCK_BUTTON_ORDER: string[] = [
+  "library",
+  "desktop-lyric",
+  "favorite",
+  "mode",
+  "playback",
+  "volume",
+  "eq",
+  "more",
+  "settings",
+];
+
+export const DEFAULT_GLOBAL_HOTKEYS: GlobalHotkeyConfig = {
+  playPause: "Ctrl + Alt + Space",
+  previous: "Ctrl + Alt + Left",
+  next: "Ctrl + Alt + Right",
+  volumeUp: "Ctrl + Alt + Up",
+  volumeDown: "Ctrl + Alt + Down",
+};
+
+export const DEFAULT_SETTINGS: SettingsConfig = {
+  audioBackend: "WASAPI_Shared",
+  audioDeviceId: null,
+  bufferLatencyMs: 50,
+  gaplessPlayback: true,
+  syncBoundMediaToLibrary: true,
+  gaussianBokehBackground: true,
+  themeMode: "system",
+  lyricPreferredMode: "taskbar",
+  taskbarLyricFontSize: 18,
+  desktopLyricFontSize: 28,
+  desktopLyricAlwaysOnTop: true,
+  lyricLocked: false,
+  lyricAutoHideOnFullscreen: true,
+  hotkeys: {
+    playPause: "Space",
+    previous: "Ctrl + Left",
+    next: "Ctrl + Right",
+    volumeUp: "Ctrl + Up",
+    volumeDown: "Ctrl + Down",
+    abRepeat: "Ctrl + R",
+    toggleLibrary: "Ctrl + M",
+    toggleEq: "Ctrl + E",
+  },
+  globalHotkeysEnabled: true,
+  globalHotkeys: { ...DEFAULT_GLOBAL_HOTKEYS },
+};
+
+interface SettingsState extends SettingsConfig {
+  taskbarAutoHide: boolean;
+  dockButtonOrder: string[];
+  globalHotkeyStatuses: GlobalHotkeyEntryStatus[];
+  audioDevices: AudioOutputDevice[];
+  isLoadingAudioDevices: boolean;
+  isHydrated: boolean;
+  /** 从后端 `./data/config.json` 快照水合到本地 Store（纯状态写入，不回发 IPC） */
+  hydrateFromAppConfig: (cfg: AppConfig) => void;
+  fetchAudioDevices: (backendOverride?: AudioBackendType) => Promise<AudioOutputDevice[]>;
+  setAudioBackend: (backend: AudioBackendType) => Promise<AudioOutputStatus | null>;
+  setAudioDevice: (deviceId: string | null) => Promise<AudioOutputStatus | null>;
+  setBufferLatency: (ms: number) => void;
+  setGaplessPlayback: (enabled: boolean) => void;
+  setSyncBoundMediaToLibrary: (enabled: boolean) => void;
+  setGaussianBokehBackground: (enabled: boolean) => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  setLyricPreferredMode: (mode: LyricMode) => void;
+  setTaskbarLyricFontSize: (size: number) => void;
+  setDesktopLyricFontSize: (size: number) => void;
+  setDesktopLyricAlwaysOnTop: (alwaysOnTop: boolean) => void;
+  setLyricLocked: (locked: boolean) => void;
+  setLyricAutoHideOnFullscreen: (enabled: boolean) => void;
+  setDockButtonOrder: (order: string[]) => void;
+  setGlobalHotkeysEnabled: (enabled: boolean) => Promise<GlobalHotkeyEntryStatus[]>;
+  updateGlobalHotkey: (
+    action: keyof GlobalHotkeyConfig,
+    key: string
+  ) => Promise<GlobalHotkeyEntryStatus[]>;
+  refreshGlobalHotkeyStatus: () => Promise<void>;
+  recheckGlobalHotkeys: () => Promise<GlobalHotkeyEntryStatus[]>;
+  applyGlobalHotkeyStatuses: (statuses: GlobalHotkeyEntryStatus[]) => void;
+  /** 合并后端下发的歌词窗口状态字段，无变更时跳过状态更新与持久化 */
+  applyBackendLyricState: (partial: {
+    preferredMode?: string;
+    locked?: boolean;
+    autoHideFullscreen?: boolean;
+    alwaysOnTop?: boolean;
+    taskbarAutoHide?: boolean;
+  }) => void;
+  updateHotkey: (action: keyof HotkeyConfig, key: string) => void;
+  resetAllSettings: () => Promise<void>;
+}
+
+let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let latencyReconfigureTimer: ReturnType<typeof setTimeout> | null = null;
+
+function extractSettings(state: SettingsConfig): SettingsConfig {
+  return {
+    audioBackend: state.audioBackend,
+    audioDeviceId: state.audioDeviceId,
+    bufferLatencyMs: state.bufferLatencyMs,
+    gaplessPlayback: state.gaplessPlayback,
+    syncBoundMediaToLibrary: state.syncBoundMediaToLibrary,
+    gaussianBokehBackground: state.gaussianBokehBackground,
+    themeMode: state.themeMode,
+    lyricPreferredMode: state.lyricPreferredMode,
+    taskbarLyricFontSize: state.taskbarLyricFontSize,
+    desktopLyricFontSize: state.desktopLyricFontSize,
+    desktopLyricAlwaysOnTop: state.desktopLyricAlwaysOnTop,
+    lyricLocked: state.lyricLocked,
+    lyricAutoHideOnFullscreen: state.lyricAutoHideOnFullscreen,
+    hotkeys: { ...state.hotkeys },
+    globalHotkeysEnabled: state.globalHotkeysEnabled,
+    globalHotkeys: { ...state.globalHotkeys },
+  };
+}
+
+function scheduleSettingsPersist(settings: SettingsConfig, immediate = true) {
+  if (settingsPersistTimer !== null) {
+    clearTimeout(settingsPersistTimer);
+    settingsPersistTimer = null;
+  }
+  if (immediate) {
+    invoke("update_settings_config", { settings }).catch(() => {});
+    return;
+  }
+  settingsPersistTimer = setTimeout(() => {
+    settingsPersistTimer = null;
+    invoke("update_settings_config", { settings }).catch(() => {});
+  }, 80);
+}
+
+function areArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function areSettingsEqual(a: SettingsConfig, b: SettingsConfig): boolean {
+  return (
+    a.audioBackend === b.audioBackend &&
+    a.audioDeviceId === b.audioDeviceId &&
+    a.bufferLatencyMs === b.bufferLatencyMs &&
+    a.gaplessPlayback === b.gaplessPlayback &&
+    a.syncBoundMediaToLibrary === b.syncBoundMediaToLibrary &&
+    a.gaussianBokehBackground === b.gaussianBokehBackground &&
+    a.themeMode === b.themeMode &&
+    a.lyricPreferredMode === b.lyricPreferredMode &&
+    a.taskbarLyricFontSize === b.taskbarLyricFontSize &&
+    a.desktopLyricFontSize === b.desktopLyricFontSize &&
+    a.desktopLyricAlwaysOnTop === b.desktopLyricAlwaysOnTop &&
+    a.lyricLocked === b.lyricLocked &&
+    a.lyricAutoHideOnFullscreen === b.lyricAutoHideOnFullscreen &&
+    a.hotkeys.playPause === b.hotkeys.playPause &&
+    a.hotkeys.previous === b.hotkeys.previous &&
+    a.hotkeys.next === b.hotkeys.next &&
+    a.hotkeys.volumeUp === b.hotkeys.volumeUp &&
+    a.hotkeys.volumeDown === b.hotkeys.volumeDown &&
+    a.hotkeys.abRepeat === b.hotkeys.abRepeat &&
+    a.hotkeys.toggleLibrary === b.hotkeys.toggleLibrary &&
+    a.hotkeys.toggleEq === b.hotkeys.toggleEq &&
+    a.globalHotkeysEnabled === b.globalHotkeysEnabled &&
+    a.globalHotkeys.playPause === b.globalHotkeys.playPause &&
+    a.globalHotkeys.previous === b.globalHotkeys.previous &&
+    a.globalHotkeys.next === b.globalHotkeys.next &&
+    a.globalHotkeys.volumeUp === b.globalHotkeys.volumeUp &&
+    a.globalHotkeys.volumeDown === b.globalHotkeys.volumeDown
+  );
+}
+
+function isMainWindow(): boolean {
+  try {
+    return getCurrentWindow().label === "main";
+  } catch {
+    return false;
+  }
+}
+
+export const useSettingsStore = create<SettingsState>((set, get) => ({
+  ...DEFAULT_SETTINGS,
+  taskbarAutoHide: false,
+  dockButtonOrder: [...DEFAULT_DOCK_BUTTON_ORDER],
+  globalHotkeyStatuses: [],
+  audioDevices: [],
+  isLoadingAudioDevices: false,
+  isHydrated: false,
+
+  hydrateFromAppConfig: (cfg) => {
+    const cur = get();
+    const rawTheme = cfg.settings?.themeMode;
+    const themeMode: ThemeMode =
+      rawTheme === "light" || rawTheme === "dark" || rawTheme === "system"
+        ? rawTheme
+        : DEFAULT_SETTINGS.themeMode;
+    const nextSettings: SettingsConfig = {
+      ...DEFAULT_SETTINGS,
+      ...cfg.settings,
+      themeMode,
+      audioDeviceId: cfg.settings?.audioDeviceId?.trim() || null,
+      hotkeys: {
+        ...DEFAULT_SETTINGS.hotkeys,
+        ...(cfg.settings?.hotkeys ?? {}),
+      },
+      globalHotkeys: {
+        ...DEFAULT_GLOBAL_HOTKEYS,
+        ...(cfg.settings?.globalHotkeys ?? {}),
+      },
+    };
+    const nextOrder =
+      Array.isArray(cfg.dockButtonOrder) &&
+      cfg.dockButtonOrder.length === DEFAULT_DOCK_BUTTON_ORDER.length
+        ? cfg.dockButtonOrder
+        : cur.dockButtonOrder;
+
+    if (
+      cur.isHydrated &&
+      areSettingsEqual(cur, nextSettings) &&
+      areArraysEqual(cur.dockButtonOrder, nextOrder)
+    ) {
+      return;
+    }
+
+    set({
+      ...nextSettings,
+      dockButtonOrder: [...nextOrder],
+      isHydrated: true,
+    });
+  },
+
+  fetchAudioDevices: async (backendOverride) => {
+    set({ isLoadingAudioDevices: true });
+    try {
+      const targetBackend = backendOverride ?? get().audioBackend;
+      const list = await invoke<AudioOutputDevice[]>("list_audio_output_devices", {
+        backend: targetBackend,
+      });
+      set({ audioDevices: list });
+      return list;
+    } catch {
+      return [];
+    } finally {
+      set({ isLoadingAudioDevices: false });
+    }
+  },
+
+  setAudioBackend: async (audioBackend) => {
+    const prevBackend = get().audioBackend;
+    const prevDeviceId = get().audioDeviceId;
+    const bufferLatencyMs = get().bufferLatencyMs;
+    set({ audioBackend });
+    try {
+      const status = await invoke<AudioOutputStatus>("reconfigure_audio_output", {
+        backend: audioBackend,
+        bufferLatencyMs,
+        deviceId: prevDeviceId,
+      });
+      const effectiveBackend = status?.effectiveBackend ?? audioBackend;
+      set({
+        audioBackend: effectiveBackend,
+        audioDeviceId: status?.effectiveDeviceId ?? null,
+      });
+      void get().fetchAudioDevices(effectiveBackend);
+      return status;
+    } catch (err) {
+      set({ audioBackend: prevBackend });
+      throw err;
+    }
+  },
+
+  setAudioDevice: async (deviceId) => {
+    const prevDeviceId = get().audioDeviceId;
+    const audioBackend = get().audioBackend;
+    const bufferLatencyMs = get().bufferLatencyMs;
+    const normalizedId = deviceId?.trim() || null;
+    set({ audioDeviceId: normalizedId });
+    try {
+      const status = await invoke<AudioOutputStatus>("reconfigure_audio_output", {
+        backend: audioBackend,
+        bufferLatencyMs,
+        deviceId: normalizedId,
+      });
+      const effectiveBackend = status?.effectiveBackend ?? audioBackend;
+      set({
+        audioBackend: effectiveBackend,
+        audioDeviceId: status?.effectiveDeviceId ?? null,
+      });
+      if (status?.deviceFallback) {
+        void get().fetchAudioDevices(effectiveBackend);
+      }
+      return status;
+    } catch (err) {
+      set({ audioDeviceId: prevDeviceId });
+      throw err;
+    }
+  },
+
+  setBufferLatency: (bufferLatencyMs) => {
+    set({ bufferLatencyMs });
+    if (latencyReconfigureTimer !== null) {
+      clearTimeout(latencyReconfigureTimer);
+    }
+    latencyReconfigureTimer = setTimeout(() => {
+      latencyReconfigureTimer = null;
+      const backend = get().audioBackend;
+      const deviceId = get().audioDeviceId;
+      invoke<AudioOutputStatus>("reconfigure_audio_output", {
+        backend,
+        bufferLatencyMs,
+        deviceId,
+      }).catch((err) => {
+        console.error("重配音频缓冲延迟失败:", err);
+      });
+    }, 250);
+  },
+
+  setGaplessPlayback: (gaplessPlayback) => {
+    set({ gaplessPlayback });
+    invoke("set_gapless_playback", { enabled: gaplessPlayback }).catch((err) => {
+      console.error("设置无缝切歌失败:", err);
+    });
+  },
+
+  setSyncBoundMediaToLibrary: (syncBoundMediaToLibrary) => {
+    set({ syncBoundMediaToLibrary });
+    scheduleSettingsPersist(extractSettings({ ...get(), syncBoundMediaToLibrary }), true);
+  },
+
+  setGaussianBokehBackground: (gaussianBokehBackground) => {
+    set({ gaussianBokehBackground });
+    scheduleSettingsPersist(extractSettings({ ...get(), gaussianBokehBackground }), true);
+  },
+
+  setThemeMode: (themeMode) => {
+    set({ themeMode });
+    scheduleSettingsPersist(extractSettings({ ...get(), themeMode }), true);
+  },
+
+  setLyricPreferredMode: (lyricPreferredMode) => {
+    set({ lyricPreferredMode });
+    scheduleSettingsPersist(extractSettings({ ...get(), lyricPreferredMode }), true);
+    invoke("set_lyric_window_mode", { mode: lyricPreferredMode }).catch(() => {});
+  },
+
+  setTaskbarLyricFontSize: (taskbarLyricFontSize) => {
+    set({ taskbarLyricFontSize });
+    scheduleSettingsPersist(extractSettings({ ...get(), taskbarLyricFontSize }), false);
+  },
+
+  setDesktopLyricFontSize: (desktopLyricFontSize) => {
+    set({ desktopLyricFontSize });
+    scheduleSettingsPersist(extractSettings({ ...get(), desktopLyricFontSize }), false);
+  },
+
+  setDesktopLyricAlwaysOnTop: (desktopLyricAlwaysOnTop) => {
+    set({ desktopLyricAlwaysOnTop });
+    scheduleSettingsPersist(extractSettings({ ...get(), desktopLyricAlwaysOnTop }), true);
+    invoke("set_lyric_window_always_on_top", { enabled: desktopLyricAlwaysOnTop }).catch(() => {});
+  },
+
+  setLyricLocked: (lyricLocked) => {
+    set({ lyricLocked });
+    scheduleSettingsPersist(extractSettings({ ...get(), lyricLocked }), true);
+    invoke("set_lyric_window_locked", { locked: lyricLocked }).catch(() => {});
+  },
+
+  setLyricAutoHideOnFullscreen: (lyricAutoHideOnFullscreen) => {
+    set({ lyricAutoHideOnFullscreen });
+    scheduleSettingsPersist(extractSettings({ ...get(), lyricAutoHideOnFullscreen }), true);
+    invoke("set_lyric_auto_hide_fullscreen", { enabled: lyricAutoHideOnFullscreen }).catch(() => {});
+  },
+
+  setDockButtonOrder: (order) => {
+    set({ dockButtonOrder: [...order] });
+    invoke("update_dock_button_order", { order }).catch(() => {});
+  },
+
+  setGlobalHotkeysEnabled: async (globalHotkeysEnabled) => {
+    set({ globalHotkeysEnabled });
+    try {
+      const statuses = await invoke<GlobalHotkeyEntryStatus[]>("sync_global_hotkeys", {
+        enabled: globalHotkeysEnabled,
+        hotkeys: get().globalHotkeys,
+      });
+      set({ globalHotkeyStatuses: statuses });
+      return statuses;
+    } catch {
+      return [];
+    }
+  },
+
+  updateGlobalHotkey: async (action, key) => {
+    const nextGlobalHotkeys = { ...get().globalHotkeys, [action]: key };
+    set({ globalHotkeys: nextGlobalHotkeys });
+    try {
+      const statuses = await invoke<GlobalHotkeyEntryStatus[]>("sync_global_hotkeys", {
+        enabled: get().globalHotkeysEnabled,
+        hotkeys: nextGlobalHotkeys,
+      });
+      set({ globalHotkeyStatuses: statuses });
+      return statuses;
+    } catch {
+      return [];
+    }
+  },
+
+  refreshGlobalHotkeyStatus: async () => {
+    try {
+      const statuses = await invoke<GlobalHotkeyEntryStatus[]>("get_global_hotkey_status");
+      set({ globalHotkeyStatuses: statuses });
+    } catch {
+      // 非 Tauri 环境忽略
+    }
+  },
+
+  recheckGlobalHotkeys: async () => {
+    try {
+      const statuses = await invoke<GlobalHotkeyEntryStatus[]>("recheck_global_hotkeys");
+      set({ globalHotkeyStatuses: statuses });
+      return statuses;
+    } catch {
+      return [];
+    }
+  },
+
+  applyGlobalHotkeyStatuses: (statuses) => {
+    if (Array.isArray(statuses)) {
+      set({ globalHotkeyStatuses: statuses });
+    }
+  },
+
+  applyBackendLyricState: (partial) => {
+    const cur = get();
+    const nextMode: LyricMode =
+      partial.preferredMode === "desktop"
+        ? "desktop"
+        : partial.preferredMode === "taskbar"
+        ? "taskbar"
+        : cur.lyricPreferredMode;
+    const nextLocked = partial.locked ?? cur.lyricLocked;
+    const nextAutoHide = partial.autoHideFullscreen ?? cur.lyricAutoHideOnFullscreen;
+    const nextAlwaysOnTop = partial.alwaysOnTop ?? cur.desktopLyricAlwaysOnTop;
+    const nextTaskbarAutoHide = partial.taskbarAutoHide ?? cur.taskbarAutoHide;
+
+    const persistentChanged =
+      nextMode !== cur.lyricPreferredMode ||
+      nextLocked !== cur.lyricLocked ||
+      nextAutoHide !== cur.lyricAutoHideOnFullscreen ||
+      nextAlwaysOnTop !== cur.desktopLyricAlwaysOnTop;
+
+    if (!persistentChanged && nextTaskbarAutoHide === cur.taskbarAutoHide) {
+      return;
+    }
+
+    set({
+      lyricPreferredMode: nextMode,
+      lyricLocked: nextLocked,
+      lyricAutoHideOnFullscreen: nextAutoHide,
+      desktopLyricAlwaysOnTop: nextAlwaysOnTop,
+      taskbarAutoHide: nextTaskbarAutoHide,
+    });
+
+    // 仅主窗口在完成初始化水合后将来自托盘/拖拽的歌词状态回写至 config.json
+    if (persistentChanged && cur.isHydrated && isMainWindow()) {
+      scheduleSettingsPersist(
+        extractSettings({
+          ...cur,
+          lyricPreferredMode: nextMode,
+          lyricLocked: nextLocked,
+          lyricAutoHideOnFullscreen: nextAutoHide,
+          desktopLyricAlwaysOnTop: nextAlwaysOnTop,
+        }),
+        true
+      );
+    }
+  },
+
+  updateHotkey: (action, key) => {
+    const newHotkeys = { ...get().hotkeys, [action]: key };
+    set({ hotkeys: newHotkeys });
+    scheduleSettingsPersist(extractSettings({ ...get(), hotkeys: newHotkeys }), true);
+  },
+
+  resetAllSettings: async () => {
+    if (settingsPersistTimer !== null) {
+      clearTimeout(settingsPersistTimer);
+      settingsPersistTimer = null;
+    }
+    if (latencyReconfigureTimer !== null) {
+      clearTimeout(latencyReconfigureTimer);
+      latencyReconfigureTimer = null;
+    }
+    set({ ...DEFAULT_SETTINGS });
+    await invoke("reset_settings_config").catch(() => {});
+    void get().fetchAudioDevices(DEFAULT_SETTINGS.audioBackend);
+    await get().refreshGlobalHotkeyStatus();
+    invoke("set_lyric_window_mode", { mode: DEFAULT_SETTINGS.lyricPreferredMode }).catch(() => {});
+    invoke("set_lyric_window_locked", { locked: DEFAULT_SETTINGS.lyricLocked }).catch(() => {});
+    invoke("set_lyric_auto_hide_fullscreen", { enabled: DEFAULT_SETTINGS.lyricAutoHideOnFullscreen }).catch(() => {});
+    invoke("set_lyric_window_always_on_top", { enabled: DEFAULT_SETTINGS.desktopLyricAlwaysOnTop }).catch(() => {});
+  },
+}));
+
+// 跨窗口监听 Rust 广播的配置更新事件与主窗口歌词状态同步
+if (typeof window !== "undefined") {
+  try {
+    listen<AppConfig>("config://updated", (event) => {
+      if (event.payload) {
+        useSettingsStore.getState().hydrateFromAppConfig(event.payload);
+      }
+    }).catch(() => {});
+
+    if (isMainWindow()) {
+      invoke<{
+        preferredMode?: string;
+        locked?: boolean;
+        autoHideFullscreen?: boolean;
+        alwaysOnTop?: boolean;
+        taskbarAutoHide?: boolean;
+      }>("get_lyric_window_state")
+        .then((st) => {
+          if (st) {
+            useSettingsStore.getState().applyBackendLyricState(st);
+          }
+        })
+        .catch(() => {});
+
+      listen<{
+        preferredMode?: string;
+        locked?: boolean;
+        autoHideFullscreen?: boolean;
+        alwaysOnTop?: boolean;
+        taskbarAutoHide?: boolean;
+      }>("lyric://window-state", (event) => {
+        if (event.payload) {
+          useSettingsStore.getState().applyBackendLyricState(event.payload);
+        }
+      }).catch(() => {});
+    }
+  } catch {
+    // 非 Tauri 运行环境忽略
+  }
+}

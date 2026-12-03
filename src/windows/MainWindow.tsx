@@ -1,0 +1,944 @@
+import React, { useEffect, useState, useCallback, useRef } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { motion, AnimatePresence } from "framer-motion";
+import { usePlayerStore } from "../stores/usePlayerStore";
+import { useLibraryStore } from "../stores/useLibraryStore";
+import { useSettingsStore } from "../stores/useSettingsStore";
+import { useEqStore } from "../stores/useEqStore";
+import { AppConfig } from "../types/settings";
+import { Track } from "../types/library";
+import { ControlIsland } from "../components/dock/ControlIsland";
+import { LibraryPanel } from "../components/panels/LibraryPanel";
+import { LibraryHeaderControls } from "../components/panels/LibraryHeaderControls";
+import { EqPanel } from "../components/panels/EqPanel";
+import { SettingsPanel } from "../components/panels/SettingsPanel";
+import { UnifiedStageModal, ModalMorphEndpoint } from "../components/panels/UnifiedStageModal";
+import {
+  MORPH_CURVES,
+  SMALL_MENU_DEFAULT_WIDTH,
+  SMALL_MENU_HEIGHT,
+  SMALL_MENU_RADIUS,
+} from "../utils/morphMotion";
+import { TurntableDeck } from "../components/stage/TurntableDeck";
+import { SpectrumCanvas } from "../components/stage/SpectrumCanvas";
+import { LyricsStage } from "../components/stage/LyricsStage";
+import { ErrorBoundary } from "../components/common/ErrorBoundary";
+import { ToastContainer } from "../components/common/ToastContainer";
+import { ScrollFadeText } from "../components/common/ScrollFadeText";
+import { getRandomPoetry, getRandomIdlePoeticTheme, IDLE_THEME_STORAGE_KEY, IdlePoeticTheme, PoetryQuote } from "../utils/poetryQuotes";
+import { extractPaletteFromImage, AmbientPalette, DEFAULT_AMBIENT_PALETTE } from "../utils/colorExtractor";
+import { useResolvedTheme } from "../utils/theme";
+import {
+  isEditableTarget,
+  isHotkeyRecordingActive,
+  matchesHotkeyCombo,
+} from "../utils/hotkeyUtils";
+
+
+type IslandPanelId = "library" | "eq" | "settings";
+
+type IslandPopoverOrigin = {
+  id: "volume" | "more";
+  width: number;
+  height: number;
+  radius: number;
+};
+
+type IslandAction =
+  | {
+      type: "panel";
+      panel: IslandPanelId;
+      openedFromTooltip?: boolean;
+      openedFromPopover?: IslandPopoverOrigin;
+    }
+  | { type: "popover"; popover: "volume" | "more" | "mode" };
+
+const PANEL_META_MAP: Record<
+  IslandPanelId,
+  { title: string; icon: React.ReactNode; renderHeaderRightExtra?: () => React.ReactNode }
+> = {
+  library: {
+    title: "音乐库",
+    icon: (
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="10" />
+        <circle cx="12" cy="12" r="3" />
+        <path d="M12 2a10 10 0 0 1 10 10" />
+      </svg>
+    ),
+    renderHeaderRightExtra: () => <LibraryHeaderControls />,
+  },
+  eq: {
+    title: "均衡器",
+    icon: (
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
+        <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
+        <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
+        <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
+      </svg>
+    ),
+  },
+  settings: {
+    title: "设置",
+    icon: (
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    ),
+  },
+};
+
+/** 应用主窗口：承载黑胶唱机舞台、滚动歌词、底部控制岛与中央模态面板。 */
+export const MainWindow: React.FC = () => {
+  // 仅订阅低频状态，避免 60fps 进度/频谱触发主窗口重渲染
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const seek = usePlayerStore((s) => s.seek);
+  const initStream = usePlayerStore((s) => s.initStream);
+
+  const currentTrack = useLibraryStore((s) => s.currentTrack);
+  const currentCoverUrl = useLibraryStore((s) => s.currentCoverUrl);
+  const currentLyrics = useLibraryStore((s) => s.currentLyrics);
+  const isLyricsLoading = useLibraryStore((s) => s.isLyricsLoading);
+  const isCoverLoading = useLibraryStore((s) => s.isCoverLoading);
+  const switchSeq = useLibraryStore((s) => s.switchSeq);
+  const fetchTracks = useLibraryStore((s) => s.fetchTracks);
+  const fetchPlaylists = useLibraryStore((s) => s.fetchPlaylists);
+  const restoreSession = useLibraryStore((s) => s.restoreSession);
+  const gaussianBokehBackground = useSettingsStore((s) => s.gaussianBokehBackground);
+  const resolvedTheme = useResolvedTheme();
+  const isDark = resolvedTheme === "dark";
+
+  const [activePanel, setActivePanel] = useState<IslandPanelId | null>(null);
+  const [settingsLaunchIntent, setSettingsLaunchIntent] = useState<{
+    tab: "lyrics";
+    expandOnlineSearch: boolean;
+    seq: number;
+  } | null>(null);
+  const settingsIntentSeqRef = useRef(0);
+  const [panelOpenedFromTooltip, setPanelOpenedFromTooltip] = useState(false);
+  const [panelOpenedFromPopover, setPanelOpenedFromPopover] = useState<IslandPopoverOrigin | null>(null);
+  const [isPanelExiting, setIsPanelExiting] = useState(false);
+  const pendingActionRef = useRef<IslandAction | null>(null);
+  const closingPanelRef = useRef<IslandPanelId | null>(null);
+  const closingExitEndpointRef = useRef<ModalMorphEndpoint | null>(null);
+  const interruptedFromPopoverRef = useRef<IslandPopoverOrigin | null>(null);
+
+  const [idlePoetry] = useState<PoetryQuote>(getRandomPoetry);
+  const [idleTheme] = useState<IdlePoeticTheme>(getRandomIdlePoeticTheme);
+
+  const [palette, setPalette] = useState<AmbientPalette>(DEFAULT_AMBIENT_PALETTE);
+
+  const playbackStateSnapshotRef = useRef({
+    isPlaying,
+    isFavorite: Boolean(currentTrack?.is_favorite),
+    hasTrack: Boolean(currentTrack),
+    accentColor: palette.accentColor,
+    accentDarkColor: palette.accentDarkColor,
+    desktopLyricColor: palette.desktopLyricColor,
+    desktopLyricGlowRgb: palette.desktopLyricGlowRgb,
+    ambientHue: palette.primaryHue,
+    saturationScale: palette.saturationScale,
+  });
+  playbackStateSnapshotRef.current = {
+    isPlaying,
+    isFavorite: Boolean(currentTrack?.is_favorite),
+    hasTrack: Boolean(currentTrack),
+    accentColor: palette.accentColor,
+    accentDarkColor: palette.accentDarkColor,
+    desktopLyricColor: palette.desktopLyricColor,
+    desktopLyricGlowRgb: palette.desktopLyricGlowRgb,
+    ambientHue: palette.primaryHue,
+    saturationScale: palette.saturationScale,
+  };
+
+  // 响应歌词与工具栏窗口的初始状态拉取请求
+  useEffect(() => {
+    try {
+      localStorage.setItem(IDLE_THEME_STORAGE_KEY, JSON.stringify(idleTheme));
+    } catch {
+      // 忽略本地存储写入异常
+    }
+    emit("lyric://idle-theme", idleTheme).catch(() => {});
+
+    let active = true;
+    let unlistenIdleReq: (() => void) | undefined;
+    let unlistenPlayReq: (() => void) | undefined;
+
+    listen("lyric://request-idle-theme", () => {
+      emit("lyric://idle-theme", idleTheme).catch(() => {});
+    }).then((fn) => {
+      if (active) unlistenIdleReq = fn;
+      else fn();
+    });
+
+    listen("lyric://request-playback-state", () => {
+      emit("lyric://playback-state", playbackStateSnapshotRef.current).catch(() => {});
+    }).then((fn) => {
+      if (active) unlistenPlayReq = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      unlistenIdleReq?.();
+      unlistenPlayReq?.();
+    };
+  }, [idleTheme]);
+
+  const isFavoriteTrack = Boolean(currentTrack?.is_favorite);
+  const hasCurrentTrack = Boolean(currentTrack);
+  useEffect(() => {
+    emit("lyric://playback-state", {
+      isPlaying,
+      isFavorite: isFavoriteTrack,
+      hasTrack: hasCurrentTrack,
+      accentColor: palette.accentColor,
+      accentDarkColor: palette.accentDarkColor,
+      desktopLyricColor: palette.desktopLyricColor,
+      desktopLyricGlowRgb: palette.desktopLyricGlowRgb,
+      ambientHue: palette.primaryHue,
+      saturationScale: palette.saturationScale,
+    }).catch(() => {});
+  }, [
+    isPlaying,
+    isFavoriteTrack,
+    hasCurrentTrack,
+    palette.accentColor,
+    palette.accentDarkColor,
+    palette.desktopLyricColor,
+    palette.desktopLyricGlowRgb,
+    palette.primaryHue,
+    palette.saturationScale,
+  ]);
+
+  useEffect(() => {
+    let isCancelled = false;
+    extractPaletteFromImage(currentCoverUrl).then((res) => {
+      if (!isCancelled) {
+        setPalette(res);
+      }
+    });
+    return () => {
+      isCancelled = true;
+    };
+  }, [currentCoverUrl]);
+
+  const effectiveAccentColor = isDark ? palette.accentDarkColor : palette.accentColor;
+  const effectiveAccentRgb = isDark ? palette.accentDarkRgb : palette.accentRgb;
+  const effectiveAccentGlow = isDark ? palette.accentDarkGlow : palette.accentGlow;
+  const effectiveBlob1 = isDark ? palette.darkBlob1Color : palette.blob1Color;
+  const effectiveBlob2 = isDark ? palette.darkBlob2Color : palette.blob2Color;
+  const effectiveBlob3 = isDark ? palette.darkBlob3Color : palette.blob3Color;
+
+  // 同步主题色 CSS 变量至 documentElement，供挂载在 document.body 的 Portal 继承
+  useEffect(() => {
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--ambient-hue", String(palette.primaryHue));
+    rootStyle.setProperty("--ambient-sat", String(palette.saturationScale));
+    rootStyle.setProperty("--ambient-accent", effectiveAccentColor);
+    rootStyle.setProperty("--ambient-accent-rgb", effectiveAccentRgb);
+    rootStyle.setProperty("--ambient-glow", effectiveAccentGlow);
+  }, [
+    palette.primaryHue,
+    palette.saturationScale,
+    effectiveAccentColor,
+    effectiveAccentRgb,
+    effectiveAccentGlow,
+  ]);
+
+  // 60fps 低频能量仅直写至背景与舞台节点，避免触发根节点与二级面板样式重算
+  const bokehRef = useRef<HTMLDivElement>(null);
+  const stageRowRef = useRef<HTMLElement>(null);
+  const lastEnergyStrRef = useRef<string>("0.000");
+
+  useEffect(() => {
+    const unsubscribe = usePlayerStore.subscribe((state) => {
+      // 二级面板打开时暂停写入，减少主舞台离屏重绘开销
+      if (activePanel) return;
+
+      const spectrum = state.spectrum;
+      const playing = state.isPlaying;
+      let energy = 0;
+      if (spectrum && spectrum.length > 0 && playing) {
+        const sampleCount = Math.min(20, spectrum.length);
+        let sum = 0;
+        for (let i = 0; i < sampleCount; i++) {
+          sum += spectrum[i] || 0;
+        }
+        energy = Math.min(sum / sampleCount, 1);
+      }
+      const energyStr = energy.toFixed(3);
+      if (energyStr === lastEnergyStrRef.current) return;
+      lastEnergyStrRef.current = energyStr;
+
+      if (bokehRef.current) {
+        bokehRef.current.style.setProperty("--bass-energy", energyStr);
+      }
+      if (stageRowRef.current) {
+        stageRowRef.current.style.setProperty("--bass-energy", energyStr);
+      }
+    });
+    return unsubscribe;
+  }, [activePanel]);
+
+  const handleClosePanel = useCallback(
+    (collapseTarget: "dock" | "cover" = "dock") => {
+      if (activePanel) {
+        setSettingsLaunchIntent(null);
+        closingExitEndpointRef.current =
+          collapseTarget === "cover"
+            ? { type: "cover" }
+            : { type: "tooltip", id: activePanel };
+        closingPanelRef.current = activePanel;
+        setIsPanelExiting(true);
+        setActivePanel(null);
+      }
+    },
+    [activePanel]
+  );
+
+  const shouldRestoreHoverOnDockExit = useCallback(() => {
+    return pendingActionRef.current === null;
+  }, []);
+
+  const getPanelExitEndpoint = useCallback((): ModalMorphEndpoint => {
+    if (closingExitEndpointRef.current) {
+      return closingExitEndpointRef.current;
+    }
+    return { type: "tooltip", id: closingPanelRef.current ?? "library" };
+  }, []);
+
+  const handleRestoreTooltipInstant = useCallback(
+    (id: "eq" | "library" | "settings", text: string) => {
+      window.dispatchEvent(
+        new CustomEvent("dock:restore-tooltip-instant", {
+          detail: { id, text },
+        })
+      );
+    },
+    []
+  );
+
+  const handleHandoffToPopoverInstant = useCallback((id: "volume" | "more") => {
+    const pending = pendingActionRef.current;
+    if (pending && pending.type === "panel") {
+      interruptedFromPopoverRef.current = {
+        id,
+        width: SMALL_MENU_DEFAULT_WIDTH[id],
+        height: SMALL_MENU_HEIGHT,
+        radius: SMALL_MENU_RADIUS,
+      };
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent("dock:handoff-open-popover", {
+        detail: { popover: id },
+      })
+    );
+  }, []);
+
+  const handlePanelExitComplete = useCallback(() => {
+    if (closingPanelRef.current) {
+      closingPanelRef.current = null;
+    }
+    closingExitEndpointRef.current = null;
+    setIsPanelExiting(false);
+
+    const next = pendingActionRef.current;
+    const interruptedPop = interruptedFromPopoverRef.current;
+    interruptedFromPopoverRef.current = null;
+    if (next) {
+      pendingActionRef.current = null;
+      if (next.type === "panel") {
+        const nextPopover = interruptedPop ?? next.openedFromPopover ?? null;
+        setPanelOpenedFromPopover(nextPopover);
+        setPanelOpenedFromTooltip(nextPopover ? false : Boolean(next.openedFromTooltip));
+        setActivePanel(next.panel);
+      } else if (next.type === "popover") {
+        window.dispatchEvent(
+          new CustomEvent("dock:open-popover", {
+            detail: { popover: next.popover },
+          })
+        );
+      }
+      return;
+    }
+
+    window.dispatchEvent(new CustomEvent("dock:panel-exit-complete"));
+  }, []);
+
+  const handleRequestIslandAction = useCallback(
+    (action: IslandAction): boolean => {
+      // 播放模式切换作为轻量即时操作，不打断或关闭任何已打开的大型二级面板
+      if (action.type === "popover" && action.popover === "mode") {
+        return false;
+      }
+
+      if (!activePanel && !closingPanelRef.current) {
+        if (action.type === "panel") {
+          closingExitEndpointRef.current = null;
+          const nextPopover = action.openedFromPopover ?? null;
+          setPanelOpenedFromPopover(nextPopover);
+          setPanelOpenedFromTooltip(nextPopover ? false : Boolean(action.openedFromTooltip));
+          setActivePanel(action.panel);
+          return true;
+        }
+        return false;
+      }
+
+      if (activePanel) {
+        if (action.type === "panel") {
+          if (action.panel === activePanel) {
+            closingExitEndpointRef.current = { type: "tooltip", id: activePanel };
+            closingPanelRef.current = activePanel;
+            pendingActionRef.current = null;
+            setIsPanelExiting(true);
+            setActivePanel(null);
+            return true;
+          }
+
+          // 大面板互切时不经由 null，保持外壳常驻并仅切换内部内容
+          closingExitEndpointRef.current = null;
+          pendingActionRef.current = null;
+          setPanelOpenedFromPopover(null);
+          setPanelOpenedFromTooltip(false);
+          setActivePanel(action.panel);
+          return true;
+        }
+
+        if (action.popover === "volume" || action.popover === "more") {
+          // 大面板收缩至对应二级弹出菜单位置并直接交接
+          closingExitEndpointRef.current = {
+            type: "popover",
+            id: action.popover,
+            width: SMALL_MENU_DEFAULT_WIDTH[action.popover],
+            height: SMALL_MENU_HEIGHT,
+            radius: SMALL_MENU_RADIUS,
+          };
+          closingPanelRef.current = activePanel;
+          pendingActionRef.current = null;
+          setIsPanelExiting(true);
+          setActivePanel(null);
+          return true;
+        }
+
+        closingExitEndpointRef.current = { type: "tooltip", id: activePanel };
+        closingPanelRef.current = activePanel;
+        pendingActionRef.current = action;
+        setIsPanelExiting(true);
+        setActivePanel(null);
+        return true;
+      }
+
+      pendingActionRef.current = action;
+      return true;
+    },
+    [activePanel]
+  );
+
+  const handleToggleDirectly = useCallback(
+    (panel: "library" | "eq" | "settings") => {
+      if (panel !== "settings") {
+        setSettingsLaunchIntent(null);
+      }
+      handleRequestIslandAction({ type: "panel", panel });
+    },
+    [handleRequestIslandAction]
+  );
+
+  const handleOpenSettingsFromLyrics = useCallback(() => {
+    settingsIntentSeqRef.current += 1;
+    setSettingsLaunchIntent({
+      tab: "lyrics",
+      expandOnlineSearch: true,
+      seq: settingsIntentSeqRef.current,
+    });
+    handleRequestIslandAction({ type: "panel", panel: "settings" });
+  }, [handleRequestIslandAction]);
+
+  const togglePanelRef = useRef(handleToggleDirectly);
+  togglePanelRef.current = handleToggleDirectly;
+
+  useEffect(() => {
+    let active = true;
+
+    const bootstrap = async () => {
+      initStream();
+      fetchPlaylists();
+      useLibraryStore.getState().fetchRecentTracks();
+
+      let appConfig: AppConfig | null = null;
+      try {
+        appConfig = await invoke<AppConfig>("get_app_config");
+        if (!active || !appConfig) return;
+        useSettingsStore.getState().hydrateFromAppConfig(appConfig);
+        useEqStore.getState().hydrateFromConfig(appConfig.eq);
+        useLibraryStore.getState().hydrateSortConfig(appConfig.librarySort);
+        useSettingsStore.getState().refreshGlobalHotkeyStatus();
+      } catch (err) {
+        console.warn("加载持久化配置失败:", err);
+      }
+
+      const launchTracks = await invoke<Track[]>("take_pending_launch_tracks").catch(
+        () => [] as Track[]
+      );
+      await fetchTracks();
+      if (!active) return;
+
+      if (launchTracks.length > 0) {
+        await useLibraryStore
+          .getState()
+          .adoptExternalLaunchTracks(launchTracks, appConfig?.playback.playMode);
+      } else if (appConfig) {
+        await restoreSession(appConfig.playback);
+      }
+    };
+
+    bootstrap();
+    return () => {
+      active = false;
+    };
+  }, [initStream, fetchTracks, fetchPlaylists, restoreSession]);
+
+  // 窗口内快捷键分发器 + Windows 全局热键后台事件监听
+  useEffect(() => {
+    const adjustVolumeBy = (delta: number) => {
+      const curVol = usePlayerStore.getState().volume;
+      const nextVol = Math.max(0, Math.min(1, Number((curVol + delta).toFixed(2))));
+      usePlayerStore.getState().setVolume(nextVol);
+    };
+
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || isHotkeyRecordingActive() || isEditableTarget(e.target)) {
+        return;
+      }
+
+      const { hotkeys } = useSettingsStore.getState();
+      if (matchesHotkeyCombo(e, hotkeys.playPause)) {
+        e.preventDefault();
+        usePlayerStore.getState().togglePlay();
+      } else if (matchesHotkeyCombo(e, hotkeys.previous)) {
+        e.preventDefault();
+        useLibraryStore.getState().playPreviousTrack();
+      } else if (matchesHotkeyCombo(e, hotkeys.next)) {
+        e.preventDefault();
+        useLibraryStore.getState().playNextTrack(false);
+      } else if (matchesHotkeyCombo(e, hotkeys.volumeUp)) {
+        e.preventDefault();
+        adjustVolumeBy(0.05);
+      } else if (matchesHotkeyCombo(e, hotkeys.volumeDown)) {
+        e.preventDefault();
+        adjustVolumeBy(-0.05);
+      } else if (matchesHotkeyCombo(e, hotkeys.abRepeat)) {
+        e.preventDefault();
+        usePlayerStore.getState().cycleAbRepeat();
+      } else if (matchesHotkeyCombo(e, hotkeys.toggleLibrary)) {
+        e.preventDefault();
+        togglePanelRef.current("library");
+      } else if (matchesHotkeyCombo(e, hotkeys.toggleEq)) {
+        e.preventDefault();
+        togglePanelRef.current("eq");
+      }
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+
+    let active = true;
+    let unlistenGlobalHotkey: (() => void) | undefined;
+    let unlistenExternalTracks: (() => void) | undefined;
+    let unlistenSmtcAction: (() => void) | undefined;
+    let unlistenSmtcSeek: (() => void) | undefined;
+
+    listen<string>("player://hotkey-action", (event) => {
+      if (!active) return;
+      const action = event.payload;
+      if (action === "playPause") {
+        usePlayerStore.getState().togglePlay();
+      } else if (action === "previous") {
+        useLibraryStore.getState().playPreviousTrack();
+      } else if (action === "next") {
+        useLibraryStore.getState().playNextTrack(false);
+      } else if (action === "volumeUp") {
+        adjustVolumeBy(0.05);
+      } else if (action === "volumeDown") {
+        adjustVolumeBy(-0.05);
+      }
+    }).then((fn) => {
+      if (active) unlistenGlobalHotkey = fn;
+      else fn();
+    });
+
+    listen<Track[]>("player://open-external-tracks", async (event) => {
+      if (!active) return;
+      const incoming = event.payload;
+      if (!Array.isArray(incoming) || incoming.length === 0) return;
+      await useLibraryStore.getState().fetchTracks();
+      if (!active) return;
+      await useLibraryStore
+        .getState()
+        .playTrack(
+          incoming[0],
+          incoming.length > 1 ? incoming : undefined,
+          incoming.length > 1 ? "外部打开" : undefined,
+          "direct"
+        );
+    }).then((fn) => {
+      if (active) unlistenExternalTracks = fn;
+      else fn();
+    });
+
+    listen<string>("player://smtc-action", (event) => {
+      if (!active) return;
+      const action = event.payload;
+      const player = usePlayerStore.getState();
+      if (action === "play") {
+        if (!player.isPlaying) {
+          player.togglePlay();
+        }
+      } else if (action === "pause") {
+        if (player.isPlaying) {
+          player.togglePlay();
+        }
+      } else if (action === "stop") {
+        player.stop();
+      } else if (action === "next") {
+        useLibraryStore.getState().playNextTrack(false);
+      } else if (action === "previous") {
+        useLibraryStore.getState().playPreviousTrack();
+      }
+    }).then((fn) => {
+      if (active) unlistenSmtcAction = fn;
+      else fn();
+    });
+
+    listen<number>("player://smtc-seek", (event) => {
+      if (!active || typeof event.payload !== "number") return;
+      usePlayerStore.getState().seek(event.payload);
+    }).then((fn) => {
+      if (active) unlistenSmtcSeek = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      window.removeEventListener("keydown", handleWindowKeyDown);
+      unlistenGlobalHotkey?.();
+      unlistenExternalTracks?.();
+      unlistenSmtcAction?.();
+      unlistenSmtcSeek?.();
+    };
+  }, []);
+
+  const handleAdjustLyricOffset = async (deltaMs: number) => {
+    if (currentTrack) {
+      try {
+        await invoke("adjust_track_lyric_offset", {
+          trackId: currentTrack.id,
+          deltaMs,
+        });
+      } catch (err) {
+        console.warn("调整歌词写入错误:", err);
+      }
+    }
+  };
+
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    const checkMaximized = async () => {
+      try {
+        const win = WebviewWindow.getCurrent();
+        const max = await win.isMaximized();
+        setIsMaximized(max);
+      } catch {
+        // 忽略窗口状态查询异常
+      }
+    };
+    checkMaximized();
+
+    window.addEventListener("resize", checkMaximized);
+    return () => {
+      window.removeEventListener("resize", checkMaximized);
+    };
+  }, []);
+
+  const handleMinimize = () => invoke("app_minimize");
+  const handleToggleMaximize = async () => {
+    await invoke("app_toggle_maximize");
+    try {
+      const max = await WebviewWindow.getCurrent().isMaximized();
+      setIsMaximized(max);
+    } catch {
+      // 忽略窗口状态查询异常
+    }
+  };
+  const handleClose = () => invoke("app_close");
+
+  const handleHeaderMouseDown = (e: React.MouseEvent) => {
+    if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+      invoke("app_start_dragging");
+    }
+  };
+
+  return (
+    <div
+      id="main-window-root"
+      style={
+        {
+          "--ambient-hue": palette.primaryHue,
+          "--ambient-sat": palette.saturationScale,
+          "--ambient-accent": effectiveAccentColor,
+          "--ambient-accent-rgb": effectiveAccentRgb,
+          "--ambient-glow": effectiveAccentGlow,
+          "--ambient-blob1": effectiveBlob1,
+          "--ambient-blob2": effectiveBlob2,
+          "--ambient-blob3": effectiveBlob3,
+        } as React.CSSProperties
+      }
+      className={`relative w-screen h-screen flex flex-col bg-[#F5F6F8] dark:bg-[#0D1117] text-[#0F172A] dark:text-slate-100 select-none overflow-hidden font-sans ${
+        isMaximized
+          ? "rounded-none border-none shadow-none"
+          : "rounded-[12px] border-[1.5px] border-slate-900/[0.18] dark:border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.85),inset_0_-1px_0_rgba(0,0,0,0.04)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(0,0,0,0.45)]"
+      }`}
+    >
+      {gaussianBokehBackground && (
+        <motion.div
+          ref={bokehRef}
+          key={`bokeh-pulse-${switchSeq}`}
+          animate={{ scale: [1, 1.05, 1] }}
+          transition={{ duration: 0.9, ease: [0.25, 1, 0.5, 1] }}
+          className="window-dynamic-bokeh-bg"
+        >
+          <div className="bokeh-light-blob-1" />
+          <div className="bokeh-light-blob-2" />
+          <div className="bokeh-light-blob-3" />
+        </motion.div>
+      )}
+
+      <header
+        onMouseDown={handleHeaderMouseDown}
+        className="relative z-30 h-9 px-4 flex items-center justify-between cursor-default"
+      >
+        <div className="flex items-center gap-2 pointer-events-none">
+          <img
+            src="/rondo-icon.png"
+            alt=""
+            draggable={false}
+            className="w-4 h-4 rounded-[4px] object-contain select-none"
+          />
+          <span className="text-xs font-semibold tracking-[0.04em] text-slate-700 dark:text-slate-300">
+            Rondo
+          </span>
+        </div>
+
+        {/* 窗口控制按钮：使用纯 CSS 过渡，避免 JS 动画引发渲染竞态闪烁 */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleMinimize}
+            className="w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] active:scale-[0.93] transition-colors duration-100 ease-out select-none outline-none"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="pointer-events-none">
+              <path d="M5 12h14" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleMaximize}
+            aria-label={isMaximized ? "还原窗口" : "最大化窗口"}
+            className="w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] active:scale-[0.93] transition-colors duration-100 ease-out select-none outline-none"
+          >
+            {isMaximized ? (
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="pointer-events-none">
+                <rect width="11" height="11" x="4" y="9" rx="2" />
+                <path d="M9 4h9a2 2 0 0 1 2 2v9" />
+              </svg>
+            ) : (
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="pointer-events-none">
+                <rect width="16" height="16" x="4" y="4" rx="2" />
+              </svg>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={handleClose}
+            className="w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-white hover:bg-[#EF4444] active:scale-[0.93] transition-colors duration-100 ease-out select-none outline-none"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="pointer-events-none">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      {/* 二级面板开启时仅做缩放与透明度退让，背景模糊由面板自身 backdrop-blur 承担 */}
+      <motion.main
+        ref={stageRowRef}
+        className="window-stage-row"
+        initial={false}
+        animate={
+          activePanel
+            ? { scale: 0.93, y: -6, rotateX: 3.5, opacity: 0.18 }
+            : { scale: 1, y: 0, rotateX: 0, opacity: 1 }
+        }
+        transition={
+          activePanel
+            ? {
+                duration: MORPH_CURVES.modalOpenDuration,
+                ease: [...MORPH_CURVES.modalOpenPosX],
+              }
+            : {
+                duration: MORPH_CURVES.modalCloseDuration,
+                ease: [...MORPH_CURVES.modalCloseSize],
+              }
+        }
+      >
+        <div className="stage-cover-deck">
+          <TurntableDeck
+            track={currentTrack}
+            coverUrl={currentCoverUrl}
+            isPlaying={isPlaying}
+            durationMs={currentTrack?.duration_ms ?? 0}
+            accentColor={effectiveAccentColor}
+            accentGlow={effectiveAccentGlow}
+            isCoverLoading={isCoverLoading}
+          />
+
+          {/* 锁定 84px 固定高度，防止曲目切换或空载态导致布局跳动 */}
+          <div className="stage-track-info h-[84px] min-h-[84px] max-h-[84px] flex flex-col items-center justify-start overflow-hidden">
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={currentTrack ? `track-info-${currentTrack.id}` : `idle-${idleTheme.title}`}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  transition: { duration: 0.14, ease: "easeOut" },
+                }}
+                exit={{
+                  opacity: 0,
+                  y: -6,
+                  transition: { duration: 0.1, ease: "easeIn" },
+                }}
+                className="flex flex-col items-center text-center w-full"
+              >
+                <div className="stage-track-title-row h-[26px] flex items-center justify-center">
+                  <ScrollFadeText
+                    text={currentTrack ? currentTrack.title : idleTheme.title}
+                    className="stage-track-title"
+                    maskWidth={24}
+                  >
+                    {currentTrack ? currentTrack.title : idleTheme.title}
+                  </ScrollFadeText>
+                </div>
+
+                <div className="h-[22px] mt-[3px] flex items-center justify-center">
+                  {currentTrack ? (
+                    <ScrollFadeText
+                      text={`${currentTrack.artist} · ${currentTrack.album}`}
+                      className="stage-track-artist"
+                      maskWidth={20}
+                    >
+                      {`${currentTrack.artist} · ${currentTrack.album}`}
+                    </ScrollFadeText>
+                  ) : (
+                    <span className="text-[12.5px] font-serif italic text-slate-500/80 dark:text-slate-400/85 tracking-wide select-none">
+                      {idleTheme.subtitle}
+                    </span>
+                  )}
+                </div>
+
+                <div className="h-[25px] mt-2 flex items-center justify-center">
+                  <span className="stage-track-hi-res-pill">
+                    {currentTrack
+                      ? (currentTrack.cue_sheet_path ? "CUE" : currentTrack.format.toUpperCase())
+                      : idleTheme.badge}
+                  </span>
+                </div>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+
+          <div className="mt-2 w-full flex items-center justify-center">
+            <SpectrumCanvas
+              accentColor={effectiveAccentColor}
+              isPlaying={isPlaying}
+              isDark={isDark}
+            />
+          </div>
+        </div>
+
+        <div className="stage-lyrics-column">
+          <ErrorBoundary title="歌词舞台渲染异常">
+            <LyricsStage
+              currentTrack={currentTrack}
+              lyrics={currentLyrics}
+              durationMs={currentTrack?.duration_ms ?? 0}
+              isPlaying={isPlaying}
+              accentColor={effectiveAccentColor}
+              isDark={isDark}
+              idlePoetry={idlePoetry}
+              onSeek={seek}
+              onOpenSettingsLyrics={handleOpenSettingsFromLyrics}
+              isLyricsLoading={isLyricsLoading}
+            />
+          </ErrorBoundary>
+        </div>
+      </motion.main>
+
+      <footer className="window-bottom-deck pointer-events-none">
+        <ControlIsland
+          activePanel={activePanel}
+          isPanelExiting={isPanelExiting}
+          onRequestAction={handleRequestIslandAction}
+          onToggleLibrary={() => handleToggleDirectly("library")}
+          onToggleEq={() => handleToggleDirectly("eq")}
+          onToggleSettings={() => handleToggleDirectly("settings")}
+          onAdjustLyricOffset={handleAdjustLyricOffset}
+        />
+      </footer>
+
+      {/* 单实例常驻外壳：固定 key 使大面板互切时不卸载外壳 */}
+      <AnimatePresence mode="wait" onExitComplete={handlePanelExitComplete}>
+        {activePanel && (
+          <UnifiedStageModal
+            key="unified-stage-modal"
+            id={activePanel}
+            title={PANEL_META_MAP[activePanel].title}
+            icon={PANEL_META_MAP[activePanel].icon}
+            headerRightExtra={PANEL_META_MAP[activePanel].renderHeaderRightExtra?.()}
+            onClose={handleClosePanel}
+            maxWidthClass="max-w-3xl"
+            maxHeightPx={508}
+            openedFromTooltip={panelOpenedFromTooltip}
+            openedFromPopover={panelOpenedFromPopover}
+            getExitEndpoint={getPanelExitEndpoint}
+            shouldRestoreHoverOnDockExit={shouldRestoreHoverOnDockExit}
+            onRestoreTooltipInstant={handleRestoreTooltipInstant}
+            onHandoffToPopoverInstant={handleHandoffToPopoverInstant}
+          >
+            {activePanel === "library" && (
+              <LibraryPanel headless onClose={handleClosePanel} />
+            )}
+            {activePanel === "eq" && (
+              <EqPanel headless onClose={handleClosePanel} />
+            )}
+            {activePanel === "settings" && (
+              <SettingsPanel
+                headless
+                launchIntent={settingsLaunchIntent}
+                onClose={handleClosePanel}
+              />
+            )}
+          </UnifiedStageModal>
+        )}
+      </AnimatePresence>
+
+      <ToastContainer />
+    </div>
+  );
+};
