@@ -10,6 +10,7 @@ use crate::library::models::Track;
 const TASKBAR_THROTTLE_MS: u64 = 250;
 const TASKBAR_PERMILLE_STEP: u64 = 5;
 const SMTC_TIMELINE_SYNC_INTERVAL_MS: u64 = 5000;
+const MAX_SMTC_COVER_BYTES: usize = 10 * 1024 * 1024;
 
 /// 任务栏图标进度条状态模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,32 +119,40 @@ impl TaskbarThrottleState {
     }
 }
 
+fn read_cover_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+    let mut limited = file.take((max_bytes + 1) as u64);
+    if limited.read_to_end(&mut buf).is_err() || buf.is_empty() || buf.len() > max_bytes {
+        return None;
+    }
+    Some(buf)
+}
+
 fn load_cover_bytes_for_smtc(
     audio_path: &Path,
     custom_cover_path: Option<&Path>,
 ) -> Option<Vec<u8>> {
     if let Some(cover_path) = custom_cover_path {
-        if cover_path.is_file() {
-            if let Ok(bytes) = std::fs::read(cover_path) {
-                if !bytes.is_empty() {
-                    return Some(bytes);
-                }
-            }
+        if let Some(bytes) = read_cover_file_bounded(cover_path, MAX_SMTC_COVER_BYTES) {
+            return Some(bytes);
         }
     }
     if let Some(cover) = read_embedded_cover(audio_path) {
-        if !cover.data.is_empty() {
+        if !cover.data.is_empty() && cover.data.len() <= MAX_SMTC_COVER_BYTES {
             return Some(cover.data);
         }
     }
     for ext in ["jpg", "jpeg", "png"] {
         let same_name = audio_path.with_extension(ext);
-        if same_name.is_file() {
-            if let Ok(bytes) = std::fs::read(&same_name) {
-                if !bytes.is_empty() {
-                    return Some(bytes);
-                }
-            }
+        if let Some(bytes) = read_cover_file_bounded(&same_name, MAX_SMTC_COVER_BYTES) {
+            return Some(bytes);
         }
     }
     let parent = audio_path.parent()?;
@@ -159,12 +168,8 @@ fn load_cover_bytes_for_smtc(
     ];
     for name in SIDE_CAR_COVERS {
         let candidate = parent.join(name);
-        if candidate.is_file() {
-            if let Ok(bytes) = std::fs::read(&candidate) {
-                if !bytes.is_empty() {
-                    return Some(bytes);
-                }
-            }
+        if let Some(bytes) = read_cover_file_bounded(&candidate, MAX_SMTC_COVER_BYTES) {
+            return Some(bytes);
         }
     }
     None
@@ -176,7 +181,8 @@ mod imp {
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::sync::mpsc::{self, Sender};
-    use windows::core::{factory, HSTRING};
+    use std::sync::Weak;
+    use windows::core::{factory, w, HSTRING};
     use windows::Foundation::{TimeSpan, TypedEventHandler};
     use windows::Media::{
         MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
@@ -187,18 +193,38 @@ mod imp {
     use windows::Storage::Streams::{
         DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference,
     };
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
     use windows::Win32::UI::Shell::{
-        ITaskbarList3, TaskbarList, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+        DefSubclassProc, GetWindowSubclass, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass,
+        TaskbarList, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{RegisterWindowMessageW, WM_NCDESTROY};
+
+    const TASKBAR_SUBCLASS_ID: usize = 0x524F_4E44;
 
     thread_local! {
         static TASKBAR_LIST: RefCell<Option<ITaskbarList3>> = const { RefCell::new(None) };
+    }
+
+    struct ComMtaGuard(bool);
+
+    impl Drop for ComMtaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    struct TaskbarSubclassCtx {
+        msg_id: u32,
+        manager: Weak<WindowsIntegrationManager>,
     }
 
     enum SmtcCmd {
@@ -222,11 +248,13 @@ mod imp {
 
     pub struct WindowsIntegrationManager {
         app: AppHandle,
+        main_hwnd: isize,
+        main_thread_id: u32,
         taskbar_state: Mutex<TaskbarThrottleState>,
         smtc_tx: Mutex<Option<Sender<SmtcCmd>>>,
         smtc_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
         last_smtc_status: Mutex<Option<(bool, bool)>>,
-        last_smtc_timeline_at: Mutex<Instant>,
+        last_smtc_timeline_at: Mutex<Option<Instant>>,
     }
 
     impl WindowsIntegrationManager {
@@ -236,6 +264,7 @@ mod imp {
                 .and_then(|w| w.hwnd().ok())
                 .map(|h| h.0 as isize)
                 .unwrap_or(0);
+            let main_thread_id = unsafe { GetCurrentThreadId() };
 
             let (tx, rx) = mpsc::channel::<SmtcCmd>();
             let app_for_smtc = app.clone();
@@ -253,16 +282,22 @@ mod imp {
                 None
             };
 
-            Arc::new(Self {
+            let mgr = Arc::new(Self {
                 app,
+                main_hwnd: main_hwnd_val,
+                main_thread_id,
                 taskbar_state: Mutex::new(TaskbarThrottleState::default()),
                 smtc_tx: Mutex::new(if main_hwnd_val != 0 { Some(tx) } else { None }),
                 smtc_thread: Mutex::new(handle),
                 last_smtc_status: Mutex::new(None),
-                last_smtc_timeline_at: Mutex::new(
-                    Instant::now() - Duration::from_millis(SMTC_TIMELINE_SYNC_INTERVAL_MS),
-                ),
-            })
+                last_smtc_timeline_at: Mutex::new(None),
+            });
+
+            if main_hwnd_val != 0 {
+                install_taskbar_subclass(HWND(main_hwnd_val as *mut c_void), Arc::downgrade(&mgr));
+            }
+
+            mgr
         }
 
         fn send_smtc(&self, cmd: SmtcCmd) {
@@ -331,7 +366,7 @@ mod imp {
                 custom_cover_path,
             });
             self.send_smtc_status_if_changed(is_playing, true, true);
-            *self.last_smtc_timeline_at.lock() = Instant::now();
+            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
@@ -359,7 +394,7 @@ mod imp {
                 custom_cover_path: None,
             });
             self.send_smtc_status_if_changed(is_playing, true, true);
-            *self.last_smtc_timeline_at.lock() = Instant::now();
+            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
@@ -385,7 +420,7 @@ mod imp {
             duration_ms: u32,
         ) {
             self.send_smtc_status_if_changed(is_playing, has_track, true);
-            *self.last_smtc_timeline_at.lock() = Instant::now();
+            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
@@ -400,7 +435,7 @@ mod imp {
             position_ms: u32,
             duration_ms: u32,
         ) {
-            *self.last_smtc_timeline_at.lock() = Instant::now();
+            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
@@ -421,10 +456,11 @@ mod imp {
             if is_playing && has_track {
                 let now = Instant::now();
                 let mut last_tl = self.last_smtc_timeline_at.lock();
-                if now.duration_since(*last_tl)
-                    >= Duration::from_millis(SMTC_TIMELINE_SYNC_INTERVAL_MS)
-                {
-                    *last_tl = now;
+                let elapsed_ok = last_tl
+                    .map(|t| now.duration_since(t) >= Duration::from_millis(SMTC_TIMELINE_SYNC_INTERVAL_MS))
+                    .unwrap_or(true);
+                if elapsed_ok {
+                    *last_tl = Some(now);
                     drop(last_tl);
                     self.send_smtc(SmtcCmd::UpdateTimeline {
                         position_ms,
@@ -446,6 +482,24 @@ mod imp {
             });
         }
 
+        pub fn resync_taskbar_if_dirty(&self) {
+            let snapshot = {
+                let mut st = self.taskbar_state.lock();
+                if !st.dirty_while_hidden {
+                    None
+                } else {
+                    st.dirty_while_hidden = false;
+                    Some((st.latest_mode, st.latest_pos_ms, st.latest_dur_ms))
+                }
+            };
+            if let Some((mode, pos_ms, dur_ms)) = snapshot {
+                let app_clone = self.app.clone();
+                let _ = self.app.run_on_main_thread(move || {
+                    apply_taskbar_progress_on_main_thread(&app_clone, mode, pos_ms, dur_ms);
+                });
+            }
+        }
+
         pub fn shutdown(&self) {
             if let Some(tx) = self.smtc_tx.lock().take() {
                 let _ = tx.send(SmtcCmd::Shutdown);
@@ -453,7 +507,97 @@ mod imp {
             if let Some(handle) = self.smtc_thread.lock().take() {
                 let _ = handle.join();
             }
+
+            let hwnd_val = self.main_hwnd;
+            let current_tid = unsafe { GetCurrentThreadId() };
+            if current_tid == self.main_thread_id {
+                cleanup_taskbar_on_main_thread(hwnd_val);
+            } else {
+                let _ = self.app.run_on_main_thread(move || {
+                    cleanup_taskbar_on_main_thread(hwnd_val);
+                });
+            }
         }
+    }
+
+    fn cleanup_taskbar_on_main_thread(main_hwnd_val: isize) {
+        TASKBAR_LIST.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+        if main_hwnd_val != 0 {
+            remove_taskbar_subclass(HWND(main_hwnd_val as *mut c_void));
+        }
+    }
+
+    fn install_taskbar_subclass(hwnd: HWND, manager: Weak<WindowsIntegrationManager>) {
+        let msg_id = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
+        if msg_id == 0 {
+            return;
+        }
+        let ctx = Box::into_raw(Box::new(TaskbarSubclassCtx { msg_id, manager }));
+        let ok = unsafe {
+            SetWindowSubclass(
+                hwnd,
+                Some(taskbar_subclass_proc),
+                TASKBAR_SUBCLASS_ID,
+                ctx as usize,
+            )
+        };
+        if !ok.as_bool() {
+            unsafe {
+                drop(Box::from_raw(ctx));
+            }
+        }
+    }
+
+    fn remove_taskbar_subclass(hwnd: HWND) {
+        let mut ref_data = 0usize;
+        unsafe {
+            if GetWindowSubclass(
+                hwnd,
+                Some(taskbar_subclass_proc),
+                TASKBAR_SUBCLASS_ID,
+                Some(&mut ref_data),
+            )
+            .as_bool()
+            {
+                if RemoveWindowSubclass(hwnd, Some(taskbar_subclass_proc), TASKBAR_SUBCLASS_ID)
+                    .as_bool()
+                    && ref_data != 0
+                {
+                    drop(Box::from_raw(ref_data as *mut TaskbarSubclassCtx));
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn taskbar_subclass_proc(
+        hwnd: HWND,
+        umsg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid_subclass: usize,
+        dw_ref_data: usize,
+    ) -> LRESULT {
+        if dw_ref_data != 0 {
+            let ctx = &*(dw_ref_data as *const TaskbarSubclassCtx);
+            if umsg == ctx.msg_id {
+                TASKBAR_LIST.with(|cell| {
+                    *cell.borrow_mut() = None;
+                });
+                if let Some(mgr) = ctx.manager.upgrade() {
+                    let (mode, pos_ms, dur_ms) = {
+                        let mut st = mgr.taskbar_state.lock();
+                        st.dirty_while_hidden = false;
+                        (st.latest_mode, st.latest_pos_ms, st.latest_dur_ms)
+                    };
+                    apply_taskbar_progress_to_hwnd(hwnd, mode, pos_ms, dur_ms);
+                }
+            } else if umsg == WM_NCDESTROY {
+                remove_taskbar_subclass(hwnd);
+            }
+        }
+        DefSubclassProc(hwnd, umsg, wparam, lparam)
     }
 
     fn apply_taskbar_progress_on_main_thread(
@@ -471,8 +615,15 @@ mod imp {
         let Ok(raw_hwnd) = win.hwnd() else {
             return;
         };
-        let hwnd = HWND(raw_hwnd.0 as *mut c_void);
+        apply_taskbar_progress_to_hwnd(HWND(raw_hwnd.0 as *mut c_void), mode, pos_ms, dur_ms);
+    }
 
+    fn apply_taskbar_progress_to_hwnd(
+        hwnd: HWND,
+        mode: TaskbarProgressMode,
+        pos_ms: u32,
+        dur_ms: u32,
+    ) {
         TASKBAR_LIST.with(|cell| {
             let mut slot = cell.borrow_mut();
             if slot.is_none() {
@@ -487,26 +638,30 @@ mod imp {
                 }
             }
 
-            if let Some(ref tb) = *slot {
+            let failed = if let Some(ref tb) = *slot {
                 unsafe {
                     match mode {
-                        TaskbarProgressMode::None => {
-                            let _ = tb.SetProgressState(hwnd, TBPF_NOPROGRESS);
-                        }
+                        TaskbarProgressMode::None => tb.SetProgressState(hwnd, TBPF_NOPROGRESS).is_err(),
                         TaskbarProgressMode::Normal => {
-                            let _ = tb.SetProgressState(hwnd, TBPF_NORMAL);
                             let total = (dur_ms as u64).max(1);
                             let completed = (pos_ms as u64).min(total);
-                            let _ = tb.SetProgressValue(hwnd, completed, total);
+                            tb.SetProgressState(hwnd, TBPF_NORMAL).is_err()
+                                || tb.SetProgressValue(hwnd, completed, total).is_err()
                         }
                         TaskbarProgressMode::Paused => {
-                            let _ = tb.SetProgressState(hwnd, TBPF_PAUSED);
                             let total = (dur_ms as u64).max(1);
                             let completed = (pos_ms as u64).min(total);
-                            let _ = tb.SetProgressValue(hwnd, completed, total);
+                            tb.SetProgressState(hwnd, TBPF_PAUSED).is_err()
+                                || tb.SetProgressValue(hwnd, completed, total).is_err()
                         }
                     }
                 }
+            } else {
+                false
+            };
+
+            if failed {
+                *slot = None;
             }
         });
     }
@@ -516,6 +671,8 @@ mod imp {
         if com_hr.is_err() {
             tracing::warn!("SMTC 工作线程 COM MTA 初始化失败: {:?}", com_hr);
         }
+        // 必须在任何 WinRT/COM 对象之前构造，保证逆序析构时先释放 smtc 再 CoUninitialize
+        let _com_guard = ComMtaGuard(com_hr.is_ok());
 
         let smtc_res: windows::core::Result<SystemMediaTransportControls> = unsafe {
             factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()
@@ -526,9 +683,6 @@ mod imp {
             Ok(ctrl) => ctrl,
             Err(err) => {
                 tracing::warn!("获取 Windows SMTC 实例失败: {err}");
-                if com_hr.is_ok() {
-                    unsafe { CoUninitialize() };
-                }
                 return;
             }
         };
@@ -646,10 +800,6 @@ mod imp {
             let _ = smtc.RemovePlaybackPositionChangeRequested(token);
         }
         let _ = smtc.SetIsEnabled(false);
-
-        if com_hr.is_ok() {
-            unsafe { CoUninitialize() };
-        }
     }
 
     fn apply_smtc_metadata(
@@ -758,6 +908,8 @@ mod imp {
         }
 
         pub fn resync_taskbar(&self) {}
+
+        pub fn resync_taskbar_if_dirty(&self) {}
 
         pub fn shutdown(&self) {}
     }

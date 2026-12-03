@@ -12,7 +12,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {
@@ -23,14 +23,6 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ],
-    "fileAssociations": [
-      {
-        "ext": ["flac", "wav", "mp3", "ogg", "cue"],
-        "name": "Rondo Audio File",
-        "description": "Rondo 支持的音频与分轨文件",
-        "role": "Viewer"
-      }
     ],
     "windows": {
       "webviewInstallMode": {

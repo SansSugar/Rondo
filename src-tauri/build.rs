@@ -8,12 +8,10 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .file("../vendor/miniaudio_impl.c")
-        .include("../vendor")
-        .warnings(false)
-        .extra_warnings(false);
+        .include("../vendor");
 
     if cfg!(target_env = "msvc") {
-        build.flag("/O2").flag("/W0");
+        build.flag("/O2");
     }
 
     build.compile("miniaudio");

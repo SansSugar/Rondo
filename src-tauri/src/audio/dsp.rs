@@ -80,9 +80,33 @@ impl AbRepeatState {
     }
 }
 
+/// 从音频标签解析得到的 ReplayGain 响度与峰值信息。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplayGainInfo {
+    pub gain_db: f32,
+    pub peak: Option<f32>,
+}
+
 /// 将 ReplayGain 增益（dB）换算为线性倍率：`10^(gain_db / 20)`。
 pub fn replay_gain_to_linear(gain_db: f32) -> f32 {
-    10.0f32.powf(gain_db / 20.0)
+    if !gain_db.is_finite() {
+        return 1.0;
+    }
+    10.0f32.powf(gain_db.clamp(-24.0, 24.0) / 20.0)
+}
+
+/// 根据曲目 ReplayGain 标签计算最终线性音量倍率（无标签时返回 `1.0`，含峰值防削波钳制）。
+pub fn compute_replay_gain_linear(info: Option<ReplayGainInfo>) -> f32 {
+    let Some(rg) = info else {
+        return 1.0;
+    };
+    let mut linear = replay_gain_to_linear(rg.gain_db);
+    if let Some(peak) = rg.peak {
+        if peak.is_finite() && peak > 0.0 && linear * peak > 1.0 {
+            linear = (1.0 / peak).clamp(0.0, 4.0);
+        }
+    }
+    linear.clamp(0.0, 4.0)
 }
 
 #[cfg(test)]
@@ -115,5 +139,19 @@ mod tests {
     fn test_replay_gain() {
         assert!((replay_gain_to_linear(0.0) - 1.0).abs() < 1e-4);
         assert!((replay_gain_to_linear(-6.0206) - 0.5).abs() < 1e-3);
+        assert!((replay_gain_to_linear(f32::NAN) - 1.0).abs() < 1e-6);
+
+        assert!((compute_replay_gain_linear(None) - 1.0).abs() < 1e-6);
+        let positive = compute_replay_gain_linear(Some(ReplayGainInfo {
+            gain_db: 3.0,
+            peak: None,
+        }));
+        assert!(positive > 1.4 && positive < 1.45);
+
+        let clipped = compute_replay_gain_linear(Some(ReplayGainInfo {
+            gain_db: 6.0,
+            peak: Some(0.8),
+        }));
+        assert!((clipped - 1.25).abs() < 1e-4);
     }
 }

@@ -89,7 +89,7 @@ interface EqState {
   /** 切换均衡器预设；传入 `"Custom"` 时恢复 `customBands` 并逐段同步至后端 */
   setPreset: (preset: EqPreset | "Custom") => Promise<void>;
   toggleEnabled: () => Promise<void>;
-  /** 切换响度均衡开关，开启时向后端施加固定 -6.0 dB 预衰减 */
+  /** 切换 ReplayGain 响度均衡开关（按曲目内嵌标签动态均衡，无标签曲目保持 0 dB） */
   toggleReplayGain: () => Promise<void>;
   resetToFlat: () => Promise<void>;
 }
@@ -208,7 +208,7 @@ export const useEqStore = create<EqState>((set, get) => ({
     set({ replayGainEnabled: next });
 
     try {
-      await invoke("set_replay_gain", { gainDb: next ? -6.0 : 0.0 });
+      await invoke("set_replay_gain", { enabled: next });
     } catch (err) {
       console.error("Failed to toggle ReplayGain:", err);
     }

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use base64::prelude::*;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
@@ -9,63 +10,68 @@ use crate::library::cue::read_text_smart;
 use crate::library::lyrics::{
     adjust_lrc_offset_on_disk, find_local_lrc_for_audio, parse_lrc, save_lrc_file, LyricLine,
 };
-use crate::library::metadata::read_embedded_cover;
+use crate::library::metadata::{read_embedded_cover, read_embedded_lyrics};
 use crate::library::models::{MonitoredFolder, Playlist, RecentTrack, Track};
 use crate::library::online_match::{
     download_cover_to_file, fetch_online_lyrics, search_online_candidates, OnlineMatchCandidate,
 };
-use crate::library::playlist::{delete_m3u8, export_m3u8, rename_m3u8};
+use crate::library::playlist::{delete_m3u8_resolved, export_m3u8, rename_m3u8_resolved};
 use crate::library::scanner::scan_directory;
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[tauri::command]
 pub fn get_library_tracks(state: State<'_, AppAudioState>) -> Result<Vec<Track>, String> {
     state.db.get_all_tracks().map_err(|e| e.to_string())
 }
 
-/// 校验目录有效性，注册监控目录并扫描入库，返回成功入库曲目数。
+/// 校验目录有效性，注册监控目录并异步扫描入库，更新扫描时间戳，返回成功入库曲目数。
 #[tauri::command]
-pub fn scan_library_folder(folder_path: String, state: State<'_, AppAudioState>) -> Result<usize, String> {
-    let p = Path::new(&folder_path);
-    if !p.is_dir() {
-        return Err("所选路径不是有效目录".to_string());
-    }
+pub async fn scan_library_folder(
+    folder_path: String,
+    state: State<'_, AppAudioState>,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Path::new(&folder_path);
+        if !p.is_dir() {
+            return Err("所选路径不是有效目录".to_string());
+        }
 
-    let _ = state.db.add_monitored_folder(&folder_path);
-    let count = scan_directory(p, &state.db);
-    Ok(count)
+        let folder_id = db
+            .add_monitored_folder(&folder_path)
+            .map_err(|e| format!("记录监控目录失败: {e}"))?;
+        let count = scan_directory(p, &db);
+        if let Err(e) = db.update_monitored_folder_scanned_at(folder_id) {
+            tracing::warn!("更新监控目录扫描时间失败 (folder_id={}): {}", folder_id, e);
+        }
+        Ok(count)
+    })
+    .await
+    .map_err(|e| format!("扫描目录任务调度失败: {e}"))?
 }
 
-/// 通过 Windows `OpenFolderDialog` 呼出原生文件夹选择框（取消或非 Windows 平台返回 `Ok(None)`）。
+/// 通过 Win32 原生 `IFileOpenDialog`（`FOS_PICKFOLDERS`）在独立 STA 线程呼出文件夹选择框。
 #[tauri::command]
-pub fn pick_folder() -> Result<Option<String>, String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let output = std::process::Command::new("pwsh")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName PresentationFramework; $d = New-Object Microsoft.Win32.OpenFolderDialog; $d.Title = '选择本地歌曲文件夹'; $d.Multiselect = $false; if ($d.ShowDialog() -eq $true) { Write-Output $d.FolderName }",
-            ])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .output();
+pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let owner_hwnd = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize);
 
-        match output {
-            Ok(out) => {
-                let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if path.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(path))
-                }
-            }
-            Err(e) => Err(format!("打开文件夹选择器失败: {}", e)),
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(None)
-    }
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        run_file_open_dialog_on_sta_thread(
+            owner_hwnd,
+            "选择本地歌曲文件夹".to_string(),
+            None,
+            Vec::new(),
+            true,
+        )
+    })
+    .await
+    .map_err(|e| format!("文件夹选择任务异常: {e}"))??;
+
+    Ok(selected.map(|p| p.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
@@ -105,33 +111,62 @@ pub fn get_playlist_tracks(
 
 /// 删除歌单记录，并联动删除当前模式 `playlists/` 目录下对应的 `.m3u8` 文件。
 #[tauri::command]
-pub fn delete_library_playlist(
+pub async fn delete_library_playlist(
     playlist_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    let (name, _path) = state.db.delete_playlist(playlist_id).map_err(|e| e.to_string())?;
+    let db = state.db.clone();
     let out_dir = state.app_paths.playlists_dir();
-    let _ = delete_m3u8(&name, &out_dir);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, path) = db.delete_playlist(playlist_id).map_err(|e| e.to_string())?;
+        if let Err(e) = delete_m3u8_resolved(path.as_deref(), &name, &out_dir) {
+            tracing::warn!("删除歌单关联 .m3u8 失败 (playlist_id={}): {}", playlist_id, e);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("删除歌单任务调度失败: {e}"))?
 }
 
-/// 重命名歌单记录，并联动重命名当前模式 `playlists/` 目录下对应的 `.m3u8` 文件。
+/// 重命名歌单记录，并联动重命名当前模式 `playlists/` 目录下对应的 `.m3u8` 文件与路径记录。
 #[tauri::command]
-pub fn rename_library_playlist(
+pub async fn rename_library_playlist(
     playlist_id: i64,
     new_name: String,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    let pls = state.db.get_playlists().map_err(|e| e.to_string())?;
-    let old_pl = pls
-        .into_iter()
-        .find(|p| p.id == playlist_id)
-        .ok_or_else(|| "歌单不存在".to_string())?;
-
-    state.db.rename_playlist(playlist_id, &new_name).map_err(|e| e.to_string())?;
+    let db = state.db.clone();
     let out_dir = state.app_paths.playlists_dir();
-    let _ = rename_m3u8(&old_pl.name, &new_name, &out_dir);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let pls = db.get_playlists().map_err(|e| e.to_string())?;
+        let old_pl = pls
+            .into_iter()
+            .find(|p| p.id == playlist_id)
+            .ok_or_else(|| "歌单不存在".to_string())?;
+
+        db.rename_playlist(playlist_id, &new_name)
+            .map_err(|e| e.to_string())?;
+        match rename_m3u8_resolved(old_pl.path.as_deref(), &old_pl.name, &new_name, &out_dir) {
+            Ok(Some(new_path)) => {
+                let new_path_str = new_path.to_string_lossy().to_string();
+                if let Err(e) = db.update_playlist_path(playlist_id, Some(&new_path_str)) {
+                    tracing::warn!(
+                        "更新歌单路径失败 (playlist_id={}, path={}): {}",
+                        playlist_id,
+                        new_path_str,
+                        e
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("重命名歌单关联 .m3u8 失败 (playlist_id={}): {}", playlist_id, e);
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("重命名歌单任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -205,90 +240,112 @@ pub fn reorder_playlist_tracks(
         .map_err(|e| e.to_string())
 }
 
-/// 将指定歌单导出至当前模式 `playlists/<name>.m3u8`，返回导出文件路径。
+/// 将指定歌单导出至当前模式 `playlists/<name>.m3u8` 并持久化关联路径，返回导出文件路径。
 #[tauri::command]
-pub fn export_playlist_to_m3u8(
+pub async fn export_playlist_to_m3u8(
     playlist_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<String, String> {
-    let pls = state.db.get_playlists().map_err(|e| e.to_string())?;
-    let pl = pls
-        .into_iter()
-        .find(|p| p.id == playlist_id)
-        .ok_or_else(|| "歌单不存在".to_string())?;
-
-    let pl_tracks = state.db.get_playlist_tracks(playlist_id).map_err(|e| e.to_string())?;
+    let db = state.db.clone();
     let out_dir = state.app_paths.playlists_dir();
-    let path = export_m3u8(&pl.name, &pl_tracks, &out_dir).map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let pls = db.get_playlists().map_err(|e| e.to_string())?;
+        let pl = pls
+            .into_iter()
+            .find(|p| p.id == playlist_id)
+            .ok_or_else(|| "歌单不存在".to_string())?;
+
+        let pl_tracks = db.get_playlist_tracks(playlist_id).map_err(|e| e.to_string())?;
+        let path = export_m3u8(&pl.name, &pl_tracks, &out_dir).map_err(|e| e.to_string())?;
+        let path_str = path.to_string_lossy().to_string();
+        db.update_playlist_path(playlist_id, Some(&path_str))
+            .map_err(|e| format!("更新歌单导出路径失败: {e}"))?;
+        Ok(path_str)
+    })
+    .await
+    .map_err(|e| format!("导出歌单任务调度失败: {e}"))?
 }
 
-/// 在 Windows 资源管理器中定位并选中指定文件（非 Windows 平台为空操作）。
+/// 在 Windows 资源管理器中定位并选中指定曲库文件（通过 `SHOpenFolderAndSelectItems` 原生 API，兼容空格与逗号）。
 #[tauri::command]
-pub fn reveal_track_in_explorer(file_path: String) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let win_path = file_path.replace('/', "\\");
-        let _ = std::process::Command::new("explorer")
-            .args(["/select,", &win_path])
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| format!("无法打开资源管理器: {}", e))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(())
-    }
+pub async fn reveal_track_in_explorer(
+    file_path: String,
+    state: State<'_, AppAudioState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let in_library = db
+            .has_track_path(&file_path)
+            .map_err(|e| format!("校验曲库路径失败: {e}"))?;
+        if !in_library {
+            return Err("仅支持在资源管理器中定位已入库的本地音频文件".to_string());
+        }
+
+        let clean_path = normalize_win_path_str(&file_path);
+        if !Path::new(&clean_path).exists() {
+            return Err("目标音频文件不存在或已被移除".to_string());
+        }
+
+        reveal_file_in_explorer_on_sta_thread(clean_path)
+    })
+    .await
+    .map_err(|e| format!("定位文件任务调度失败: {e}"))?
 }
 
 /// 提取曲目封面并编码为 `data:<mime>;base64,...` Data URI；
 /// 优先级：手动绑定封面 -> 音频内嵌封面 -> 同级同名封面文件。
 #[tauri::command]
-pub fn extract_track_cover(track_id: i64, state: State<'_, AppAudioState>) -> Result<Option<String>, String> {
-    let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = match track_opt {
-        Some(t) => t,
-        None => return Ok(None),
-    };
+pub async fn extract_track_cover(
+    track_id: i64,
+    state: State<'_, AppAudioState>,
+) -> Result<Option<String>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
+        let track = match track_opt {
+            Some(t) => t,
+            None => return Ok(None),
+        };
 
-    if let Ok(Some((_, Some(bound_cover)))) = state.db.get_track_media_binding(track_id) {
-        let bound_path = Path::new(&bound_cover);
-        if bound_path.is_file() {
-            if let Ok(bytes) = std::fs::read(bound_path) {
-                if !bytes.is_empty() {
-                    let mime = detect_image_mime(&bytes, bound_path);
-                    let b64 = BASE64_STANDARD.encode(&bytes);
-                    return Ok(Some(format!("data:{};base64,{}", mime, b64)));
-                }
-            }
-        }
-    }
-
-    let audio_path = Path::new(&track.file_path);
-    if let Some(cover) = read_embedded_cover(audio_path) {
-        let b64 = BASE64_STANDARD.encode(&cover.data);
-        let uri = format!("data:{};base64,{}", cover.mime_type, b64);
-        return Ok(Some(uri));
-    }
-
-    if track.cue_sheet_path.is_none() {
-        for ext in ["jpg", "jpeg", "png", "webp", "bmp"] {
-            let sidecar = audio_path.with_extension(ext);
-            if sidecar.is_file() {
-                if let Ok(bytes) = std::fs::read(&sidecar) {
+        if let Ok(Some((_, Some(bound_cover)))) = db.get_track_media_binding(track_id) {
+            let bound_path = Path::new(&bound_cover);
+            if bound_path.is_file() {
+                if let Ok(bytes) = std::fs::read(bound_path) {
                     if !bytes.is_empty() {
-                        let mime = detect_image_mime(&bytes, &sidecar);
+                        let mime = detect_image_mime(&bytes, bound_path);
                         let b64 = BASE64_STANDARD.encode(&bytes);
                         return Ok(Some(format!("data:{};base64,{}", mime, b64)));
                     }
                 }
             }
         }
-    }
 
-    Ok(None)
+        let audio_path = Path::new(&track.file_path);
+        if let Some(cover) = read_embedded_cover(audio_path) {
+            let b64 = BASE64_STANDARD.encode(&cover.data);
+            let uri = format!("data:{};base64,{}", cover.mime_type, b64);
+            return Ok(Some(uri));
+        }
+
+        if track.cue_sheet_path.is_none() {
+            for ext in ["jpg", "jpeg", "png", "webp", "bmp"] {
+                let sidecar = audio_path.with_extension(ext);
+                if sidecar.is_file() {
+                    if let Ok(bytes) = std::fs::read(&sidecar) {
+                        if !bytes.is_empty() {
+                            let mime = detect_image_mime(&bytes, &sidecar);
+                            let b64 = BASE64_STANDARD.encode(&bytes);
+                            return Ok(Some(format!("data:{};base64,{}", mime, b64)));
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(None)
+    })
+    .await
+    .map_err(|e| format!("提取封面任务调度失败: {e}"))?
 }
 
 /// 将曲库曲目加载至音频引擎（配置 CUE 分轨边界并可选恢复断点位置与自动起播）。
@@ -302,13 +359,13 @@ pub fn load_library_track_into_engine(
     eng.set_current_track_id(Some(track.id));
 
     if let (Some(start_ms), Some(end_ms)) = (track.cue_start_ms, track.cue_end_ms) {
-        eng.set_cue_bounds(Some((start_ms as u64, end_ms as u64)));
+        eng.set_cue_bounds(Some((start_ms as u64, Some(end_ms as u64))));
+        let _ = eng.seek(0);
+    } else if let Some(start_ms) = track.cue_start_ms {
+        eng.set_cue_bounds(Some((start_ms as u64, None)));
         let _ = eng.seek(0);
     } else {
         eng.set_cue_bounds(None);
-        if let Some(start_ms) = track.cue_start_ms {
-            let _ = eng.seek(start_ms);
-        }
     }
 
     if let Some(pos_ms) = initial_position_ms {
@@ -338,43 +395,51 @@ pub fn load_library_track_into_engine(
 
 /// 加载并播放曲库曲目（CUE 分轨自动配置起止边界并定位），成功后更新会话断点并广播 `player://track-changed` 事件。
 #[tauri::command]
-pub fn play_library_track(
+pub async fn play_library_track(
     track_id: i64,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<PlayerSnapshot, String> {
-    let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = track_opt.ok_or_else(|| "曲目不存在".to_string())?;
+    let db = state.db.clone();
+    let engine = state.engine.clone();
+    let config_mgr = state.config_mgr.clone();
+    let win_integration = state.win_integration.clone();
 
-    let snapshot = {
-        let mut eng = state.engine.lock();
-        load_library_track_into_engine(&mut eng, &track, None, true)?
-    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
+        let track = track_opt.ok_or_else(|| "曲目不存在".to_string())?;
 
-    state.config_mgr.update(|cfg| {
-        cfg.playback.last_track_id = Some(track.id);
-        cfg.playback.last_position_ms = 0;
-    });
+        let snapshot = {
+            let mut eng = engine.lock();
+            load_library_track_into_engine(&mut eng, &track, None, true)?
+        };
 
-    let custom_cover = state
-        .db
-        .get_track_media_binding(track.id)
-        .ok()
-        .flatten()
-        .and_then(|(_, c)| c)
-        .map(PathBuf::from);
+        config_mgr.update(|cfg| {
+            cfg.playback.last_track_id = Some(track.id);
+            cfg.playback.last_position_ms = 0;
+        });
 
-    state.win_integration.on_track_changed(
-        &track,
-        snapshot.position_ms,
-        snapshot.duration_ms,
-        true,
-        custom_cover,
-    );
+        let custom_cover = db
+            .get_track_media_binding(track.id)
+            .ok()
+            .flatten()
+            .and_then(|(_, c)| c)
+            .map(PathBuf::from);
 
-    let _ = app.emit("player://track-changed", &track);
+        win_integration.on_track_changed(
+            &track,
+            snapshot.position_ms,
+            snapshot.duration_ms,
+            true,
+            custom_cover,
+        );
 
-    Ok(snapshot)
+        let _ = app.emit("player://track-changed", &track);
+
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|e| format!("播放曲库曲目任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -414,45 +479,52 @@ pub fn clear_recent_tracks(
 
 /// 预加载下一曲至 C 层备用槽位，供尾帧无缝衔接；传入 `None` 或关闭无缝切换时自动清空备用槽位。
 #[tauri::command]
-pub fn preload_next_library_track(
+pub async fn preload_next_library_track(
     track_id: Option<i64>,
     state: State<'_, AppAudioState>,
 ) -> Result<bool, String> {
-    let Some(tid) = track_id else {
-        let mut eng = state.engine.lock();
-        eng.clear_preloaded_next();
-        return Ok(false);
-    };
+    let db = state.db.clone();
+    let engine = state.engine.clone();
 
-    {
-        let eng = state.engine.lock();
-        if !eng.gapless_enabled() {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(tid) = track_id else {
+            let mut eng = engine.lock();
+            eng.clear_preloaded_next();
+            return Ok(false);
+        };
+
+        {
+            let eng = engine.lock();
+            if !eng.gapless_enabled() {
+                return Ok(false);
+            }
+        }
+
+        let Some(track) = db.get_track_by_id(tid).map_err(|e| e.to_string())? else {
+            let mut eng = engine.lock();
+            eng.clear_preloaded_next();
+            return Ok(false);
+        };
+
+        if !Path::new(&track.file_path).is_file() {
+            let mut eng = engine.lock();
+            eng.clear_preloaded_next();
             return Ok(false);
         }
-    }
 
-    let Some(track) = state.db.get_track_by_id(tid).map_err(|e| e.to_string())? else {
-        let mut eng = state.engine.lock();
-        eng.clear_preloaded_next();
-        return Ok(false);
-    };
+        let cue_bounds = match (track.cue_start_ms, track.cue_end_ms) {
+            (Some(s), Some(e)) => Some((s as u64, Some(e as u64))),
+            (Some(s), None) => Some((s as u64, None)),
+            _ => None,
+        };
 
-    if !Path::new(&track.file_path).is_file() {
-        let mut eng = state.engine.lock();
-        eng.clear_preloaded_next();
-        return Ok(false);
-    }
-
-    let cue_bounds = match (track.cue_start_ms, track.cue_end_ms) {
-        (Some(s), Some(e)) => Some((s as u64, e as u64)),
-        (Some(s), None) => Some((s as u64, 0)),
-        _ => None,
-    };
-
-    let mut eng = state.engine.lock();
-    eng.preload_next_track(track.id, &track.file_path, cue_bounds)
-        .map_err(|e| e.to_string())?;
-    Ok(true)
+        let mut eng = engine.lock();
+        eng.preload_next_track(track.id, &track.file_path, cue_bounds)
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("预加载下一曲任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -461,13 +533,22 @@ pub fn get_monitored_folders(state: State<'_, AppAudioState>) -> Result<Vec<Moni
 }
 
 #[tauri::command]
-pub fn remove_monitored_folder(id: i64, state: State<'_, AppAudioState>) -> Result<(), String> {
-    state.db.remove_monitored_folder(id).map_err(|e| e.to_string())
+pub async fn remove_monitored_folder(
+    id: i64,
+    state: State<'_, AppAudioState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.remove_monitored_folder(id).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("移除监控目录任务调度失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn clean_missing_tracks(state: State<'_, AppAudioState>) -> Result<usize, String> {
-    state.db.clean_missing_tracks().map_err(|e| e.to_string())
+pub async fn clean_missing_tracks(state: State<'_, AppAudioState>) -> Result<usize, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.clean_missing_tracks().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("清理缺失曲目任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -475,7 +556,57 @@ pub async fn search_online_metadata(keyword: String) -> Result<Vec<OnlineMatchCa
     search_online_candidates(&keyword).await
 }
 
-/// 拉取在线歌词与译文，覆写同级 `.lrc` 文件并广播 `lyric://timing-adjusted` 事件，返回解析后的歌词行。
+fn resolve_online_media_target_path(track: &Track, ext: &str) -> Result<PathBuf, String> {
+    let audio_path = Path::new(&track.file_path);
+    if track.cue_sheet_path.is_some() || track.cue_index.unwrap_or(0) > 0 {
+        let parent = audio_path
+            .parent()
+            .ok_or_else(|| "无法定位曲目所在目录".to_string())?;
+        let idx = track.cue_index.or(track.track_number).unwrap_or(1);
+        let cleaned = sanitize_filename_stem(&track.title);
+        let file_name = if cleaned.is_empty() {
+            let audio_stem = audio_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("track");
+            format!("{audio_stem}_track_{idx:02}.{ext}")
+        } else {
+            format!("{idx:02} - {cleaned}.{ext}")
+        };
+        Ok(parent.join(file_name))
+    } else {
+        Ok(audio_path.with_extension(ext))
+    }
+}
+
+enum DiskBackup {
+    NotExisted,
+    OriginalBytes(Vec<u8>),
+}
+
+fn capture_disk_backup(path: &Path) -> DiskBackup {
+    if path.exists() {
+        match std::fs::read(path) {
+            Ok(bytes) => DiskBackup::OriginalBytes(bytes),
+            Err(_) => DiskBackup::NotExisted,
+        }
+    } else {
+        DiskBackup::NotExisted
+    }
+}
+
+fn restore_disk_backup(path: &Path, backup: DiskBackup) {
+    match backup {
+        DiskBackup::NotExisted => {
+            let _ = std::fs::remove_file(path);
+        }
+        DiskBackup::OriginalBytes(bytes) => {
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+}
+
+/// 拉取在线歌词与译文，写入对应 `.lrc` 文件（CUE 分轨独立命名防覆盖，空歌词拒写，DB 绑定失败回滚磁盘）并广播 `lyric://timing-adjusted` 事件。
 #[tauri::command]
 pub async fn fetch_and_apply_online_lyric(
     track_id: i64,
@@ -483,29 +614,45 @@ pub async fn fetch_and_apply_online_lyric(
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<Vec<LyricLine>, String> {
-    let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = track_opt.ok_or_else(|| "歌曲不存在".to_string())?;
+    let db = state.db.clone();
+    let track = tauri::async_runtime::spawn_blocking(move || {
+        db.get_track_by_id(track_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "歌曲不存在".to_string())
+    })
+    .await
+    .map_err(|e| format!("读取曲目信息失败: {e}"))??;
 
     let lyric_res = fetch_online_lyrics(online_song_id).await?;
-    let audio_path = Path::new(&track.file_path);
-    let lrc_path = audio_path.with_extension("lrc");
+    if lyric_res.lrc.trim().is_empty() {
+        return Err("未获取到有效歌词内容".to_string());
+    }
 
+    let lrc_path = resolve_online_media_target_path(&track, "lrc")?;
     let full_content = if let Some(trans) = lyric_res.tlyric {
         format!("{}\n{}", lyric_res.lrc, trans)
     } else {
         lyric_res.lrc
     };
 
-    save_lrc_file(&lrc_path, &full_content).map_err(|e| e.to_string())?;
-    let _ = state
-        .db
-        .set_track_lyric_binding(track_id, &lrc_path.to_string_lossy());
-    let lines = parse_lrc(&full_content);
+    let db = state.db.clone();
+    let lines = tauri::async_runtime::spawn_blocking(move || {
+        let backup = capture_disk_backup(&lrc_path);
+        save_lrc_file(&lrc_path, &full_content).map_err(|e| e.to_string())?;
+        if let Err(err) = db.set_track_lyric_binding(track_id, &lrc_path.to_string_lossy()) {
+            restore_disk_backup(&lrc_path, backup);
+            return Err(format!("写入歌词绑定记录失败: {err}"));
+        }
+        Ok::<Vec<LyricLine>, String>(parse_lrc(&full_content))
+    })
+    .await
+    .map_err(|e| format!("保存歌词任务调度失败: {e}"))??;
+
     let _ = tauri::Emitter::emit(&app, "lyric://timing-adjusted", track_id);
     Ok(lines)
 }
 
-/// 下载在线封面并保存为与音频同名的 `.jpg` 文件，返回保存路径。
+/// 下载在线封面并保存为本地 `.jpg` 文件（CUE 分轨独立命名防覆盖，DB 绑定失败回滚磁盘），返回保存路径。
 #[tauri::command]
 pub async fn fetch_and_apply_online_cover(
     track_id: i64,
@@ -513,62 +660,112 @@ pub async fn fetch_and_apply_online_cover(
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<String, String> {
-    let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = track_opt.ok_or_else(|| "歌曲不存在".to_string())?;
+    let db = state.db.clone();
+    let track = tauri::async_runtime::spawn_blocking(move || {
+        db.get_track_by_id(track_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "歌曲不存在".to_string())
+    })
+    .await
+    .map_err(|e| format!("读取曲目信息失败: {e}"))??;
 
-    let audio_path = Path::new(&track.file_path);
-    let cover_file = audio_path.with_extension("jpg");
-    download_cover_to_file(&cover_url, &cover_file).await?;
-    let cover_path_str = cover_file.to_string_lossy().to_string();
-    let _ = state.db.set_track_cover_binding(track_id, &cover_path_str);
+    let cover_file = resolve_online_media_target_path(&track, "jpg")?;
+    let cover_file_for_backup = cover_file.clone();
+    let backup = tauri::async_runtime::spawn_blocking(move || capture_disk_backup(&cover_file_for_backup))
+        .await
+        .map_err(|e| format!("准备封面备份失败: {e}"))?;
 
-    if state.engine.lock().current_track_id() == Some(track.id) {
-        state
-            .win_integration
-            .on_cover_updated(&track, Some(cover_file.clone()));
+    if let Err(err) = download_cover_to_file(&cover_url, &cover_file).await {
+        let cover_file_rollback = cover_file.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            restore_disk_backup(&cover_file_rollback, backup);
+        })
+        .await;
+        return Err(err);
     }
+
+    let db = state.db.clone();
+    let engine = state.engine.clone();
+    let win_integration = state.win_integration.clone();
+    let cover_file_for_db = cover_file.clone();
+    let track_for_win = track.clone();
+    let cover_path_str = tauri::async_runtime::spawn_blocking(move || {
+        let cover_path_str = cover_file_for_db.to_string_lossy().to_string();
+        if let Err(err) = db.set_track_cover_binding(track_id, &cover_path_str) {
+            restore_disk_backup(&cover_file_for_db, backup);
+            return Err(format!("写入封面绑定记录失败: {err}"));
+        }
+        if engine.lock().current_track_id() == Some(track_for_win.id) {
+            win_integration.on_cover_updated(&track_for_win, Some(cover_file_for_db));
+        }
+        Ok(cover_path_str)
+    })
+    .await
+    .map_err(|e| format!("保存封面任务调度失败: {e}"))??;
 
     let _ = tauri::Emitter::emit(&app, "library://cover-updated", track_id);
     Ok(cover_path_str)
 }
 
-/// 读取优先绑定的本地 `.lrc` 或同级同名歌词并解析；未找到或读取失败时返回空列表。
+/// 读取曲目歌词（优先级：手动绑定 `.lrc` -> 同级同名 `.lrc` -> 非分轨音频内嵌歌词）；未找到时返回空列表。
 #[tauri::command]
-pub fn get_track_lyrics(track_id: i64, state: State<'_, AppAudioState>) -> Result<Vec<LyricLine>, String> {
-    let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = match track_opt {
-        Some(t) => t,
-        None => return Ok(Vec::new()),
-    };
+pub async fn get_track_lyrics(
+    track_id: i64,
+    state: State<'_, AppAudioState>,
+) -> Result<Vec<LyricLine>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
+        let track = match track_opt {
+            Some(t) => t,
+            None => return Ok(Vec::new()),
+        };
 
-    if let Some(lrc_path) = resolve_effective_lrc_path(&state.db, &track) {
-        if let Ok(bytes) = std::fs::read(&lrc_path) {
-            let content = read_text_smart(&bytes);
-            return Ok(parse_lrc(&content));
+        if let Some(lrc_path) = resolve_effective_lrc_path(&db, &track) {
+            if let Ok(bytes) = std::fs::read(&lrc_path) {
+                let content = read_text_smart(&bytes);
+                return Ok(parse_lrc(&content));
+            }
         }
-    }
 
-    Ok(Vec::new())
+        if track.cue_sheet_path.is_none() && track.cue_index.unwrap_or(0) == 0 {
+            if let Some(embedded) = read_embedded_lyrics(Path::new(&track.file_path)) {
+                let parsed = parse_lrc(&embedded);
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
+            }
+        }
+
+        Ok(Vec::new())
+    })
+    .await
+    .map_err(|e| format!("读取歌词任务调度失败: {e}"))?
 }
 
 /// 调整本地 `.lrc` 歌词时序（`delta_ms > 0` 延后，`< 0` 提前）并覆写原文件，成功后广播 `lyric://timing-adjusted` 事件。
 #[tauri::command]
-pub fn adjust_track_lyric_offset(
+pub async fn adjust_track_lyric_offset(
     track_id: i64,
     delta_ms: i32,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = track_opt.ok_or_else(|| "歌曲不存在".to_string())?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
+        let track = track_opt.ok_or_else(|| "歌曲不存在".to_string())?;
 
-    if let Some(lrc_path) = resolve_effective_lrc_path(&state.db, &track) {
-        adjust_lrc_offset_on_disk(&lrc_path, delta_ms).map_err(|e| e.to_string())?;
-        let _ = tauri::Emitter::emit(&app, "lyric://timing-adjusted", track_id);
-        return Ok(());
-    }
+        if let Some(lrc_path) = resolve_effective_lrc_path(&db, &track) {
+            adjust_lrc_offset_on_disk(&lrc_path, delta_ms).map_err(|e| e.to_string())?;
+            let _ = tauri::Emitter::emit(&app, "lyric://timing-adjusted", track_id);
+            return Ok(());
+        }
 
-    Err("未找到对应的本地歌词文件进行写入".to_string())
+        Err("未找到对应的本地歌词文件进行写入".to_string())
+    })
+    .await
+    .map_err(|e| format!("调整歌词时序任务调度失败: {e}"))?
 }
 
 /// 获取曲目 64 段归一化波形包络：优先读取 SQLite 缓存，未命中时在阻塞线程池离线抽样解码并回写缓存。
@@ -720,13 +917,34 @@ fn overwrite_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 fn overwrite_rename_file(src: &Path, dst: &Path) -> Result<(), String> {
-    if dst.exists() {
-        std::fs::remove_file(dst).map_err(|e| format!("覆盖同名文件失败: {e}"))?;
+    if !src.is_file() {
+        return Err("待重命名的源文件不存在".to_string());
     }
-    if std::fs::rename(src, dst).is_err() {
-        std::fs::copy(src, dst).map_err(|e| format!("重命名文件失败: {e}"))?;
-        let _ = std::fs::remove_file(src);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
     }
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+
+    // 跨卷移动回退：先复制到目标同目录临时文件，再原子替换，失败绝不破坏已有目标
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".rondo_tmp_{}_{}_{}",
+        std::process::id(),
+        seq,
+        dst.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+    );
+    let tmp_path = dst.with_file_name(tmp_name);
+    if let Err(e) = std::fs::copy(src, &tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("复制临时文件失败: {e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, dst) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("覆盖目标文件失败: {e}"));
+    }
+    let _ = std::fs::remove_file(src);
     Ok(())
 }
 
@@ -825,122 +1043,185 @@ pub fn resolve_and_sync_bound_file(
 }
 
 #[cfg(target_os = "windows")]
-fn open_single_file_dialog_blocking(
+fn run_file_open_dialog_on_sta_thread(
     owner_hwnd: Option<isize>,
-    title: &str,
-    initial_dir: Option<&Path>,
-    filters: &[(&str, &str)],
+    title: String,
+    initial_dir: Option<PathBuf>,
+    filters: Vec<(String, String)>,
+    pick_folder: bool,
 ) -> Result<Option<PathBuf>, String> {
-    use std::ffi::c_void;
-    use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-    };
-    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
-        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, SIGDN_FILESYSPATH,
-    };
+    std::thread::Builder::new()
+        .name("rondo-file-dialog-sta".to_string())
+        .spawn(move || {
+            use std::ffi::c_void;
+            use windows::core::{HSTRING, PCWSTR};
+            use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+            use windows::Win32::System::Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+            };
+            use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+            use windows::Win32::UI::Shell::{
+                FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
+                FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+            };
 
-    struct ComStaGuard(bool);
-    impl Drop for ComStaGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe {
-                    CoUninitialize();
+            struct ComStaGuard(bool);
+            impl Drop for ComStaGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        unsafe {
+                            CoUninitialize();
+                        }
+                    }
                 }
             }
-        }
-    }
 
-    unsafe {
-        let init_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        if init_hr.is_err() && init_hr.0 != -2147417850 {
-            // 非 RPC_E_CHANGED_MODE 时认为初始化失败
-            return Err(format!("初始化文件对话框 COM 环境失败: {init_hr:?}"));
-        }
-        let _com_guard = ComStaGuard(init_hr.is_ok());
+            unsafe {
+                let init_hr =
+                    CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                if init_hr.is_err() {
+                    return Err(format!("初始化文件对话框 STA COM 失败: {init_hr:?}"));
+                }
+                let _com_guard = ComStaGuard(true);
 
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| format!("创建 Windows 文件选择器失败: {e}"))?;
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                        .map_err(|e| format!("创建 Windows 选择器失败: {e}"))?;
 
-        dialog
-            .SetTitle(&HSTRING::from(title))
-            .map_err(|e| format!("设置文件选择器标题失败: {e}"))?;
+                dialog
+                    .SetTitle(&HSTRING::from(title.as_str()))
+                    .map_err(|e| format!("设置选择器标题失败: {e}"))?;
 
-        if let Ok(cur_opts) = dialog.GetOptions() {
-            let _ = dialog.SetOptions(
-                cur_opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR,
-            );
-        }
+                if let Ok(cur_opts) = dialog.GetOptions() {
+                    let extra_opts = if pick_folder {
+                        FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR
+                    } else {
+                        FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR
+                    };
+                    let _ = dialog.SetOptions(cur_opts | extra_opts);
+                }
 
-        let wide_filters: Vec<(HSTRING, HSTRING)> = filters
-            .iter()
-            .map(|(name, spec)| (HSTRING::from(*name), HSTRING::from(*spec)))
-            .collect();
-        let filter_specs: Vec<COMDLG_FILTERSPEC> = wide_filters
-            .iter()
-            .map(|(name, spec)| COMDLG_FILTERSPEC {
-                pszName: PCWSTR(name.as_ptr()),
-                pszSpec: PCWSTR(spec.as_ptr()),
-            })
-            .collect();
-        if !filter_specs.is_empty() {
-            dialog
-                .SetFileTypes(&filter_specs)
-                .map_err(|e| format!("配置文件类型过滤失败: {e}"))?;
-            let _ = dialog.SetFileTypeIndex(1);
-        }
+                if !pick_folder && !filters.is_empty() {
+                    let wide_filters: Vec<(HSTRING, HSTRING)> = filters
+                        .iter()
+                        .map(|(name, spec)| (HSTRING::from(name.as_str()), HSTRING::from(spec.as_str())))
+                        .collect();
+                    let filter_specs: Vec<COMDLG_FILTERSPEC> = wide_filters
+                        .iter()
+                        .map(|(name, spec)| COMDLG_FILTERSPEC {
+                            pszName: PCWSTR(name.as_ptr()),
+                            pszSpec: PCWSTR(spec.as_ptr()),
+                        })
+                        .collect();
+                    dialog
+                        .SetFileTypes(&filter_specs)
+                        .map_err(|e| format!("配置文件类型过滤失败: {e}"))?;
+                    let _ = dialog.SetFileTypeIndex(1);
+                }
 
-        if let Some(dir) = initial_dir {
-            if dir.is_dir() {
-                let clean_dir = normalize_win_path_str(&dir.to_string_lossy());
-                if let Ok(folder_item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
-                    &HSTRING::from(clean_dir),
-                    None,
-                ) {
-                    let _ = dialog.SetFolder(&folder_item);
+                if let Some(dir) = initial_dir.as_deref() {
+                    if dir.is_dir() {
+                        let clean_dir = normalize_win_path_str(&dir.to_string_lossy());
+                        if let Ok(folder_item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                            &HSTRING::from(clean_dir),
+                            None,
+                        ) {
+                            let _ = dialog.SetFolder(&folder_item);
+                        }
+                    }
+                }
+
+                let hwnd = owner_hwnd
+                    .map(|h| HWND(h as *mut c_void))
+                    .unwrap_or_default();
+                if let Err(err) = dialog.Show(hwnd) {
+                    if err.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {
+                        return Ok(None);
+                    }
+                    return Err(format!("打开选择器失败: {err}"));
+                }
+
+                let item = dialog
+                    .GetResult()
+                    .map_err(|e| format!("获取选中结果失败: {e}"))?;
+                let pwstr = item
+                    .GetDisplayName(SIGDN_FILESYSPATH)
+                    .map_err(|e| format!("读取选中路径失败: {e}"))?;
+                let selected = pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(pwstr.0 as *const c_void));
+
+                if selected.trim().is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(PathBuf::from(selected)))
                 }
             }
-        }
-
-        let hwnd = owner_hwnd
-            .map(|h| HWND(h as *mut c_void))
-            .unwrap_or_default();
-        if let Err(err) = dialog.Show(hwnd) {
-            if err.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {
-                return Ok(None);
-            }
-            return Err(format!("打开文件选择器失败: {err}"));
-        }
-
-        let item = dialog
-            .GetResult()
-            .map_err(|e| format!("获取选中文件失败: {e}"))?;
-        let pwstr = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .map_err(|e| format!("读取文件路径失败: {e}"))?;
-        let selected = pwstr.to_string().unwrap_or_default();
-        CoTaskMemFree(Some(pwstr.0 as *const c_void));
-
-        if selected.trim().is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(PathBuf::from(selected)))
-        }
-    }
+        })
+        .map_err(|e| format!("创建文件对话框 STA 线程失败: {e}"))?
+        .join()
+        .map_err(|_| "文件对话框 STA 线程异常中止".to_string())?
 }
 
 #[cfg(not(target_os = "windows"))]
-fn open_single_file_dialog_blocking(
+fn run_file_open_dialog_on_sta_thread(
     _owner_hwnd: Option<isize>,
-    _title: &str,
-    _initial_dir: Option<&Path>,
-    _filters: &[(&str, &str)],
+    _title: String,
+    _initial_dir: Option<PathBuf>,
+    _filters: Vec<(String, String)>,
+    _pick_folder: bool,
 ) -> Result<Option<PathBuf>, String> {
     Ok(None)
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_file_in_explorer_on_sta_thread(clean_path: String) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("rondo-reveal-explorer-sta".to_string())
+        .spawn(move || {
+            use windows::core::HSTRING;
+            use windows::Win32::System::Com::{
+                CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+            };
+            use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+            struct ComStaGuard;
+            impl Drop for ComStaGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+            }
+
+            unsafe {
+                let init_hr =
+                    CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                if init_hr.is_err() {
+                    return Err(format!("初始化资源管理器 STA COM 失败: {init_hr:?}"));
+                }
+                let _com_guard = ComStaGuard;
+
+                let wide = HSTRING::from(clean_path.as_str());
+                let pidl = ILCreateFromPathW(&wide);
+                if pidl.is_null() {
+                    return Err("无法解析文件路径为 Shell PIDL".to_string());
+                }
+
+                let res = SHOpenFolderAndSelectItems(pidl, None, 0);
+                ILFree(Some(pidl));
+                res.map_err(|e| format!("无法在资源管理器中定位文件: {e}"))
+            }
+        })
+        .map_err(|e| format!("创建资源管理器定位线程失败: {e}"))?
+        .join()
+        .map_err(|_| "资源管理器定位线程异常中止".to_string())?
+}
+
+#[cfg(not(target_os = "windows"))]
+fn reveal_file_in_explorer_on_sta_thread(_clean_path: String) -> Result<(), String> {
+    Ok(())
 }
 
 /// 弹出 Windows 原生现代文件选择器绑定歌词文件，并按配置决定是否同步归档至歌曲目录。
@@ -950,11 +1231,14 @@ pub async fn bind_track_lyric_dialog(
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<Option<BindMediaResult>, String> {
-    let track = state
-        .db
-        .get_track_by_id(track_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "歌曲不存在".to_string())?;
+    let db = state.db.clone();
+    let track = tauri::async_runtime::spawn_blocking(move || {
+        db.get_track_by_id(track_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "歌曲不存在".to_string())
+    })
+    .await
+    .map_err(|e| format!("读取曲目信息失败: {e}"))??;
 
     let initial_dir = Path::new(&track.file_path).parent().map(Path::to_path_buf);
     let owner_hwnd = app
@@ -963,11 +1247,15 @@ pub async fn bind_track_lyric_dialog(
         .map(|h| h.0 as isize);
 
     let selected = tauri::async_runtime::spawn_blocking(move || {
-        open_single_file_dialog_blocking(
+        run_file_open_dialog_on_sta_thread(
             owner_hwnd,
-            "选择歌词文件",
-            initial_dir.as_deref(),
-            &[("歌词文件 (*.lrc;*.txt)", "*.lrc;*.txt"), ("所有文件 (*.*)", "*.*")],
+            "选择歌词文件".to_string(),
+            initial_dir,
+            vec![
+                ("歌词文件 (*.lrc;*.txt)".to_string(), "*.lrc;*.txt".to_string()),
+                ("所有文件 (*.*)".to_string(), "*.*".to_string()),
+            ],
+            false,
         )
     })
     .await
@@ -978,12 +1266,16 @@ pub async fn bind_track_lyric_dialog(
     };
 
     let sync_enabled = state.config_mgr.snapshot().settings.sync_bound_media_to_library;
-    let res = resolve_and_sync_bound_file(&selected_path, &track, BindMediaKind::Lyric, sync_enabled)?;
-
-    state
-        .db
-        .set_track_lyric_binding(track_id, &res.bound_path)
-        .map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let res =
+            resolve_and_sync_bound_file(&selected_path, &track, BindMediaKind::Lyric, sync_enabled)?;
+        db.set_track_lyric_binding(track_id, &res.bound_path)
+            .map_err(|e| e.to_string())?;
+        Ok::<BindMediaResult, String>(res)
+    })
+    .await
+    .map_err(|e| format!("绑定歌词任务调度失败: {e}"))??;
 
     let _ = app.emit("lyric://timing-adjusted", track_id);
     Ok(Some(res))
@@ -996,11 +1288,14 @@ pub async fn bind_track_cover_dialog(
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<Option<BindMediaResult>, String> {
-    let track = state
-        .db
-        .get_track_by_id(track_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "歌曲不存在".to_string())?;
+    let db = state.db.clone();
+    let track = tauri::async_runtime::spawn_blocking(move || {
+        db.get_track_by_id(track_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "歌曲不存在".to_string())
+    })
+    .await
+    .map_err(|e| format!("读取曲目信息失败: {e}"))??;
 
     let initial_dir = Path::new(&track.file_path).parent().map(Path::to_path_buf);
     let owner_hwnd = app
@@ -1009,14 +1304,18 @@ pub async fn bind_track_cover_dialog(
         .map(|h| h.0 as isize);
 
     let selected = tauri::async_runtime::spawn_blocking(move || {
-        open_single_file_dialog_blocking(
+        run_file_open_dialog_on_sta_thread(
             owner_hwnd,
-            "选择封面图片",
-            initial_dir.as_deref(),
-            &[
-                ("图片文件 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)", "*.jpg;*.jpeg;*.png;*.webp;*.bmp"),
-                ("所有文件 (*.*)", "*.*"),
+            "选择封面图片".to_string(),
+            initial_dir,
+            vec![
+                (
+                    "图片文件 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)".to_string(),
+                    "*.jpg;*.jpeg;*.png;*.webp;*.bmp".to_string(),
+                ),
+                ("所有文件 (*.*)".to_string(), "*.*".to_string()),
             ],
+            false,
         )
     })
     .await
@@ -1027,18 +1326,21 @@ pub async fn bind_track_cover_dialog(
     };
 
     let sync_enabled = state.config_mgr.snapshot().settings.sync_bound_media_to_library;
-    let res = resolve_and_sync_bound_file(&selected_path, &track, BindMediaKind::Cover, sync_enabled)?;
-
-    state
-        .db
-        .set_track_cover_binding(track_id, &res.bound_path)
-        .map_err(|e| e.to_string())?;
-
-    if state.engine.lock().current_track_id() == Some(track.id) {
-        state
-            .win_integration
-            .on_cover_updated(&track, Some(PathBuf::from(&res.bound_path)));
-    }
+    let db = state.db.clone();
+    let engine = state.engine.clone();
+    let win_integration = state.win_integration.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let res =
+            resolve_and_sync_bound_file(&selected_path, &track, BindMediaKind::Cover, sync_enabled)?;
+        db.set_track_cover_binding(track_id, &res.bound_path)
+            .map_err(|e| e.to_string())?;
+        if engine.lock().current_track_id() == Some(track.id) {
+            win_integration.on_cover_updated(&track, Some(PathBuf::from(&res.bound_path)));
+        }
+        Ok::<BindMediaResult, String>(res)
+    })
+    .await
+    .map_err(|e| format!("绑定封面任务调度失败: {e}"))??;
 
     let _ = app.emit("library://cover-updated", track_id);
     Ok(Some(res))
@@ -1176,6 +1478,25 @@ mod tests {
         .unwrap();
         assert_eq!(res_matched.action, "matched");
         assert!(!res_matched.synced_to_library);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_overwrite_rename_file_replaces_existing_and_preserves_dst_on_missing_src() {
+        let root = make_temp_dir("atomic_rename");
+        let dst = root.join("target.lrc");
+        let src = root.join("source.lrc");
+
+        std::fs::write(&dst, b"existing_content").unwrap();
+        let missing_src = root.join("missing.lrc");
+        assert!(overwrite_rename_file(&missing_src, &dst).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"existing_content");
+
+        std::fs::write(&src, b"new_content").unwrap();
+        overwrite_rename_file(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new_content");
 
         let _ = std::fs::remove_dir_all(&root);
     }

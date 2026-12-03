@@ -69,6 +69,7 @@ pub struct CueTrackInfo {
     pub track_number: u32,
     pub title: String,
     pub performer: String,
+    pub file_name: String,
     pub start_ms: u32,
     pub end_ms: Option<u32>,
 }

@@ -28,6 +28,12 @@ export interface TurntableDeckProps {
   isCoverLoading?: boolean;
 }
 
+// 唱臂循迹角度常量（248×248 底座坐标系，轴承圆心 213, 35）
+const TONEARM_PARK_ANGLE = -17.5;
+const TONEARM_START_ANGLE = -7.2;
+const TONEARM_END_ANGLE = 14.5;
+const TONEARM_SWEEP_SPAN = TONEARM_END_ANGLE - TONEARM_START_ANGLE;
+
 // 仅 next/prev 切歌启用位移与模糊过渡，direct 切换保持原位淡入
 const coverSleeveVariants = {
   initial: (dir: string) => ({
@@ -326,7 +332,7 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     });
   }, []);
 
-  // 执行单曲归位/换盘三段式机械序列 (抬臂 -13.5° -> 引入槽 -6.0° -> 落针循迹)
+  // 执行单曲归位/换盘三段式机械序列 (抬臂 TONEARM_PARK_ANGLE -> 引入槽 TONEARM_START_ANGLE -> 落针循迹)
   const runAutoReturnSequence = useCallback(
     async (isFirstSpin: boolean, withDiscSwap: boolean) => {
       cancelCueSequence();
@@ -336,7 +342,7 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
         setIsDiscSwapping(true);
       }
       setIsCueUp(true);
-      setOverrideAngle(-13.5);
+      setOverrideAngle(TONEARM_PARK_ANGLE);
 
       if (withDiscSwap && !isFirstSpin) {
         const swapDone = await awaitMotionBeat(0.16, seqId);
@@ -349,7 +355,7 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
         if (!leadInReady) return;
       }
 
-      setOverrideAngle(-6.0);
+      setOverrideAngle(TONEARM_START_ANGLE);
 
       const cueDownReady = await awaitMotionBeat(isFirstSpin ? 0.22 : 0.24, seqId);
       if (!cueDownReady) return;
@@ -423,16 +429,16 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     return unsubscribe;
   }, [durationMs, track?.duration_ms, runAutoReturnSequence]);
 
-  // 唱臂循迹角度几何标定（统一 248×248 底座坐标系，轴承圆心 213, 35，黑胶 196×196）：
-  // 引入槽 -6.0° (r ≈ 88.3px 盘径) -> 引出槽 +14.5° (r ≈ 44.1px 盘径，远离死蜡区与盘标)
+  // 唱臂循迹角度几何标定（统一 248×248 坐标系，轴承圆心 213, 35，黑胶 196×196）：
+  // 引入槽 -7.2° (r ≈ 92.4px 盘径，rn ≈ 0.943) -> 引出槽 +14.5° (r ≈ 46.1px 盘径，唱头左缘稳居未收起封套右侧)
   const targetArmAngle = useMemo(() => {
     if (overrideAngle !== null) {
       return overrideAngle;
     }
     if (!isPlaying) {
-      return -13.5; // 休止停靠角：针尖停于转盘凹槽外沿之外，全臂与挑针柄稳收于底座圆角内侧
+      return TONEARM_PARK_ANGLE; // 休止停靠角：臂管卡入底座右侧唱臂支架凹槽，唱头与挑针柄稳收于底座圆角内侧
     }
-    return -6.0 + liveRatio * 20.5;
+    return TONEARM_START_ANGLE + liveRatio * TONEARM_SWEEP_SPAN;
   }, [isPlaying, overrideAngle, liveRatio]);
 
   const armSpringAngle = useSpring(targetArmAngle, { stiffness: 120, damping: 20 });
@@ -547,6 +553,28 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
             >
               <div className="w-[208px] h-[208px] rounded-full rondo-platter-well flex items-center justify-center">
                 <div className="w-full h-full rounded-full rondo-platter-cavity" />
+              </div>
+
+              {/* 唱臂休止支架（锁定于 -17.5° 停靠位臂管 t=88 处，随底座显隐切换） */}
+              <div
+                style={{
+                  left: "234.9px",
+                  top: "120.2px",
+                  transform: "translate(-50%, -50%)",
+                }}
+                className="absolute w-[12px] h-[12px] flex items-center justify-center pointer-events-none"
+              >
+                <div className="w-[9.5px] h-[9.5px] rounded-full rondo-rest-socket flex items-center justify-center">
+                  <div className="w-[7px] h-[7px] rounded-full rondo-rest-post" />
+                </div>
+                <div
+                  style={{ transform: "rotate(-14.4deg)" }}
+                  className="absolute w-[10px] h-[5.2px] rounded-[1.8px] rondo-rest-cradle flex items-stretch justify-between overflow-hidden"
+                >
+                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
+                  <div className="w-[4.4px] h-full rondo-rest-groove" />
+                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
+                </div>
               </div>
             </motion.div>
 

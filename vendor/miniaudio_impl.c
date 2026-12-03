@@ -2,7 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <float.h>
 
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 
@@ -14,6 +18,9 @@
 
 #undef STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -23,6 +30,7 @@
 #define RONDO_RING_BUFFER_SIZE 4096
 #define RONDO_DEVICE_ID_MAX_LEN 256
 #define RONDO_DEVICE_NAME_MAX_LEN 256
+#define RONDO_MAX_WAVEFORM_BLOCKS 675000 /* 8kHz × 12 小时 / 512 帧封顶，防止畸形文件触发 OOM */
 
 #define RONDO_BACKEND_AUTO             0
 #define RONDO_BACKEND_WASAPI_SHARED    1
@@ -36,6 +44,10 @@
 #define RONDO_NEXT_PROMOTING        2
 #define RONDO_NEXT_PROMOTED_CLEANUP 3
 
+#define RONDO_SOUND_ACCESS_IDLE          0
+#define RONDO_SOUND_ACCESS_AUDIO_READING 1
+#define RONDO_SOUND_ACCESS_CTRL_LOCKED   2
+
 typedef struct {
     char id[RONDO_DEVICE_ID_MAX_LEN];
     char name[RONDO_DEVICE_NAME_MAX_LEN];
@@ -46,15 +58,15 @@ static const float g_rondo_eq_frequencies[RONDO_EQ_BAND_COUNT] = {
     31.25f, 62.5f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f
 };
 
-/* 单写多读环形缓冲区，供 1024 点 FFT 实时读取 */
+/* 单写多读环形缓冲区，供 2048 点 FFT 实时读取 */
 typedef struct {
     float buffer[RONDO_RING_BUFFER_SIZE];
-    volatile ma_uint32 write_idx;
+    ma_atomic_uint32 write_idx;
 } rondo_ring_buffer_t;
 
 static void rondo_ring_buffer_write_mono(rondo_ring_buffer_t* rb, const float* pFrames, ma_uint32 frameCount, ma_uint32 channels) {
     if (!rb || !pFrames) return;
-    ma_uint32 w = rb->write_idx;
+    ma_uint32 w = ma_atomic_uint32_get(&rb->write_idx);
     for (ma_uint32 i = 0; i < frameCount; ++i) {
         float sample = 0.0f;
         if (channels == 1) {
@@ -67,7 +79,7 @@ static void rondo_ring_buffer_write_mono(rondo_ring_buffer_t* rb, const float* p
         rb->buffer[w % RONDO_RING_BUFFER_SIZE] = sample;
         w++;
     }
-    rb->write_idx = w;
+    ma_atomic_uint32_set(&rb->write_idx, w);
 }
 
 struct rondo_audio_engine;
@@ -93,11 +105,13 @@ typedef struct rondo_audio_engine {
     ma_device device;
     ma_bool32 device_initialized;
     ma_engine engine;
+    ma_bool32 engine_initialized;
     ma_atomic_bool32 engine_ready;
 
     ma_uint32 requested_backend_type;
     ma_uint32 effective_backend_type;
     ma_uint32 buffer_latency_ms;
+    ma_uint32 actual_buffer_latency_ms;
     ma_bool32 exclusive_fallback;
     char requested_device_id[RONDO_DEVICE_ID_MAX_LEN];
     char effective_device_id[RONDO_DEVICE_ID_MAX_LEN];
@@ -108,9 +122,10 @@ typedef struct rondo_audio_engine {
     ma_atomic_bool32 device_stop_notified;
     ma_atomic_bool32 suppress_stop_notification;
 
-    /* 双槽位无缝切歌状态机 */
+    /* 双槽位无缝切歌状态机与音频/控制栅栏 */
     ma_sound sounds[2];
-    ma_bool32 sound_loaded[2];
+    ma_atomic_bool32 sound_loaded[2];
+    ma_atomic_uint32 sound_ctrl_state;
     ma_atomic_uint32 active_slot;
     ma_atomic_uint32 next_state;
     ma_atomic_bool32 gapless_enabled;
@@ -121,29 +136,118 @@ typedef struct rondo_audio_engine {
     ma_bool32 is_paused;
 
     ma_biquad_node eq_nodes[RONDO_EQ_BAND_COUNT];
+    ma_uint32 eq_nodes_initialized_count;
     float eq_gains_db[RONDO_EQ_BAND_COUNT];
     ma_bool32 eq_enabled;
+    ma_atomic_float eq_target_gains_db[RONDO_EQ_BAND_COUNT];
+    ma_atomic_bool32 eq_enabled_atomic;
+    ma_atomic_uint32 eq_dirty_mask;
 
     rondo_tap_node_t tap_node;
+    ma_bool32 tap_node_initialized;
     rondo_ring_buffer_t spectrum_ring;
 
     ma_bool32 ab_active;
     ma_atomic_bool32 ab_active_atomic;
-    ma_uint64 ab_point_a_frame;
-    ma_uint64 ab_point_b_frame;
+    ma_atomic_uint64 ab_point_a_frame;
+    ma_atomic_uint64 ab_point_b_frame;
 
-    float replay_gain_linear;
+    float slot_replay_gain_linear[2];
     float user_volume;
 
     ma_uint32 sample_rate;
     ma_uint32 channels;
 } rondo_audio_engine_t;
 
+static float rondo_sanitize_eq_gain_db(float gain_db) {
+    if (!isfinite(gain_db)) return 0.0f;
+    if (gain_db < -12.0f) return -12.0f;
+    if (gain_db > 12.0f) return 12.0f;
+    return gain_db;
+}
+
+static float rondo_sanitize_replay_gain_linear(float linear) {
+    if (!isfinite(linear)) return 1.0f;
+    if (linear < 0.0f) return 0.0f;
+    if (linear > 4.0f) return 4.0f;
+    return linear;
+}
+
 static ma_uint32 rondo_clamp_latency_ms(ma_uint32 latency_ms) {
     if (latency_ms == 0) return 50;
     if (latency_ms < 10) return 10;
     if (latency_ms > 500) return 500;
     return latency_ms;
+}
+
+static ma_bool32 rondo_audio_try_enter_sound_access(rondo_audio_engine_t* p) {
+    return ma_atomic_uint32_compare_and_swap(
+        &p->sound_ctrl_state,
+        RONDO_SOUND_ACCESS_IDLE,
+        RONDO_SOUND_ACCESS_AUDIO_READING
+    ) == RONDO_SOUND_ACCESS_IDLE;
+}
+
+static void rondo_audio_leave_sound_access(rondo_audio_engine_t* p) {
+    ma_atomic_uint32_set(&p->sound_ctrl_state, RONDO_SOUND_ACCESS_IDLE);
+}
+
+static ma_bool32 rondo_ctrl_acquire_sound_access(rondo_audio_engine_t* p) {
+    for (ma_uint32 spin = 0; spin < 20000; ++spin) {
+        if (ma_atomic_uint32_compare_and_swap(
+                &p->sound_ctrl_state,
+                RONDO_SOUND_ACCESS_IDLE,
+                RONDO_SOUND_ACCESS_CTRL_LOCKED
+            ) == RONDO_SOUND_ACCESS_IDLE) {
+            return MA_TRUE;
+        }
+#if defined(MA_WIN32)
+        Sleep(spin < 500 ? 0 : 1);
+#endif
+    }
+    return MA_FALSE;
+}
+
+static void rondo_ctrl_release_sound_access(rondo_audio_engine_t* p) {
+    ma_atomic_uint32_set(&p->sound_ctrl_state, RONDO_SOUND_ACCESS_IDLE);
+}
+
+/* 按 Audio EQ Cookbook 公式计算 Peaking EQ 双二阶滤波器系数 */
+static void rondo_calculate_peaking_biquad(float f0, float fs, float gain_db, float Q, float* b0, float* b1, float* b2, float* a0, float* a1, float* a2) {
+    if (fs <= 0.0f) fs = 48000.0f;
+    if (f0 >= fs * 0.49f) f0 = fs * 0.49f; /* 钳制至奈奎斯特频率以下，防止滤波器发散 */
+    gain_db = rondo_sanitize_eq_gain_db(gain_db);
+    double A = pow(10.0, (double)gain_db / 40.0);
+    double w0 = 2.0 * M_PI * (double)f0 / (double)fs;
+    double alpha = sin(w0) / (2.0 * (double)Q);
+    double cos_w0 = cos(w0);
+
+    *b0 = (float)(1.0 + alpha * A);
+    *b1 = (float)(-2.0 * cos_w0);
+    *b2 = (float)(1.0 - alpha * A);
+    *a0 = (float)(1.0 + alpha / A);
+    *a1 = (float)(-2.0 * cos_w0);
+    *a2 = (float)(1.0 - alpha / A);
+}
+
+/* 仅在音频回调线程内消费脏掩码并原地更新 biquad 系数，避免跨线程滤波器系数撕裂 */
+static void rondo_apply_pending_eq_in_audio_thread(rondo_audio_engine_t* pEngine) {
+    ma_uint32 mask = ma_atomic_uint32_exchange(&pEngine->eq_dirty_mask, 0);
+    if (mask == 0) return;
+
+    ma_bool32 enabled = ma_atomic_bool32_get(&pEngine->eq_enabled_atomic);
+    ma_uint32 count = pEngine->eq_nodes_initialized_count;
+    if (count > RONDO_EQ_BAND_COUNT) count = RONDO_EQ_BAND_COUNT;
+
+    for (ma_uint32 band_idx = 0; band_idx < count; ++band_idx) {
+        if ((mask & (1u << band_idx)) == 0) continue;
+        float f0 = g_rondo_eq_frequencies[band_idx];
+        float gain_db = enabled ? rondo_sanitize_eq_gain_db(ma_atomic_float_get(&pEngine->eq_target_gains_db[band_idx])) : 0.0f;
+        float b0, b1, b2, a0, a1, a2;
+        rondo_calculate_peaking_biquad(f0, (float)pEngine->sample_rate, gain_db, 1.414f, &b0, &b1, &b2, &a0, &a1, &a2);
+        ma_biquad_config cfg = ma_biquad_config_init(ma_format_f32, pEngine->channels, b0 / a0, b1 / a0, b2 / a0, 1.0f, a1 / a0, a2 / a0);
+        ma_biquad_node_reinit(&cfg, &pEngine->eq_nodes[band_idx]);
+    }
 }
 
 static void rondo_promote_next_slot_in_audio_thread(rondo_audio_engine_t* p, ma_uint32 cur_slot) {
@@ -176,48 +280,108 @@ static void rondo_audio_data_callback(ma_device* pDevice, void* pFramesOut, cons
         return;
     }
 
+    rondo_apply_pending_eq_in_audio_thread(p);
+
+    if (!rondo_audio_try_enter_sound_access(p)) {
+        ma_engine_read_pcm_frames(&p->engine, pFramesOut, frameCount, NULL);
+        return;
+    }
+
+    ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
+    ma_bool32 cur_loaded = (cur_slot < 2) && ma_atomic_bool32_get(&p->sound_loaded[cur_slot]);
+
+    /* A-B 区间循环：在音频线程按精确帧边界切分并触发 seekTarget 回跳 */
+    if (ma_atomic_bool32_get(&p->ab_active_atomic) &&
+        cur_loaded &&
+        ma_sound_is_playing(&p->sounds[cur_slot])) {
+        ma_uint64 a_frame = ma_atomic_uint64_get(&p->ab_point_a_frame);
+        ma_uint64 b_frame = ma_atomic_uint64_get(&p->ab_point_b_frame);
+        ma_uint64 cur_frame = 0;
+        if (b_frame > a_frame &&
+            ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &cur_frame) == MA_SUCCESS &&
+            cur_frame + (ma_uint64)frameCount >= b_frame) {
+            ma_uint32 remain = 0;
+            if (cur_frame < b_frame) {
+                ma_uint64 diff = b_frame - cur_frame;
+                remain = (diff > (ma_uint64)frameCount) ? frameCount : (ma_uint32)diff;
+            }
+            if (remain > 0) {
+                ma_engine_read_pcm_frames(&p->engine, pFramesOut, remain, NULL);
+            }
+            ma_sound_seek_to_pcm_frame(&p->sounds[cur_slot], a_frame);
+            if (frameCount > remain) {
+                float* pTail = ((float*)pFramesOut) + ((size_t)remain * p->channels);
+                ma_engine_read_pcm_frames(&p->engine, pTail, frameCount - remain, NULL);
+            }
+            rondo_audio_leave_sound_access(p);
+            return;
+        }
+    }
+
+    /* 无缝切换主路径：按 CUE 终点或音频文件总长在精确帧边界晋升下一曲 */
     if (ma_atomic_bool32_get(&p->gapless_enabled) &&
         !ma_atomic_bool32_get(&p->ab_active_atomic) &&
-        ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_READY) {
-        ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-        if (cur_slot < 2 && p->sound_loaded[cur_slot] && ma_sound_is_playing(&p->sounds[cur_slot])) {
-            ma_uint64 end_frame = ma_atomic_uint64_get(&p->active_end_frame);
-            if (end_frame == 0) {
-                ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &end_frame);
-            }
-            ma_uint64 cur_frame = 0;
-            if (end_frame > 0 && ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &cur_frame) == MA_SUCCESS) {
-                if (cur_frame + (ma_uint64)frameCount >= end_frame) {
-                    ma_uint32 remain = 0;
-                    if (end_frame > cur_frame) {
-                        ma_uint64 diff = end_frame - cur_frame;
-                        remain = (diff > (ma_uint64)frameCount) ? frameCount : (ma_uint32)diff;
-                    }
-                    if (remain > 0) {
-                        ma_engine_read_pcm_frames(&p->engine, pFramesOut, remain, NULL);
-                    }
-                    rondo_promote_next_slot_in_audio_thread(p, cur_slot);
-                    if (frameCount > remain) {
-                        float* pTail = ((float*)pFramesOut) + ((size_t)remain * p->channels);
-                        ma_engine_read_pcm_frames(&p->engine, pTail, frameCount - remain, NULL);
-                    }
-                    return;
+        ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_READY &&
+        cur_loaded &&
+        ma_sound_is_playing(&p->sounds[cur_slot])) {
+        ma_uint64 end_frame = ma_atomic_uint64_get(&p->active_end_frame);
+        if (end_frame == 0) {
+            ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &end_frame);
+        }
+        ma_uint64 cur_frame = 0;
+        if (end_frame > 0 && ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &cur_frame) == MA_SUCCESS) {
+            if (cur_frame + (ma_uint64)frameCount >= end_frame) {
+                ma_uint32 remain = 0;
+                if (end_frame > cur_frame) {
+                    ma_uint64 diff = end_frame - cur_frame;
+                    remain = (diff > (ma_uint64)frameCount) ? frameCount : (ma_uint32)diff;
                 }
+                if (remain > 0) {
+                    ma_engine_read_pcm_frames(&p->engine, pFramesOut, remain, NULL);
+                }
+                rondo_promote_next_slot_in_audio_thread(p, cur_slot);
+                if (frameCount > remain) {
+                    float* pTail = ((float*)pFramesOut) + ((size_t)remain * p->channels);
+                    ma_engine_read_pcm_frames(&p->engine, pTail, frameCount - remain, NULL);
+                }
+                rondo_audio_leave_sound_access(p);
+                return;
             }
+        }
+    }
+
+    ma_bool32 check_vbr_eof = (
+        ma_atomic_bool32_get(&p->gapless_enabled) &&
+        !ma_atomic_bool32_get(&p->ab_active_atomic) &&
+        ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_READY &&
+        cur_loaded &&
+        ma_sound_is_playing(&p->sounds[cur_slot])
+    );
+    ma_uint64 cur_before = 0;
+    if (check_vbr_eof) {
+        if (ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &cur_before) != MA_SUCCESS) {
+            check_vbr_eof = MA_FALSE;
         }
     }
 
     ma_engine_read_pcm_frames(&p->engine, pFramesOut, frameCount, NULL);
 
-    /* 兜底处理：兼容部分 VBR 编码提前触发 EOF 而未触及 length_frames 的场景 */
-    if (ma_atomic_bool32_get(&p->gapless_enabled) &&
-        !ma_atomic_bool32_get(&p->ab_active_atomic) &&
-        ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_READY) {
-        ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-        if (cur_slot < 2 && p->sound_loaded[cur_slot] && ma_sound_at_end(&p->sounds[cur_slot])) {
-            rondo_promote_next_slot_in_audio_thread(p, cur_slot);
+    /* 兜底处理：兼容部分 VBR 编码提前触发 EOF 而未触及 length_frames 的场景，并补齐当帧余量 */
+    if (check_vbr_eof && ma_sound_at_end(&p->sounds[cur_slot])) {
+        ma_uint64 cur_after = cur_before;
+        ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &cur_after);
+        ma_uint32 consumed = frameCount;
+        if (cur_after >= cur_before && (cur_after - cur_before) < (ma_uint64)frameCount) {
+            consumed = (ma_uint32)(cur_after - cur_before);
+        }
+        rondo_promote_next_slot_in_audio_thread(p, cur_slot);
+        if (consumed < frameCount) {
+            float* pTail = ((float*)pFramesOut) + ((size_t)consumed * p->channels);
+            ma_engine_read_pcm_frames(&p->engine, pTail, frameCount - consumed, NULL);
         }
     }
+
+    rondo_audio_leave_sound_access(p);
 }
 
 static void rondo_device_notification_callback(const ma_device_notification* pNotification) {
@@ -453,13 +617,13 @@ static ma_result rondo_init_device(rondo_audio_engine_t* p, ma_share_mode share_
     dev_cfg.playback.format = ma_format_f32;
     dev_cfg.playback.channels = 2;
     dev_cfg.playback.shareMode = share_mode;
-    dev_cfg.sampleRate = 48000;
+    /* 首次初始化传 0 跟随硬件原生采样率（WASAPI 独占避免强重采样）；设备恢复时锁定既有引擎采样率 */
+    dev_cfg.sampleRate = (p->sample_rate > 0) ? p->sample_rate : 0;
     dev_cfg.periodSizeInMilliseconds = rondo_clamp_latency_ms(p->buffer_latency_ms);
     dev_cfg.dataCallback = rondo_audio_data_callback;
     dev_cfg.pUserData = p;
     dev_cfg.notificationCallback = rondo_device_notification_callback;
     dev_cfg.noPreSilencedOutputBuffer = MA_TRUE;
-    dev_cfg.noClip = MA_TRUE;
 
     ma_atomic_bool32_set(&p->device_stop_notified, MA_FALSE);
     ma_atomic_bool32_set(&p->suppress_stop_notification, MA_FALSE);
@@ -496,6 +660,14 @@ static ma_result rondo_init_device(rondo_audio_engine_t* p, ma_share_mode share_
 
     if (res == MA_SUCCESS) {
         p->device_initialized = MA_TRUE;
+        if (p->device.sampleRate > 0 && p->device.playback.internalPeriodSizeInFrames > 0) {
+            ma_uint64 ms = ((ma_uint64)p->device.playback.internalPeriodSizeInFrames * 1000ULL +
+                            (ma_uint64)(p->device.sampleRate / 2)) /
+                           (ma_uint64)p->device.sampleRate;
+            p->actual_buffer_latency_ms = (ms > 0) ? (ma_uint32)ms : 1;
+        } else {
+            p->actual_buffer_latency_ms = p->buffer_latency_ms;
+        }
         if (use_specific) {
             rondo_safe_copy_str(p->effective_device_id, sizeof(p->effective_device_id), matched_id_str);
         }
@@ -517,7 +689,9 @@ static void rondo_uninit_device(rondo_audio_engine_t* p) {
     if (!p || !p->device_initialized) return;
 
     ma_atomic_bool32_set(&p->suppress_stop_notification, MA_TRUE);
-    p->engine.pDevice = NULL;
+    if (p->engine_initialized) {
+        p->engine.pDevice = NULL;
+    }
 
 #if defined(MA_WIN32) && !defined(MA_XBOX)
     ma_context* pCtx = &p->context;
@@ -554,33 +728,6 @@ static ma_node_vtable g_rondo_tap_node_vtable = {
     0
 };
 
-/* 按 Audio EQ Cookbook 公式计算 Peaking EQ 双二阶滤波器系数 */
-static void rondo_calculate_peaking_biquad(float f0, float fs, float gain_db, float Q, float* b0, float* b1, float* b2, float* a0, float* a1, float* a2) {
-    if (f0 >= fs * 0.49f) f0 = fs * 0.49f; /* 钳制至奈奎斯特频率以下，防止滤波器发散 */
-    double A = pow(10.0, (double)gain_db / 40.0);
-    double w0 = 2.0 * M_PI * (double)f0 / (double)fs;
-    double alpha = sin(w0) / (2.0 * (double)Q);
-    double cos_w0 = cos(w0);
-
-    *b0 = (float)(1.0 + alpha * A);
-    *b1 = (float)(-2.0 * cos_w0);
-    *b2 = (float)(1.0 - alpha * A);
-    *a0 = (float)(1.0 + alpha / A);
-    *a1 = (float)(-2.0 * cos_w0);
-    *a2 = (float)(1.0 - alpha / A);
-}
-
-static void rondo_engine_update_eq_band(rondo_audio_engine_t* pEngine, ma_uint32 band_idx) {
-    if (!pEngine || band_idx >= RONDO_EQ_BAND_COUNT) return;
-    float f0 = g_rondo_eq_frequencies[band_idx];
-    float gain_db = pEngine->eq_enabled ? pEngine->eq_gains_db[band_idx] : 0.0f;
-    float b0, b1, b2, a0, a1, a2;
-    rondo_calculate_peaking_biquad(f0, (float)pEngine->sample_rate, gain_db, 1.414f, &b0, &b1, &b2, &a0, &a1, &a2);
-
-    ma_biquad_config cfg = ma_biquad_config_init(ma_format_f32, pEngine->channels, b0/a0, b1/a0, b2/a0, 1.0, a1/a0, a2/a0);
-    ma_biquad_node_reinit(&cfg, &pEngine->eq_nodes[band_idx]);
-}
-
 static ma_bool32 rondo_try_init_backend(rondo_audio_engine_t* p, ma_backend backend, ma_share_mode share_mode, ma_context_config* pCtxCfg) {
     if (ma_context_init(&backend, 1, pCtxCfg, &p->context) != MA_SUCCESS) {
         return MA_FALSE;
@@ -608,30 +755,42 @@ MA_API void rondo_audio_engine_clear_next(rondo_audio_engine_t* p) {
     if (st == RONDO_NEXT_READY) {
         ma_uint32 expected = RONDO_NEXT_READY;
         if (ma_atomic_uint32_compare_exchange(&p->next_state, &expected, RONDO_NEXT_EMPTY)) {
-            ma_uint32 cur = ma_atomic_uint32_get(&p->active_slot);
-            ma_uint32 standby = 1u - cur;
-            if (p->sound_loaded[standby]) {
+            ma_uint32 standby = 0;
+            ma_bool32 was_loaded = MA_FALSE;
+            if (rondo_ctrl_acquire_sound_access(p)) {
+                ma_uint32 cur = ma_atomic_uint32_get(&p->active_slot);
+                standby = 1u - (cur < 2 ? cur : 0);
+                was_loaded = ma_atomic_bool32_get(&p->sound_loaded[standby]);
+                ma_atomic_bool32_set(&p->sound_loaded[standby], MA_FALSE);
+                rondo_ctrl_release_sound_access(p);
+            }
+            if (was_loaded) {
                 ma_sound_uninit(&p->sounds[standby]);
-                p->sound_loaded[standby] = MA_FALSE;
             }
             ma_atomic_uint64_set(&p->next_end_frame, 0);
             return;
         }
     }
 
-    /* 若音频线程恰好进入 PROMOTING，短暂自旋等待其过渡至 PROMOTED_CLEANUP */
-    while (ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_PROMOTING) {
+    /* 若音频线程恰好进入 PROMOTING，有界等待其过渡至 PROMOTED_CLEANUP */
+    for (ma_uint32 spin = 0; spin < 20000 && ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_PROMOTING; ++spin) {
 #if defined(MA_WIN32)
-        Sleep(0);
+        Sleep(spin < 200 ? 0 : 1);
 #endif
     }
 
     if (ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_PROMOTED_CLEANUP) {
-        ma_uint32 cur = ma_atomic_uint32_get(&p->active_slot);
-        ma_uint32 old_slot = 1u - cur;
-        if (p->sound_loaded[old_slot]) {
+        ma_uint32 old_slot = 0;
+        ma_bool32 was_loaded = MA_FALSE;
+        if (rondo_ctrl_acquire_sound_access(p)) {
+            ma_uint32 cur = ma_atomic_uint32_get(&p->active_slot);
+            old_slot = 1u - (cur < 2 ? cur : 0);
+            was_loaded = ma_atomic_bool32_get(&p->sound_loaded[old_slot]);
+            ma_atomic_bool32_set(&p->sound_loaded[old_slot], MA_FALSE);
+            rondo_ctrl_release_sound_access(p);
+        }
+        if (was_loaded) {
             ma_sound_uninit(&p->sounds[old_slot]);
-            p->sound_loaded[old_slot] = MA_FALSE;
         }
         ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_EMPTY);
     }
@@ -652,12 +811,16 @@ MA_API rondo_audio_engine_t* rondo_audio_engine_create_ex(
 
     p->requested_backend_type = backend_type;
     p->buffer_latency_ms = rondo_clamp_latency_ms(buffer_latency_ms);
+    p->actual_buffer_latency_ms = p->buffer_latency_ms;
     if (pDeviceID && pDeviceID[0] != '\0') {
         rondo_safe_copy_str(p->requested_device_id, sizeof(p->requested_device_id), pDeviceID);
     }
     ma_atomic_bool32_set(&p->gapless_enabled, gapless_enabled ? MA_TRUE : MA_FALSE);
     ma_atomic_uint32_set(&p->active_slot, 0);
     ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_EMPTY);
+    ma_atomic_uint32_set(&p->sound_ctrl_state, RONDO_SOUND_ACCESS_IDLE);
+    p->slot_replay_gain_linear[0] = 1.0f;
+    p->slot_replay_gain_linear[1] = 1.0f;
 
     if (ma_log_init(NULL, &p->log) == MA_SUCCESS) {
         p->log_initialized = MA_TRUE;
@@ -733,12 +896,14 @@ MA_API rondo_audio_engine_t* rondo_audio_engine_create_ex(
         free(p);
         return NULL;
     }
+    p->engine_initialized = MA_TRUE;
 
     p->sample_rate = ma_engine_get_sample_rate(&p->engine);
     p->channels = ma_engine_get_channels(&p->engine);
     p->user_volume = 1.0f;
-    p->replay_gain_linear = 1.0f;
     p->eq_enabled = MA_TRUE;
+    ma_atomic_bool32_set(&p->eq_enabled_atomic, MA_TRUE);
+    ma_atomic_uint32_set(&p->eq_dirty_mask, 0);
     ma_engine_set_volume(&p->engine, p->user_volume);
 
     /* 节点图拓扑（由输出端逆向挂载）：sounds[0/1] (ReplayGain) -> eq_nodes[0..9] -> tap_node -> endpoint (user_volume) */
@@ -750,22 +915,36 @@ MA_API rondo_audio_engine_t* rondo_audio_engine_create_ex(
     tap_cfg.vtable = &g_rondo_tap_node_vtable;
     tap_cfg.pInputChannels = &channels;
     tap_cfg.pOutputChannels = &channels;
-    ma_node_init(pGraph, &tap_cfg, NULL, &p->tap_node.base);
+    if (ma_node_init(pGraph, &tap_cfg, NULL, &p->tap_node.base) != MA_SUCCESS) {
+        rondo_audio_engine_destroy(p);
+        return NULL;
+    }
+    p->tap_node_initialized = MA_TRUE;
     p->tap_node.pEngine = p;
 
-    ma_node_attach_output_bus(&p->tap_node, 0, pPrevNode, 0);
+    if (ma_node_attach_output_bus(&p->tap_node, 0, pPrevNode, 0) != MA_SUCCESS) {
+        rondo_audio_engine_destroy(p);
+        return NULL;
+    }
     pPrevNode = (ma_node*)&p->tap_node;
 
     for (int i = 0; i < RONDO_EQ_BAND_COUNT; ++i) {
         float f0 = g_rondo_eq_frequencies[i];
         float b0, b1, b2, a0, a1, a2;
         rondo_calculate_peaking_biquad(f0, (float)p->sample_rate, 0.0f, 1.414f, &b0, &b1, &b2, &a0, &a1, &a2);
-        ma_biquad_node_config bq_cfg = ma_biquad_node_config_init(p->channels, b0/a0, b1/a0, b2/a0, 1.0f, a1/a0, a2/a0);
-        ma_biquad_node_init(pGraph, &bq_cfg, NULL, &p->eq_nodes[i]);
+        ma_biquad_node_config bq_cfg = ma_biquad_node_config_init(p->channels, b0 / a0, b1 / a0, b2 / a0, 1.0f, a1 / a0, a2 / a0);
+        if (ma_biquad_node_init(pGraph, &bq_cfg, NULL, &p->eq_nodes[i]) != MA_SUCCESS) {
+            rondo_audio_engine_destroy(p);
+            return NULL;
+        }
+        p->eq_nodes_initialized_count++;
     }
 
     for (int i = RONDO_EQ_BAND_COUNT - 1; i >= 0; --i) {
-        ma_node_attach_output_bus(&p->eq_nodes[i], 0, pPrevNode, 0);
+        if (ma_node_attach_output_bus(&p->eq_nodes[i], 0, pPrevNode, 0) != MA_SUCCESS) {
+            rondo_audio_engine_destroy(p);
+            return NULL;
+        }
         pPrevNode = (ma_node*)&p->eq_nodes[i];
     }
 
@@ -787,16 +966,23 @@ MA_API void rondo_audio_engine_destroy(rondo_audio_engine_t* p) {
     ma_atomic_bool32_set(&p->engine_ready, MA_FALSE);
     rondo_uninit_device(p);
     for (int i = 0; i < 2; ++i) {
-        if (p->sound_loaded[i]) {
+        if (ma_atomic_bool32_get(&p->sound_loaded[i])) {
             ma_sound_uninit(&p->sounds[i]);
-            p->sound_loaded[i] = MA_FALSE;
+            ma_atomic_bool32_set(&p->sound_loaded[i], MA_FALSE);
         }
     }
-    for (int i = 0; i < RONDO_EQ_BAND_COUNT; ++i) {
+    for (ma_uint32 i = 0; i < p->eq_nodes_initialized_count && i < RONDO_EQ_BAND_COUNT; ++i) {
         ma_biquad_node_uninit(&p->eq_nodes[i], NULL);
     }
-    ma_node_uninit(&p->tap_node.base, NULL);
-    ma_engine_uninit(&p->engine);
+    p->eq_nodes_initialized_count = 0;
+    if (p->tap_node_initialized) {
+        ma_node_uninit(&p->tap_node.base, NULL);
+        p->tap_node_initialized = MA_FALSE;
+    }
+    if (p->engine_initialized) {
+        ma_engine_uninit(&p->engine);
+        p->engine_initialized = MA_FALSE;
+    }
     if (p->context_initialized) {
         ma_context_uninit(&p->context);
         p->context_initialized = MA_FALSE;
@@ -821,6 +1007,11 @@ MA_API ma_bool32 rondo_audio_engine_did_exclusive_fallback(rondo_audio_engine_t*
 MA_API ma_uint32 rondo_audio_engine_get_buffer_latency_ms(rondo_audio_engine_t* p) {
     if (!p) return 50;
     return p->buffer_latency_ms;
+}
+
+MA_API ma_uint32 rondo_audio_engine_get_actual_buffer_latency_ms(rondo_audio_engine_t* p) {
+    if (!p) return 50;
+    return p->actual_buffer_latency_ms ? p->actual_buffer_latency_ms : p->buffer_latency_ms;
 }
 
 MA_API const char* rondo_audio_engine_get_effective_device_id(rondo_audio_engine_t* p) {
@@ -907,7 +1098,7 @@ MA_API void rondo_audio_engine_set_gapless_enabled(rondo_audio_engine_t* p, ma_b
 
 MA_API void rondo_audio_engine_set_active_end_ms(rondo_audio_engine_t* p, ma_uint32 end_ms) {
     if (!p) return;
-    if (end_ms == 0) {
+    if (end_ms == 0 || p->sample_rate == 0) {
         ma_atomic_uint64_set(&p->active_end_frame, 0);
     } else {
         ma_uint64 end_frame = (ma_uint64)end_ms * (ma_uint64)p->sample_rate / 1000ULL;
@@ -983,11 +1174,21 @@ MA_API ma_result rondo_audio_engine_load_file(rondo_audio_engine_t* p, const cha
     p->last_polled_switch_seq = ma_atomic_uint32_get(&p->gapless_switch_seq);
     ma_atomic_uint64_set(&p->active_end_frame, 0);
 
-    ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2) cur_slot = 0;
-    if (p->sound_loaded[cur_slot]) {
+    ma_uint32 cur_slot = 0;
+    ma_bool32 was_loaded = MA_FALSE;
+    if (rondo_ctrl_acquire_sound_access(p)) {
+        cur_slot = ma_atomic_uint32_get(&p->active_slot);
+        if (cur_slot >= 2) cur_slot = 0;
+        was_loaded = ma_atomic_bool32_get(&p->sound_loaded[cur_slot]);
+        ma_atomic_bool32_set(&p->sound_loaded[cur_slot], MA_FALSE);
+        rondo_ctrl_release_sound_access(p);
+    } else {
+        return MA_BUSY;
+    }
+
+    if (was_loaded) {
+        ma_sound_stop(&p->sounds[cur_slot]);
         ma_sound_uninit(&p->sounds[cur_slot]);
-        p->sound_loaded[cur_slot] = MA_FALSE;
     }
 
     ma_result res = ma_sound_init_from_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[cur_slot]);
@@ -995,12 +1196,24 @@ MA_API ma_result rondo_audio_engine_load_file(rondo_audio_engine_t* p, const cha
         return res;
     }
 
-    p->sound_loaded[cur_slot] = MA_TRUE;
-    p->is_paused = MA_TRUE;
+    res = ma_node_attach_output_bus(&p->sounds[cur_slot], 0, &p->eq_nodes[0], 0);
+    if (res != MA_SUCCESS) {
+        ma_sound_uninit(&p->sounds[cur_slot]);
+        return res;
+    }
 
-    ma_node_attach_output_bus(&p->sounds[cur_slot], 0, &p->eq_nodes[0], 0);
-    /* 仅在音源侧应用 ReplayGain，用户音量由 endpoint 在 tap_node 之后施加，避免低音量衰减频谱采样 */
-    ma_sound_set_volume(&p->sounds[cur_slot], p->replay_gain_linear);
+    /* 仅在音源侧应用当前槽位 ReplayGain，用户音量由 endpoint 在 tap_node 之后施加 */
+    p->slot_replay_gain_linear[cur_slot] = 1.0f;
+    ma_sound_set_volume(&p->sounds[cur_slot], 1.0f);
+
+    if (rondo_ctrl_acquire_sound_access(p)) {
+        ma_atomic_bool32_set(&p->sound_loaded[cur_slot], MA_TRUE);
+        p->is_paused = MA_TRUE;
+        rondo_ctrl_release_sound_access(p);
+    } else {
+        ma_sound_uninit(&p->sounds[cur_slot]);
+        return MA_BUSY;
+    }
 
     return MA_SUCCESS;
 }
@@ -1010,7 +1223,8 @@ MA_API ma_result rondo_audio_engine_preload_next(
     rondo_audio_engine_t* p,
     const char* pFilePath,
     ma_uint32 start_ms,
-    ma_uint32 end_ms
+    ma_uint32 end_ms,
+    float replay_gain_linear
 ) {
     if (!p || !pFilePath) return MA_INVALID_ARGS;
     if (!ma_atomic_bool32_get(&p->gapless_enabled)) {
@@ -1019,13 +1233,21 @@ MA_API ma_result rondo_audio_engine_preload_next(
 
     rondo_audio_engine_clear_next(p);
 
-    ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2) cur_slot = 0;
-    ma_uint32 next_slot = 1u - cur_slot;
+    ma_uint32 next_slot = 1;
+    ma_bool32 was_loaded = MA_FALSE;
+    if (rondo_ctrl_acquire_sound_access(p)) {
+        ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
+        if (cur_slot >= 2) cur_slot = 0;
+        next_slot = 1u - cur_slot;
+        was_loaded = ma_atomic_bool32_get(&p->sound_loaded[next_slot]);
+        ma_atomic_bool32_set(&p->sound_loaded[next_slot], MA_FALSE);
+        rondo_ctrl_release_sound_access(p);
+    } else {
+        return MA_BUSY;
+    }
 
-    if (p->sound_loaded[next_slot]) {
+    if (was_loaded) {
         ma_sound_uninit(&p->sounds[next_slot]);
-        p->sound_loaded[next_slot] = MA_FALSE;
     }
 
     ma_result res = ma_sound_init_from_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[next_slot]);
@@ -1033,20 +1255,38 @@ MA_API ma_result rondo_audio_engine_preload_next(
         return res;
     }
 
-    p->sound_loaded[next_slot] = MA_TRUE;
-    ma_node_attach_output_bus(&p->sounds[next_slot], 0, &p->eq_nodes[0], 0);
-    ma_sound_set_volume(&p->sounds[next_slot], p->replay_gain_linear);
+    res = ma_node_attach_output_bus(&p->sounds[next_slot], 0, &p->eq_nodes[0], 0);
+    if (res != MA_SUCCESS) {
+        ma_sound_uninit(&p->sounds[next_slot]);
+        return res;
+    }
+
+    float clean_rg = rondo_sanitize_replay_gain_linear(replay_gain_linear);
+    p->slot_replay_gain_linear[next_slot] = clean_rg;
+    ma_sound_set_volume(&p->sounds[next_slot], clean_rg);
 
     if (start_ms > 0) {
         ma_uint64 start_frame = (ma_uint64)start_ms * (ma_uint64)p->sample_rate / 1000ULL;
-        ma_sound_seek_to_pcm_frame(&p->sounds[next_slot], start_frame);
+        res = ma_sound_seek_to_pcm_frame(&p->sounds[next_slot], start_frame);
+        if (res != MA_SUCCESS) {
+            ma_sound_uninit(&p->sounds[next_slot]);
+            return res;
+        }
     }
 
-    ma_uint64 next_end = (end_ms > 0)
+    ma_uint64 next_end = (end_ms > 0 && p->sample_rate > 0)
         ? ((ma_uint64)end_ms * (ma_uint64)p->sample_rate / 1000ULL)
         : 0ULL;
-    ma_atomic_uint64_set(&p->next_end_frame, next_end);
-    ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_READY);
+
+    if (rondo_ctrl_acquire_sound_access(p)) {
+        ma_atomic_bool32_set(&p->sound_loaded[next_slot], MA_TRUE);
+        ma_atomic_uint64_set(&p->next_end_frame, next_end);
+        ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_READY);
+        rondo_ctrl_release_sound_access(p);
+    } else {
+        ma_sound_uninit(&p->sounds[next_slot]);
+        return MA_BUSY;
+    }
 
     return MA_SUCCESS;
 }
@@ -1056,11 +1296,17 @@ MA_API ma_uint32 rondo_audio_engine_poll_gapless_transition(rondo_audio_engine_t
     if (!p) return 0;
 
     if (ma_atomic_uint32_get(&p->next_state) == RONDO_NEXT_PROMOTED_CLEANUP) {
-        ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-        ma_uint32 old_slot = 1u - cur_slot;
-        if (old_slot < 2 && p->sound_loaded[old_slot]) {
+        ma_uint32 old_slot = 0;
+        ma_bool32 was_loaded = MA_FALSE;
+        if (rondo_ctrl_acquire_sound_access(p)) {
+            ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
+            old_slot = 1u - (cur_slot < 2 ? cur_slot : 0);
+            was_loaded = ma_atomic_bool32_get(&p->sound_loaded[old_slot]);
+            ma_atomic_bool32_set(&p->sound_loaded[old_slot], MA_FALSE);
+            rondo_ctrl_release_sound_access(p);
+        }
+        if (was_loaded) {
             ma_sound_uninit(&p->sounds[old_slot]);
-            p->sound_loaded[old_slot] = MA_FALSE;
         }
         ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_EMPTY);
     }
@@ -1076,7 +1322,10 @@ MA_API ma_uint32 rondo_audio_engine_poll_gapless_transition(rondo_audio_engine_t
 MA_API ma_result rondo_audio_engine_play(rondo_audio_engine_t* p) {
     if (!p) return MA_INVALID_OPERATION;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return MA_INVALID_OPERATION;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return MA_INVALID_OPERATION;
+    if (!ma_sound_is_playing(&p->sounds[cur_slot])) {
+        ma_sound_set_fade_in_milliseconds(&p->sounds[cur_slot], 0.0f, 1.0f, 8);
+    }
     ma_result res = ma_sound_start(&p->sounds[cur_slot]);
     if (res == MA_SUCCESS) {
         p->is_paused = MA_FALSE;
@@ -1087,7 +1336,7 @@ MA_API ma_result rondo_audio_engine_play(rondo_audio_engine_t* p) {
 MA_API ma_result rondo_audio_engine_pause(rondo_audio_engine_t* p) {
     if (!p) return MA_INVALID_OPERATION;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return MA_INVALID_OPERATION;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return MA_INVALID_OPERATION;
     ma_result res = ma_sound_stop(&p->sounds[cur_slot]);
     if (res == MA_SUCCESS) {
         p->is_paused = MA_TRUE;
@@ -1098,7 +1347,7 @@ MA_API ma_result rondo_audio_engine_pause(rondo_audio_engine_t* p) {
 MA_API ma_result rondo_audio_engine_stop(rondo_audio_engine_t* p) {
     if (!p) return MA_INVALID_OPERATION;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return MA_INVALID_OPERATION;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return MA_INVALID_OPERATION;
     ma_sound_stop(&p->sounds[cur_slot]);
     ma_sound_seek_to_pcm_frame(&p->sounds[cur_slot], 0);
     p->is_paused = MA_TRUE;
@@ -1108,47 +1357,47 @@ MA_API ma_result rondo_audio_engine_stop(rondo_audio_engine_t* p) {
 MA_API ma_result rondo_audio_engine_seek(rondo_audio_engine_t* p, ma_uint32 position_ms) {
     if (!p) return MA_INVALID_OPERATION;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return MA_INVALID_OPERATION;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return MA_INVALID_OPERATION;
     ma_uint64 target_frame = (ma_uint64)position_ms * (ma_uint64)p->sample_rate / 1000ULL;
+    if (ma_sound_is_playing(&p->sounds[cur_slot])) {
+        ma_sound_set_fade_in_milliseconds(&p->sounds[cur_slot], 0.0f, 1.0f, 8);
+    }
     return ma_sound_seek_to_pcm_frame(&p->sounds[cur_slot], target_frame);
 }
 
 MA_API ma_uint32 rondo_audio_engine_get_position_ms(rondo_audio_engine_t* p) {
-    if (!p) return 0;
+    if (!p || p->sample_rate == 0) return 0;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return 0;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return 0;
     ma_uint64 current_frame = 0;
-    ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &current_frame);
-
-    /* 到达 B 点时回跳至 A 点（副作用：在查询进度时触发 seek） */
-    if (p->ab_active && current_frame >= p->ab_point_b_frame && p->ab_point_b_frame > p->ab_point_a_frame) {
-        ma_sound_seek_to_pcm_frame(&p->sounds[cur_slot], p->ab_point_a_frame);
-        current_frame = p->ab_point_a_frame;
+    if (ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &current_frame) != MA_SUCCESS) {
+        return 0;
     }
-
     return (ma_uint32)(current_frame * 1000ULL / p->sample_rate);
 }
 
 MA_API ma_uint32 rondo_audio_engine_get_duration_ms(rondo_audio_engine_t* p) {
-    if (!p) return 0;
+    if (!p || p->sample_rate == 0) return 0;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return 0;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return 0;
     ma_uint64 length_frames = 0;
-    ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &length_frames);
+    if (ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &length_frames) != MA_SUCCESS) {
+        return 0;
+    }
     return (ma_uint32)(length_frames * 1000ULL / p->sample_rate);
 }
 
 MA_API ma_bool32 rondo_audio_engine_is_playing(rondo_audio_engine_t* p) {
     if (!p) return MA_FALSE;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return MA_FALSE;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return MA_FALSE;
     return ma_sound_is_playing(&p->sounds[cur_slot]);
 }
 
 MA_API ma_bool32 rondo_audio_engine_is_at_end(rondo_audio_engine_t* p) {
     if (!p) return MA_FALSE;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
-    if (cur_slot >= 2 || !p->sound_loaded[cur_slot]) return MA_FALSE;
+    if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return MA_FALSE;
     if (ma_atomic_bool32_get(&p->gapless_enabled) &&
         !ma_atomic_bool32_get(&p->ab_active_atomic) &&
         ma_atomic_uint32_get(&p->next_state) != RONDO_NEXT_EMPTY) {
@@ -1159,6 +1408,7 @@ MA_API ma_bool32 rondo_audio_engine_is_at_end(rondo_audio_engine_t* p) {
 
 MA_API void rondo_audio_engine_set_volume(rondo_audio_engine_t* p, float volume) {
     if (!p) return;
+    if (!isfinite(volume)) volume = 1.0f;
     if (volume < 0.0f) volume = 0.0f;
     if (volume > 1.0f) volume = 1.0f;
     p->user_volume = volume;
@@ -1171,36 +1421,46 @@ MA_API float rondo_audio_engine_get_volume(rondo_audio_engine_t* p) {
     return p->user_volume;
 }
 
-MA_API void rondo_audio_engine_set_replay_gain(rondo_audio_engine_t* p, float gain_db) {
+/* 独立设置活动槽位或预加载槽位的 ReplayGain 线性倍率，避免切歌/预加载互相覆写。 */
+MA_API void rondo_audio_engine_set_slot_replay_gain_linear(rondo_audio_engine_t* p, ma_bool32 for_next, float linear) {
     if (!p) return;
-    p->replay_gain_linear = (float)pow(10.0, (double)gain_db / 20.0);
-    for (int i = 0; i < 2; ++i) {
-        if (p->sound_loaded[i]) {
-            ma_sound_set_volume(&p->sounds[i], p->replay_gain_linear);
-        }
+    float clean = rondo_sanitize_replay_gain_linear(linear);
+    if (!rondo_ctrl_acquire_sound_access(p)) return;
+    ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
+    if (cur_slot >= 2) cur_slot = 0;
+    ma_uint32 target_slot = for_next ? (1u - cur_slot) : cur_slot;
+    p->slot_replay_gain_linear[target_slot] = clean;
+    if (ma_atomic_bool32_get(&p->sound_loaded[target_slot])) {
+        ma_sound_set_volume(&p->sounds[target_slot], clean);
     }
+    rondo_ctrl_release_sound_access(p);
 }
 
 MA_API void rondo_audio_engine_set_eq_band(rondo_audio_engine_t* p, ma_uint32 band_idx, float gain_db) {
     if (!p || band_idx >= RONDO_EQ_BAND_COUNT) return;
-    p->eq_gains_db[band_idx] = gain_db;
-    rondo_engine_update_eq_band(p, band_idx);
+    float clean = rondo_sanitize_eq_gain_db(gain_db);
+    p->eq_gains_db[band_idx] = clean;
+    ma_atomic_float_set(&p->eq_target_gains_db[band_idx], clean);
+    ma_atomic_uint32_fetch_or(&p->eq_dirty_mask, (1u << band_idx));
 }
 
 MA_API void rondo_audio_engine_set_eq_enabled(rondo_audio_engine_t* p, ma_bool32 enabled) {
     if (!p) return;
-    p->eq_enabled = enabled;
-    for (ma_uint32 i = 0; i < RONDO_EQ_BAND_COUNT; ++i) {
-        rondo_engine_update_eq_band(p, i);
-    }
+    ma_bool32 norm = enabled ? MA_TRUE : MA_FALSE;
+    p->eq_enabled = norm;
+    ma_atomic_bool32_set(&p->eq_enabled_atomic, norm);
+    ma_atomic_uint32_fetch_or(&p->eq_dirty_mask, (1u << RONDO_EQ_BAND_COUNT) - 1u);
 }
 
 MA_API void rondo_audio_engine_set_ab_repeat(rondo_audio_engine_t* p, ma_bool32 active, ma_uint32 a_ms, ma_uint32 b_ms) {
     if (!p) return;
-    p->ab_active = active;
-    ma_atomic_bool32_set(&p->ab_active_atomic, active ? MA_TRUE : MA_FALSE);
-    p->ab_point_a_frame = (ma_uint64)a_ms * (ma_uint64)p->sample_rate / 1000ULL;
-    p->ab_point_b_frame = (ma_uint64)b_ms * (ma_uint64)p->sample_rate / 1000ULL;
+    ma_uint64 a_frame = (ma_uint64)a_ms * (ma_uint64)p->sample_rate / 1000ULL;
+    ma_uint64 b_frame = (ma_uint64)b_ms * (ma_uint64)p->sample_rate / 1000ULL;
+    ma_bool32 effective = (active && b_frame > a_frame) ? MA_TRUE : MA_FALSE;
+    p->ab_active = effective;
+    ma_atomic_uint64_set(&p->ab_point_a_frame, a_frame);
+    ma_atomic_uint64_set(&p->ab_point_b_frame, b_frame);
+    ma_atomic_bool32_set(&p->ab_active_atomic, effective);
 }
 
 MA_API ma_uint32 rondo_audio_engine_get_sample_rate(rondo_audio_engine_t* p) {
@@ -1208,11 +1468,11 @@ MA_API ma_uint32 rondo_audio_engine_get_sample_rate(rondo_audio_engine_t* p) {
     return p->sample_rate;
 }
 
-/* 从环形缓冲区复制最近 count 个单声道采样点至 pOut（无锁快照读取，count 最大不超过 RONDO_RING_BUFFER_SIZE） */
+/* 从环形缓冲区复制最近 count 个单声道采样点至 pOut（原子快照读取，count 最大不超过 RONDO_RING_BUFFER_SIZE） */
 MA_API void rondo_audio_engine_get_fft_samples(rondo_audio_engine_t* p, float* pOut, ma_uint32 count) {
     if (!p || !pOut || count == 0) return;
     ma_uint32 n = count > RONDO_RING_BUFFER_SIZE ? RONDO_RING_BUFFER_SIZE : count;
-    ma_uint32 w = p->spectrum_ring.write_idx;
+    ma_uint32 w = ma_atomic_uint32_get(&p->spectrum_ring.write_idx);
     for (ma_uint32 i = 0; i < n; ++i) {
         ma_uint32 read_idx = (w - n + i) % RONDO_RING_BUFFER_SIZE;
         pOut[i] = p->spectrum_ring.buffer[read_idx];
@@ -1243,7 +1503,13 @@ MA_API ma_result rondo_extract_waveform_peaks(
 
     if (start_ms > 0) {
         ma_uint64 start_frame = (ma_uint64)start_ms * (ma_uint64)sample_rate / 1000ULL;
-        ma_decoder_seek_to_pcm_frame(&decoder, start_frame);
+        if (ma_decoder_seek_to_pcm_frame(&decoder, start_frame) != MA_SUCCESS) {
+            ma_decoder_uninit(&decoder);
+            for (ma_uint32 i = 0; i < num_bins; ++i) {
+                out_bins[i] = 0.35f;
+            }
+            return MA_SUCCESS;
+        }
     }
 
     ma_bool32 has_end = (end_ms > start_ms);
@@ -1263,6 +1529,9 @@ MA_API ma_result rondo_extract_waveform_peaks(
     ma_uint64 total_read = 0;
 
     for (;;) {
+        if (block_count >= RONDO_MAX_WAVEFORM_BLOCKS) {
+            break;
+        }
         ma_uint64 to_read = 512;
         if (has_end) {
             if (total_read >= max_frames) break;
@@ -1283,7 +1552,16 @@ MA_API ma_result rondo_extract_waveform_peaks(
         float rms = (float)sqrt(sum_sq / (double)frames_read);
 
         if (block_count >= capacity) {
+            if (capacity > (SIZE_MAX / 2 / sizeof(float))) {
+                break;
+            }
             size_t new_cap = capacity * 2;
+            if (new_cap > RONDO_MAX_WAVEFORM_BLOCKS) {
+                new_cap = RONDO_MAX_WAVEFORM_BLOCKS;
+            }
+            if (new_cap <= capacity) {
+                break;
+            }
             float* new_blocks = (float*)realloc(blocks, new_cap * sizeof(float));
             if (!new_blocks) {
                 free(blocks);

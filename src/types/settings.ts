@@ -17,8 +17,9 @@ export interface AudioOutputDevice {
 /** 底层音频输出实时运行状态。 */
 export interface AudioOutputStatus {
   requestedBackend: AudioBackendType;
-  effectiveBackend: AudioBackendType;
+  effectiveBackend: AudioBackendType | "Null";
   bufferLatencyMs: number;
+  actualBufferLatencyMs?: number;
   exclusiveFallback: boolean;
   requestedDeviceId: string | null;
   effectiveDeviceId: string | null;
@@ -159,6 +160,7 @@ export interface AppConfig {
   playback: PlaybackSessionConfig;
   librarySort?: LibrarySortConfig;
   dockButtonOrder: string[];
+  desktopLyricPos?: [number, number] | null;
 }
 
 /** 后端运行模式与路径快照（用于「关于」页展示与诊断）。 */
