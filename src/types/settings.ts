@@ -163,15 +163,6 @@ export interface AppConfig {
   desktopLyricPos?: [number, number] | null;
 }
 
-/** 后端运行模式与路径快照（用于「关于」页展示与诊断）。 */
-export interface AppRuntimeInfo {
-  version: string;
-  is_portable: boolean;
-  data_dir: string;
-  webview_dir: string;
-  exe_path: string;
-}
-
 /** 单个音频/分轨格式的 HKCU 关联与默认应用状态。 */
 export interface FormatAssociationItem {
   ext: string;
@@ -187,4 +178,29 @@ export interface FileAssociationStatus {
   current_exe_path: string;
   path_mismatch: boolean;
   items: FormatAssociationItem[];
+}
+
+export type UpdateCheckStatus = "latest" | "update_available" | "repo_unavailable";
+
+export interface UpdateCheckResult {
+  current_version: string;
+  status: UpdateCheckStatus;
+  latest_version: string | null;
+  release_name: string | null;
+  release_notes: string | null;
+  published_at: string | null;
+  release_url: string | null;
+  download_url: string | null;
+  asset_name: string | null;
+  asset_size: number | null;
+  asset_digest: string | null;
+  update_channel: "portable" | "installer";
+  message: string | null;
+}
+
+export interface UpdateDownloadProgress {
+  stage: "downloading" | "verifying" | "installing";
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number | null;
 }

@@ -5,7 +5,8 @@
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$TauriConfPath = Join-Path $RepoRoot 'src-tauri\tauri.conf.json'
+$SrcTauriDir = Join-Path $RepoRoot 'src-tauri'
+$TauriConfPath = Join-Path $SrcTauriDir 'tauri.conf.json'
 $TauriConf = Get-Content -Path $TauriConfPath -Raw -Encoding utf8 | ConvertFrom-Json
 
 $ProductName = [string]$TauriConf.productName
@@ -22,7 +23,7 @@ try {
         }
     }
 
-    $TargetReleaseDir = Join-Path $RepoRoot 'src-tauri\target\release'
+    $TargetReleaseDir = Join-Path $SrcTauriDir 'target\release'
     $ExeSource = Join-Path $TargetReleaseDir $BinName
     if (-not (Test-Path -LiteralPath $ExeSource -PathType Leaf)) {
         $ExeSource = Join-Path $TargetReleaseDir "$ProductName.exe"
@@ -46,6 +47,7 @@ try {
     $SetupDestPath = Join-Path $ReleaseDir $SetupDestName
     Copy-Item -LiteralPath $SetupSource.FullName -Destination $SetupDestPath -Force
 
+    # 打包便携版（压缩包内先套一层 Rondo/ 文件夹，再存放 Rondo.exe 与 .portable）
     $PortableZipName = "${ProductName}_${Version}_x64-portable.zip"
     $PortableZipPath = Join-Path $ReleaseDir $PortableZipName
     if (Test-Path -LiteralPath $PortableZipPath) {
@@ -56,14 +58,33 @@ try {
     if (Test-Path -LiteralPath $StagingDir) {
         Remove-Item -LiteralPath $StagingDir -Recurse -Force
     }
-    New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
+    $PortableFolder = Join-Path $StagingDir $ProductName
+    New-Item -ItemType Directory -Path $PortableFolder -Force | Out-Null
 
     try {
-        $PortableExe = Join-Path $StagingDir "$ProductName.exe"
-        $PortableMarker = Join-Path $StagingDir '.portable'
+        $PortableExe = Join-Path $PortableFolder "$ProductName.exe"
+        $PortableMarker = Join-Path $PortableFolder '.portable'
         Copy-Item -LiteralPath $ExeSource -Destination $PortableExe -Force
         New-Item -ItemType File -Path $PortableMarker -Force | Out-Null
-        Compress-Archive -LiteralPath @($PortableExe, $PortableMarker) -DestinationPath $PortableZipPath -CompressionLevel Optimal -Force
+
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $StagingDir,
+            $PortableZipPath,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+        )
+
+        # 校验 zip 内结构必须为 Rondo/Rondo.exe 与 Rondo/.portable
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($PortableZipPath)
+        try {
+            $entryNames = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+            if (($entryNames -notcontains "$ProductName/$ProductName.exe") -or ($entryNames -notcontains "$ProductName/.portable")) {
+                throw "便携版压缩包内部路径校验失败，实际条目: $($entryNames -join ', ')"
+            }
+        } finally {
+            $zip.Dispose()
+        }
     } finally {
         if (Test-Path -LiteralPath $StagingDir) {
             Remove-Item -LiteralPath $StagingDir -Recurse -Force

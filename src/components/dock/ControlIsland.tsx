@@ -1151,6 +1151,9 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   const [isDesktopLyricActive, setIsDesktopLyricActive] = useState(false);
 
   const persistedDockOrder = useSettingsStore((s) => s.dockButtonOrder);
+  const lyricPreferredMode = useSettingsStore((s) => s.lyricPreferredMode);
+  const taskbarAutoHide = useSettingsStore((s) => s.taskbarAutoHide);
+  const isDesktopModeLyric = lyricPreferredMode === "desktop" || taskbarAutoHide;
 
   const [order, setOrder] = useState<DockItemId[]>(() => {
     if (
@@ -1521,13 +1524,14 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       if (id === "eq") return "均衡器";
       if (id === "library") return "音乐库";
       if (id === "desktop-lyric") {
-        return isDesktopLyricActive ? "关闭任务栏歌词" : "打开任务栏歌词";
+        const label = isDesktopModeLyric ? "桌面歌词" : "任务栏歌词";
+        return isDesktopLyricActive ? `关闭${label}` : `打开${label}`;
       }
       if (id === "more") return "更多功能";
       if (id === "settings") return "设置";
       return null;
     },
-    [isLiked, isDesktopLyricActive]
+    [isLiked, isDesktopLyricActive, isDesktopModeLyric]
   );
 
   const getTooltipTextRef = useRef(getTooltipText);
@@ -2899,12 +2903,13 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       case "desktop-lyric": {
         hoveredDockIdRef.current = "desktop-lyric";
         const nextVisible = await handleToggleDesktopLyric();
+        const label = isDesktopModeLyric ? "桌面歌词" : "任务栏歌词";
         const nextText =
           nextVisible !== null
             ? nextVisible
-              ? "关闭任务栏歌词"
-              : "打开任务栏歌词"
-            : getTooltipTextRef.current("desktop-lyric") ?? "打开任务栏歌词";
+              ? `关闭${label}`
+              : `打开${label}`
+            : getTooltipTextRef.current("desktop-lyric") ?? `打开${label}`;
         if (!hadTooltip) {
           restoreTooltipWithExplicitText("desktop-lyric", nextText);
         }
@@ -2915,6 +2920,53 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
         requestPanelWithPopoverHandoff("settings", () => onToggleSettings?.(), "settings", hadTooltip);
         break;
     }
+  };
+
+  const renderDesktopLyricIcon = (active: boolean, withMotion = false) => {
+    const svgProps = active
+      ? {
+          width: 17,
+          height: 17,
+          viewBox: "0 0 24 24",
+          fill: "var(--ambient-accent, #0F172A)",
+        }
+      : {
+          width: 17,
+          height: 17,
+          viewBox: "0 0 24 24",
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.9,
+          strokeLinecap: "round" as const,
+          strokeLinejoin: "round" as const,
+        };
+
+    const content = active ? (
+      <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z" />
+    ) : (
+      <>
+        <path d="M20 3H4a1.5 1.5 0 0 0-1.5 1.5v16.5L6.5 17.5H20a1.5 1.5 0 0 0 1.5-1.5V4.5A1.5 1.5 0 0 0 20 3Z" />
+        <line x1="6.8" y1="7" x2="17.2" y2="7" strokeWidth="1.55" />
+        <line x1="6.8" y1="10.25" x2="17.2" y2="10.25" strokeWidth="1.55" />
+        <line x1="6.8" y1="13.5" x2="14.2" y2="13.5" strokeWidth="1.55" />
+      </>
+    );
+
+    if (withMotion) {
+      return (
+        <motion.svg
+          initial={false}
+          animate={{ scale: active ? [0.82, 1.1, 1] : [1.06, 0.92, 1] }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          className="transition-colors duration-150 ease-out"
+          {...svgProps}
+        >
+          {content}
+        </motion.svg>
+      );
+    }
+
+    return <svg {...svgProps}>{content}</svg>;
   };
 
   const renderModeIcon = (mode: PlayMode) => {
@@ -3090,9 +3142,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       case "desktop-lyric":
         return (
           <span className="quartz-icon-btn">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z" />
-            </svg>
+            {renderDesktopLyricIcon(isDesktopLyricActive, false)}
           </span>
         );
       case "more":
@@ -3338,11 +3388,10 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           >
             <motion.button
               whileTap={{ scale: 0.88 }}
+              aria-pressed={isDesktopLyricActive}
               className="quartz-icon-btn"
             >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z" />
-              </svg>
+              {renderDesktopLyricIcon(isDesktopLyricActive, true)}
             </motion.button>
           </div>
         );

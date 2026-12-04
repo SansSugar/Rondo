@@ -61,6 +61,6 @@ cargo check --manifest-path src-tauri/Cargo.toml
 # 生产构建（仅单可执行文件，不打安装包）
 npm run build:app
 
-# 双轨正式分发打包（同时产出 release/Rondo_<version>_x64-setup.exe 与 release/Rondo_<version>_x64-portable.zip）
+# 双轨正式分发打包（同时产出 release/Rondo_<version>_x64-setup.exe 与含 Rondo 目录的 release/Rondo_<version>_x64-portable.zip）
 npm run build:release
 ```

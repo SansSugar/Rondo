@@ -16,6 +16,7 @@ pub mod hotkey;
 pub mod ipc;
 pub mod library;
 pub mod single_instance;
+pub mod updater;
 pub mod windows_integration;
 
 use app_paths::{resolve_app_paths, AppPaths};
@@ -26,10 +27,10 @@ use ipc::{
     add_track_to_playlist, add_tracks_to_playlist, adjust_track_lyric_offset, apply_file_associations, batch_set_tracks_favorite,
     bind_track_cover_dialog, bind_track_lyric_dialog, clean_missing_tracks, clear_file_associations, clear_playlist_tracks, clear_recent_tracks,
     create_library_playlist, cycle_ab_repeat, delete_library_playlist, export_playlist_to_m3u8, extract_track_cover,
-    fetch_and_apply_online_cover, fetch_and_apply_online_lyric, get_app_config, get_app_runtime_info, get_audio_output_status,
+    fetch_and_apply_online_cover, fetch_and_apply_online_lyric, get_app_config, get_audio_output_status,
     get_file_association_status, get_global_hotkey_status, get_library_playlists,
     get_library_tracks, get_monitored_folders, get_player_snapshot, get_playlist_tracks, get_recent_tracks, get_track_lyrics, get_track_waveform,
-    list_audio_output_devices, load_library_track_into_engine, open_data_directory, open_windows_default_apps, pause_track, pick_folder, play_library_track, play_track,
+    list_audio_output_devices, load_library_track_into_engine, open_windows_default_apps, pause_track, pick_folder, play_library_track, play_track,
     preload_next_library_track, probe_global_hotkey, recheck_global_hotkeys, reconfigure_audio_output, remove_monitored_folder, remove_recent_tracks,
     remove_track_from_playlist, remove_tracks_from_playlist, rename_library_playlist, reorder_playlist_tracks, reset_settings_config, resume_track,
     reveal_track_in_explorer, scan_library_folder, search_online_metadata,
@@ -74,7 +75,7 @@ fn app_close(window: tauri::Window) {
 
 static EXIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
 
-fn persist_and_flush_on_exit(app: &tauri::AppHandle) {
+pub(crate) fn persist_and_flush_on_exit(app: &tauri::AppHandle) {
     if EXIT_CLEANUP_DONE.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -104,6 +105,140 @@ fn persist_and_flush_on_exit(app: &tauri::AppHandle) {
     }
 }
 
+fn cleanup_guard_and_exit(app: &tauri::AppHandle, code: i32) -> ! {
+    if let Some(guard) = app.try_state::<single_instance::SingleInstanceGuard>() {
+        guard.release();
+    }
+    app.cleanup_before_exit();
+    std::process::exit(code);
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn has_webview2_runtime(exe_dir: &Path) -> bool {
+    if exe_dir.join("msedgewebview2.exe").is_file() {
+        return true;
+    }
+
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey,
+        RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    fn query_non_empty_pv(root: HKEY, subkey: &str) -> bool {
+        let wide_key = to_wide_null(subkey);
+        let wide_val = to_wide_null("pv");
+        let mut hkey = HKEY::default();
+        let open_res =
+            unsafe { RegOpenKeyExW(root, PCWSTR(wide_key.as_ptr()), 0, KEY_READ, &mut hkey) };
+        if open_res.0 != 0 || hkey.is_invalid() {
+            return false;
+        }
+
+        let mut reg_type = 0u32;
+        let mut byte_len = 0u32;
+        let query_res = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_val.as_ptr()),
+                None,
+                Some(&mut reg_type as *mut u32 as *mut _),
+                None,
+                Some(&mut byte_len),
+            )
+        };
+
+        let mut has_value = false;
+        if query_res.0 == 0 && reg_type == REG_SZ.0 && byte_len > 2 {
+            let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+            let mut read_bytes = (buf.len() * 2) as u32;
+            let read_res = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    PCWSTR(wide_val.as_ptr()),
+                    None,
+                    Some(&mut reg_type as *mut u32 as *mut _),
+                    Some(buf.as_mut_ptr() as *mut u8),
+                    Some(&mut read_bytes),
+                )
+            };
+            if read_res.0 == 0 {
+                let actual_u16 = (read_bytes as usize / 2).min(buf.len());
+                let ver = String::from_utf16_lossy(&buf[..actual_u16]);
+                let trimmed = ver.trim_end_matches('\0').trim();
+                has_value = !trimmed.is_empty() && trimmed != "0.0.0.0";
+            }
+        }
+
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        has_value
+    }
+
+    const CLIENT_SUBKEY_WOW64: &str =
+        r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    const CLIENT_SUBKEY_NATIVE: &str =
+        r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+
+    query_non_empty_pv(HKEY_LOCAL_MACHINE, CLIENT_SUBKEY_WOW64)
+        || query_non_empty_pv(HKEY_LOCAL_MACHINE, CLIENT_SUBKEY_NATIVE)
+        || query_non_empty_pv(HKEY_CURRENT_USER, CLIENT_SUBKEY_NATIVE)
+}
+
+#[cfg(target_os = "windows")]
+fn prompt_missing_webview2_and_exit(app: &tauri::AppHandle) -> ! {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+    };
+
+    const WEBVIEW2_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
+    let title = to_wide_null("Rondo 缺少 WebView2 运行环境");
+    let body = to_wide_null(
+        "未检测到 Microsoft Edge WebView2 Runtime，Rondo 需要此组件才能正常显示界面。\n\n\
+         是否立即打开微软官方下载页面？\n\
+         请在页面中下载并安装「常青引导程序」，完成后重新启动 Rondo 即可。",
+    );
+
+    let choice = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND,
+        )
+    };
+
+    if choice == IDYES {
+        let url_wide = to_wide_null(WEBVIEW2_URL);
+        unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                PCWSTR(url_wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    cleanup_guard_and_exit(app, 1);
+}
+
 fn show_startup_fatal_error(app: &tauri::AppHandle, log_path: &Path, message: &str) -> ! {
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -113,19 +248,11 @@ fn show_startup_fatal_error(app: &tauri::AppHandle, log_path: &Path, message: &s
 
     #[cfg(target_os = "windows")]
     {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
-        let to_wide = |s: &str| -> Vec<u16> {
-            OsStr::new(s)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect()
-        };
-        let title = to_wide("Rondo 启动失败");
-        let body = to_wide(&format!(
+        let title = to_wide_null("Rondo 启动失败");
+        let body = to_wide_null(&format!(
             "{message}\n\n错误日志已写入:\n{}",
             log_path.display()
         ));
@@ -139,11 +266,7 @@ fn show_startup_fatal_error(app: &tauri::AppHandle, log_path: &Path, message: &s
         }
     }
 
-    if let Some(guard) = app.try_state::<single_instance::SingleInstanceGuard>() {
-        guard.release();
-    }
-    app.cleanup_before_exit();
-    std::process::exit(1);
+    cleanup_guard_and_exit(app, 1);
 }
 
 fn try_load_first_playable_track(
@@ -341,6 +464,12 @@ pub fn run() {
                 }
             }
 
+            #[cfg(target_os = "windows")]
+            if !has_webview2_runtime(&app_paths.exe_dir) {
+                tracing::error!("未检测到 WebView2 Runtime，弹出官方下载引导");
+                prompt_missing_webview2_and_exit(app.handle());
+            }
+
             if let Err(err) = std::fs::create_dir_all(&app_paths.data_dir) {
                 show_startup_fatal_error(
                     app.handle(),
@@ -436,7 +565,23 @@ pub fn run() {
             };
 
             // 先于 WindowsIntegrationManager 创建全部 WebView 窗口并注入 data_directory，确保 HWND 就绪且缓存目录隔离
-            build_app_windows(app, &app_paths)?;
+            if let Err(err) = build_app_windows(app, &app_paths) {
+                #[cfg(target_os = "windows")]
+                {
+                    let err_lower = err.to_string().to_ascii_lowercase();
+                    if !has_webview2_runtime(&app_paths.exe_dir)
+                        || err_lower.contains("webview")
+                    {
+                        tracing::error!("WebView2 窗口初始化失败，触发官方下载引导: {err}");
+                        prompt_missing_webview2_and_exit(app.handle());
+                    }
+                }
+                show_startup_fatal_error(
+                    app.handle(),
+                    &app_paths.panic_log_path(),
+                    &format!("应用窗口初始化失败: {err}"),
+                );
+            }
 
             let win_integration = WindowsIntegrationManager::new(app.handle().clone());
             let pending_launch_tracks: Arc<Mutex<Vec<Track>>> = Arc::new(Mutex::new(Vec::new()));
@@ -791,12 +936,14 @@ pub fn run() {
             probe_global_hotkey,
             recheck_global_hotkeys,
             take_pending_launch_tracks,
-            get_app_runtime_info,
-            open_data_directory,
             get_file_association_status,
             apply_file_associations,
             clear_file_associations,
-            open_windows_default_apps
+            open_windows_default_apps,
+            updater::get_app_version,
+            updater::open_external_url,
+            updater::check_for_updates,
+            updater::install_app_update
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
