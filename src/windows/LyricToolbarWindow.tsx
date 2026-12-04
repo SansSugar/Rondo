@@ -610,8 +610,12 @@ export const LyricToolbarWindow: React.FC = () => {
               }}
               transformTemplate={gpuTranslateTemplate}
               style={{ willChange: "transform, opacity" }}
-              className={`absolute inset-0 m-auto flex items-center justify-center pointer-events-none ${
-                isVerticalToolbar ? "w-[30px] h-[200px]" : "w-[200px] h-[30px]"
+              className={`absolute flex items-center justify-center pointer-events-none ${
+                isVerticalToolbar
+                  ? `inset-y-0 my-auto w-[30px] h-[200px] ${
+                      toolbarSide === "right" ? "left-[7px]" : "right-[7px]"
+                    }`
+                  : "inset-0 m-auto w-[200px] h-[30px]"
               }`}
             >
               {/* 外阴影与内部裁切层分离，避免锁定收拢时 overflow-hidden 截断外阴影 */}

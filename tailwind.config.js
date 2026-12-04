@@ -30,6 +30,18 @@ export default {
           '"Microsoft YaHei"',
           "sans-serif",
         ],
+        serif: [
+          '"Noto Serif SC Variable"',
+          '"Noto Serif SC"',
+          '"Source Han Serif SC"',
+          '"Songti SC"',
+          '"STSong"',
+          "Georgia",
+          "Cambria",
+          '"Times New Roman"',
+          '"SimSun"',
+          "serif",
+        ],
       },
       boxShadow: {
         quartz: "0 16px 36px -8px rgba(15, 23, 42, 0.12), 0 4px 12px rgba(15, 23, 42, 0.04)",

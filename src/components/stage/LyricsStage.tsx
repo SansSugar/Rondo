@@ -5,6 +5,7 @@ import { PoetryQuote } from "../../utils/poetryQuotes";
 import { usePlayerStore } from "../../stores/usePlayerStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import {
+  clearLyricMeasureCache,
   estimateLyricTimingWeight,
   LYRIC_SERIF_FONT_FAMILY,
   wrapLyricText,
@@ -608,6 +609,24 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     };
   }, []);
 
+  const [fontVersion, setFontVersion] = useState(0);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || !("fonts" in document)) return;
+    let disposed = false;
+    const handleFontsReady = () => {
+      if (disposed) return;
+      clearLyricMeasureCache();
+      setFontVersion((v) => v + 1);
+    };
+    document.fonts.ready.then(handleFontsReady).catch(() => {});
+    document.fonts.addEventListener("loadingdone", handleFontsReady);
+    return () => {
+      disposed = true;
+      document.fonts.removeEventListener("loadingdone", handleFontsReady);
+    };
+  }, []);
+
   // 统一按焦点行 22px (scale 1.04) 预计算最多 3 行折行并缓存，避免滚动切换焦点时重排跳变
   const getAuthoritativeWrap = useMemo(() => {
     const cache = new Map<string, ReturnType<typeof wrapLyricText>>();
@@ -628,7 +647,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
       cache.set(text, res);
       return res;
     };
-  }, [availableWidth]);
+  }, [availableWidth, fontVersion]);
 
   const centerLine = lyrics && lyrics[viewCenterIndex] ? lyrics[viewCenterIndex] : null;
   const centerWrapped = useMemo(() => {

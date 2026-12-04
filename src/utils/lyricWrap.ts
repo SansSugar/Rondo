@@ -8,9 +8,9 @@
  * 5. 时序估算：按 CJK/拉丁音节估算演唱权重，用于多行卡拉 OK 扫掠与任务栏两段接力。
  */
 
-/** 与 Tailwind 默认 font-serif 完全一致的桌面端衬线字体栈 */
+/** 与 Tailwind font-serif 完全一致的中英文衬线字体栈 */
 export const LYRIC_SERIF_FONT_FAMILY =
-  'ui-serif, Georgia, Cambria, "Times New Roman", Times, serif';
+  '"Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, Cambria, "Times New Roman", "SimSun", serif';
 
 export interface LyricMeasureOptions {
   /** 完整 Canvas 字体字符串（提供时优先覆盖 fontWeight/fontSize/fontFamily） */
@@ -79,6 +79,10 @@ class LruCache<K, V> {
     }
     this.map.set(key, value);
   }
+
+  clear(): void {
+    this.map.clear();
+  }
 }
 
 // 模块级单例 Segmenter（避免在 60fps 渲染链路中反复初始化 ICU 引擎）
@@ -98,6 +102,12 @@ let supportsCanvasLetterSpacing: boolean | null = null;
 
 const widthCache = new LruCache<string, number>(4096);
 const wrapCache = new LruCache<string, WrappedLyricResult>(512);
+
+/** 清空离屏像素度量与折行缓存（WebFont 加载完成后触发重测） */
+export function clearLyricMeasureCache(): void {
+  widthCache.clear();
+  wrapCache.clear();
+}
 
 function resolveMeasureSpec(
   fontOrOptions?: string | LyricMeasureOptions
