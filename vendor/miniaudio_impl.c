@@ -495,6 +495,58 @@ static void rondo_copy_device_name_utf8(ma_backend backend, const char* raw_name
     rondo_safe_copy_str(out, out_cap, raw_name);
 }
 
+/* Rust 侧传入 UTF-8 路径，而 miniaudio 窄字符接口在 Windows 下走 CreateFileA（CP_ACP），
+ * 非 UTF-8 系统代码页（如中文 Win10 默认 GBK）会导致非 ASCII 路径乱码无法打开。 */
+#if defined(MA_WIN32)
+static wchar_t* rondo_utf8_to_wide_alloc(const char* utf8) {
+    if (!utf8 || utf8[0] == '\0') return NULL;
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+    if (wlen <= 0) return NULL;
+    wchar_t* wbuf = (wchar_t*)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wbuf) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, wbuf, wlen) <= 0) {
+        free(wbuf);
+        return NULL;
+    }
+    return wbuf;
+}
+#endif
+
+static ma_result rondo_sound_init_from_utf8_file(
+    ma_engine* pEngine,
+    const char* pFilePath,
+    ma_uint32 flags,
+    ma_sound_group* pGroup,
+    ma_fence* pDoneFence,
+    ma_sound* pSound
+) {
+#if defined(MA_WIN32)
+    wchar_t* wpath = rondo_utf8_to_wide_alloc(pFilePath);
+    if (!wpath) return MA_INVALID_ARGS;
+    ma_result res = ma_sound_init_from_file_w(pEngine, wpath, flags, pGroup, pDoneFence, pSound);
+    free(wpath);
+    return res;
+#else
+    return ma_sound_init_from_file(pEngine, pFilePath, flags, pGroup, pDoneFence, pSound);
+#endif
+}
+
+static ma_result rondo_decoder_init_utf8_file(
+    const char* pFilePath,
+    const ma_decoder_config* pConfig,
+    ma_decoder* pDecoder
+) {
+#if defined(MA_WIN32)
+    wchar_t* wpath = rondo_utf8_to_wide_alloc(pFilePath);
+    if (!wpath) return MA_INVALID_ARGS;
+    ma_result res = ma_decoder_init_file_w(wpath, pConfig, pDecoder);
+    free(wpath);
+    return res;
+#else
+    return ma_decoder_init_file(pFilePath, pConfig, pDecoder);
+#endif
+}
+
 static ma_bool32 rondo_find_playback_device_in_context(
     ma_context* pCtx,
     const char* requested_id,
@@ -1191,7 +1243,7 @@ MA_API ma_result rondo_audio_engine_load_file(rondo_audio_engine_t* p, const cha
         ma_sound_uninit(&p->sounds[cur_slot]);
     }
 
-    ma_result res = ma_sound_init_from_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[cur_slot]);
+    ma_result res = rondo_sound_init_from_utf8_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[cur_slot]);
     if (res != MA_SUCCESS) {
         return res;
     }
@@ -1250,7 +1302,7 @@ MA_API ma_result rondo_audio_engine_preload_next(
         ma_sound_uninit(&p->sounds[next_slot]);
     }
 
-    ma_result res = ma_sound_init_from_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[next_slot]);
+    ma_result res = rondo_sound_init_from_utf8_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[next_slot]);
     if (res != MA_SUCCESS) {
         return res;
     }
@@ -1496,7 +1548,7 @@ MA_API ma_result rondo_extract_waveform_peaks(
     const ma_uint32 sample_rate = 8000;
     ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, sample_rate);
     ma_decoder decoder;
-    ma_result res = ma_decoder_init_file(pFilePath, &cfg, &decoder);
+    ma_result res = rondo_decoder_init_utf8_file(pFilePath, &cfg, &decoder);
     if (res != MA_SUCCESS) {
         return res;
     }
