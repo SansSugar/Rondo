@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
 
-use crate::app_paths::{AppPaths, AppRuntimeInfo};
+use crate::app_paths::AppPaths;
 use crate::audio::{
     backend_str_to_code, enumerate_playback_devices, AbRepeatState, AudioEngine, AudioOutputDevice,
     AudioOutputStatus, EqPreset, EQ_BAND_COUNT,
@@ -617,48 +617,6 @@ pub fn update_dock_button_order(
     });
     let _ = app.emit("config://updated", &updated);
     updated.dock_button_order
-}
-
-/// 返回当前应用版本号、运行模式（便携版/安装版）与数据/缓存目录路径。
-#[tauri::command]
-pub fn get_app_runtime_info(
-    app: tauri::AppHandle,
-    state: State<'_, AppAudioState>,
-) -> AppRuntimeInfo {
-    let exe_path = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    AppRuntimeInfo {
-        version: app.package_info().version.to_string(),
-        is_portable: state.app_paths.is_portable,
-        data_dir: state.app_paths.data_dir.to_string_lossy().into_owned(),
-        webview_dir: state.app_paths.webview_dir.to_string_lossy().into_owned(),
-        exe_path,
-    }
-}
-
-/// 在系统文件管理器中打开当前运行模式的业务数据目录。
-#[tauri::command]
-pub fn open_data_directory(state: State<'_, AppAudioState>) -> Result<(), String> {
-    let dir = &state.app_paths.data_dir;
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建数据目录: {e}"))?;
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let win_path = dir.to_string_lossy().replace('/', "\\");
-        std::process::Command::new("explorer")
-            .arg(win_path)
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| format!("无法打开数据目录: {e}"))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = dir;
-        Err("当前操作系统不支持打开 Windows 资源管理器".to_string())
-    }
 }
 
 #[tauri::command]

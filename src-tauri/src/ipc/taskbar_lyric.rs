@@ -43,7 +43,7 @@ const HOVER_LEAVE_GRACE_MS: u64 = 50;
 const SLOT_HYSTERESIS_PHYS: i32 = 8;
 const TOPMOST_REASSERT_THROTTLE_MS: u64 = 180;
 const SLOT_TRANSITION_MIN_SETTLE_MS: u64 = 260;
-const SLOT_TRANSITION_MAX_SETTLE_MS: u64 = 480;
+const SLOT_TRANSITION_MAX_SETTLE_MS: u64 = 640;
 const SLOT_SLIDE_DURATION_MS: f64 = 160.0;
 const FALLBACK_CONSECUTIVE_MISSES: u8 = 2;
 
@@ -321,10 +321,12 @@ struct RuntimeInternal {
     last_anchored_slot: Option<PhysicalRect>,
     last_taskbar_al: Option<bool>,
     last_taskbar_edge: Option<TaskbarEdge>,
+    last_taskbar_size_pref: Option<(Option<u32>, Option<u32>)>,
     last_taskbar_autohide: Option<bool>,
     last_tb_rect_fast: Option<PhysicalRect>,
     transition_started_at: Option<Instant>,
     transition_last_candidate: Option<PhysicalRect>,
+    transition_last_tb_rect: Option<PhysicalRect>,
     transition_stable_ticks: u8,
     slide_anim: Option<SlideAnimState>,
     active_slide_rect: Option<(i32, i32, i32, i32)>,
@@ -425,10 +427,12 @@ impl RuntimeInternal {
             last_anchored_slot: None,
             last_taskbar_al: None,
             last_taskbar_edge: None,
+            last_taskbar_size_pref: None,
             last_taskbar_autohide: None,
             last_tb_rect_fast: None,
             transition_started_at: None,
             transition_last_candidate: None,
+            transition_last_tb_rect: None,
             transition_stable_ticks: 0,
             slide_anim: None,
             active_slide_rect: None,
@@ -463,6 +467,7 @@ pub struct LyricWindowManager {
     drag_probe_inflight: Arc<AtomicBool>,
     topmost_reassert_queued: Arc<AtomicBool>,
     env_dirty: Arc<AtomicBool>,
+    force_win32_resync: Arc<AtomicBool>,
     wake_pair: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -480,6 +485,7 @@ impl LyricWindowManager {
             drag_probe_inflight: Arc::new(AtomicBool::new(false)),
             topmost_reassert_queued: Arc::new(AtomicBool::new(false)),
             env_dirty: Arc::new(AtomicBool::new(false)),
+            force_win32_resync: Arc::new(AtomicBool::new(false)),
             wake_pair: Arc::new((Mutex::new(false), Condvar::new())),
         }
     }
@@ -1103,6 +1109,7 @@ impl LyricWindowManager {
 
         let _ = active_toolbar_side;
         self.apply_tray_labels_on_main_thread(&state_snapshot);
+        let force_resync = self.force_win32_resync.swap(false, Ordering::AcqRel);
 
         // 先更新独立控制栏/停泊预览窗口 lyric-toolbar，再更新 desktop-lyric，确保拖拽期间歌词始终位于预览槽之上
         let mut next_toolbar_rect = prev_toolbar_rect;
@@ -1116,6 +1123,8 @@ impl LyricWindowManager {
         let taskbar_popup_open = win32_impl::is_taskbar_popup_menu_active();
         #[cfg(not(target_os = "windows"))]
         let taskbar_popup_open = false;
+        let suppress_for_taskbar_popup =
+            taskbar_popup_open && (state_snapshot.effective_mode == "taskbar" || is_snap_preview);
 
         if let Some(ref tb_win) = toolbar_win {
             let want_tb_visible = state_snapshot.effective_visible
@@ -1142,18 +1151,23 @@ impl LyricWindowManager {
                 false
             };
 
-            if prev_toolbar_ignore_cursor != Some(want_tb_ignore) {
+            if force_resync || want_tb_visible || prev_toolbar_ignore_cursor != Some(want_tb_ignore) {
                 #[cfg(target_os = "windows")]
                 win32_impl::set_ignore_cursor_events_raw(tb_win, want_tb_ignore);
                 #[cfg(not(target_os = "windows"))]
-                let _ = tb_win.set_ignore_cursor_events(want_tb_ignore);
+                if force_resync || prev_toolbar_ignore_cursor != Some(want_tb_ignore) {
+                    let _ = tb_win.set_ignore_cursor_events(want_tb_ignore);
+                }
                 next_toolbar_ignore_cursor = Some(want_tb_ignore);
             }
 
             if !want_tb_visible {
                 #[cfg(target_os = "windows")]
-                if prev_toolbar_owner != 0 {
-                    win32_impl::set_window_owner_raw(tb_win, 0);
+                {
+                    let actual_tb_owner = win32_impl::get_window_owner_raw(tb_win);
+                    if prev_toolbar_owner != 0 || actual_tb_owner != 0 {
+                        win32_impl::set_window_owner_raw(tb_win, 0);
+                    }
                     next_toolbar_owner = 0;
                 }
                 #[cfg(target_os = "windows")]
@@ -1170,7 +1184,18 @@ impl LyricWindowManager {
                 // 隐藏态提前同步常规控制栏尺寸/锚位，下次悬停显示时零跳变
                 if !is_dragging && !state_snapshot.snap_docking {
                     if let Some(rect) = target_toolbar_rect {
-                        if prev_toolbar_rect != Some(rect) {
+                        #[cfg(target_os = "windows")]
+                        let actual_tb_rect = win32_impl::get_window_rect_raw(
+                            tb_win.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0),
+                        );
+                        #[cfg(not(target_os = "windows"))]
+                        let actual_tb_rect: Option<PhysicalRect> = None;
+                        let actual_tb_tuple =
+                            actual_tb_rect.map(|r| (r.left, r.top, r.width(), r.height()));
+                        if force_resync
+                            || prev_toolbar_rect != Some(rect)
+                            || actual_tb_tuple != Some(rect)
+                        {
                             #[cfg(target_os = "windows")]
                             let applied = win32_impl::apply_window_rect_atomic(
                                 tb_win,
@@ -1204,7 +1229,10 @@ impl LyricWindowManager {
                 let desired_tb_owner = 0;
 
                 #[cfg(target_os = "windows")]
-                let tb_owner_changed = desired_tb_owner != prev_toolbar_owner;
+                let actual_tb_owner = win32_impl::get_window_owner_raw(tb_win);
+                #[cfg(target_os = "windows")]
+                let tb_owner_changed =
+                    force_resync || desired_tb_owner != prev_toolbar_owner || desired_tb_owner != actual_tb_owner;
                 #[cfg(target_os = "windows")]
                 if tb_owner_changed {
                     win32_impl::set_window_owner_raw(tb_win, desired_tb_owner);
@@ -1213,13 +1241,24 @@ impl LyricWindowManager {
 
                 let desired_tb_rect = snap_preview_slot.or(target_toolbar_rect);
                 if let Some(rect) = desired_tb_rect {
-                    if prev_toolbar_rect != Some(rect) {
+                    #[cfg(target_os = "windows")]
+                    let actual_tb_rect = win32_impl::get_window_rect_raw(
+                        tb_win.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0),
+                    );
+                    #[cfg(not(target_os = "windows"))]
+                    let actual_tb_rect: Option<PhysicalRect> = None;
+                    let actual_tb_tuple =
+                        actual_tb_rect.map(|r| (r.left, r.top, r.width(), r.height()));
+                    if force_resync
+                        || prev_toolbar_rect != Some(rect)
+                        || actual_tb_tuple != Some(rect)
+                    {
                         #[cfg(target_os = "windows")]
                         let applied = win32_impl::apply_window_rect_atomic(
                             tb_win,
                             prev_toolbar_rect,
                             rect,
-                            !taskbar_popup_open,
+                            !suppress_for_taskbar_popup,
                         );
                         #[cfg(not(target_os = "windows"))]
                         let applied = {
@@ -1236,7 +1275,13 @@ impl LyricWindowManager {
                         }
                     }
                 }
-                if prev_toolbar_topmost != Some(true) && !taskbar_popup_open {
+                #[cfg(target_os = "windows")]
+                let tb_has_topmost = win32_impl::has_topmost_style_by_webview(tb_win);
+                #[cfg(not(target_os = "windows"))]
+                let tb_has_topmost = true;
+                if (force_resync || prev_toolbar_topmost != Some(true) || !tb_has_topmost)
+                    && !suppress_for_taskbar_popup
+                {
                     #[cfg(target_os = "windows")]
                     win32_impl::set_always_on_top_raw(tb_win, true);
                     #[cfg(not(target_os = "windows"))]
@@ -1247,21 +1292,22 @@ impl LyricWindowManager {
                     }
                 }
                 #[cfg(target_os = "windows")]
-                if tb_owner_changed && !taskbar_popup_open {
+                if tb_owner_changed && !suppress_for_taskbar_popup {
                     win32_impl::reassert_topmost(tb_win);
                     if is_snap_preview {
                         preview_zorder_touched = true;
                     }
                 }
                 #[cfg(target_os = "windows")]
-                let tb_is_vis = win32_impl::is_window_visible_raw(tb_win);
+                let tb_is_vis = win32_impl::is_window_visible_raw(tb_win)
+                    && !win32_impl::is_window_cloaked_by_webview(tb_win);
                 #[cfg(not(target_os = "windows"))]
                 let tb_is_vis = tb_win.is_visible().unwrap_or(false);
-                if prev_toolbar_vis != Some(true) || !tb_is_vis {
+                if force_resync || prev_toolbar_vis != Some(true) || !tb_is_vis {
                     #[cfg(target_os = "windows")]
                     {
                         win32_impl::show_window_noactivate(tb_win);
-                        if !taskbar_popup_open {
+                        if !suppress_for_taskbar_popup {
                             win32_impl::reassert_topmost(tb_win);
                         }
                     }
@@ -1285,8 +1331,11 @@ impl LyricWindowManager {
 
         if !state_snapshot.effective_visible {
             #[cfg(target_os = "windows")]
-            if prev_lyric_owner != 0 {
-                win32_impl::set_window_owner_raw(&lyric_win, 0);
+            {
+                let actual_lyric_owner = win32_impl::get_window_owner_raw(&lyric_win);
+                if prev_lyric_owner != 0 || actual_lyric_owner != 0 {
+                    win32_impl::set_window_owner_raw(&lyric_win, 0);
+                }
                 next_lyric_owner = 0;
             }
             #[cfg(target_os = "windows")]
@@ -1312,14 +1361,17 @@ impl LyricWindowManager {
             let desired_lyric_owner = 0;
 
             #[cfg(target_os = "windows")]
-            let owner_changed = desired_lyric_owner != prev_lyric_owner;
+            let actual_lyric_owner = win32_impl::get_window_owner_raw(&lyric_win);
+            #[cfg(target_os = "windows")]
+            let owner_changed =
+                force_resync || desired_lyric_owner != prev_lyric_owner || desired_lyric_owner != actual_lyric_owner;
             #[cfg(target_os = "windows")]
             if owner_changed {
                 win32_impl::set_window_owner_raw(&lyric_win, desired_lyric_owner);
                 next_lyric_owner = desired_lyric_owner;
             }
 
-            let insert_lyric_topmost = !taskbar_popup_open
+            let insert_lyric_topmost = !suppress_for_taskbar_popup
                 && (state_snapshot.effective_mode == "taskbar"
                     || is_dragging
                     || state_snapshot.snap_docking);
@@ -1327,7 +1379,16 @@ impl LyricWindowManager {
 
             if !state_snapshot.slot_transitioning {
                 if let Some(rect) = target_lyric_rect {
-                    if prev_lyric_rect != Some(rect) {
+                    #[cfg(target_os = "windows")]
+                    let actual_lyric_rect = win32_impl::get_window_rect_raw(lyric_hwnd_cached);
+                    #[cfg(not(target_os = "windows"))]
+                    let actual_lyric_rect: Option<PhysicalRect> = None;
+                    let actual_lyric_tuple =
+                        actual_lyric_rect.map(|r| (r.left, r.top, r.width(), r.height()));
+                    if force_resync
+                        || prev_lyric_rect != Some(rect)
+                        || actual_lyric_tuple != Some(rect)
+                    {
                         #[cfg(target_os = "windows")]
                         let applied = win32_impl::apply_window_rect_atomic(
                             &lyric_win,
@@ -1355,11 +1416,13 @@ impl LyricWindowManager {
             // 点击穿透仅随 locked <-> unlocked 状态改变切换一次，严禁在鼠标移动期间切换；退场期强制穿透防误触
             let want_ignore = state_snapshot.visibility_exiting
                 || (state_snapshot.locked && !is_dragging && !state_snapshot.snap_docking);
-            if prev_ignore_cursor != Some(want_ignore) {
+            if force_resync || prev_ignore_cursor != Some(want_ignore) {
                 #[cfg(target_os = "windows")]
                 win32_impl::set_ignore_cursor_events_raw(&lyric_win, want_ignore);
                 #[cfg(not(target_os = "windows"))]
-                let _ = lyric_win.set_ignore_cursor_events(want_ignore);
+                if force_resync || prev_ignore_cursor != Some(want_ignore) {
+                    let _ = lyric_win.set_ignore_cursor_events(want_ignore);
+                }
                 next_ignore_cursor = Some(want_ignore);
             }
 
@@ -1367,7 +1430,15 @@ impl LyricWindowManager {
                 || is_dragging
                 || state_snapshot.snap_docking
                 || state_snapshot.always_on_top;
-            if prev_lyric_topmost != Some(want_topmost) && !(want_topmost && taskbar_popup_open) {
+            #[cfg(target_os = "windows")]
+            let actual_lyric_topmost = win32_impl::has_topmost_style_by_webview(&lyric_win);
+            #[cfg(not(target_os = "windows"))]
+            let actual_lyric_topmost = want_topmost;
+            if (force_resync
+                || prev_lyric_topmost != Some(want_topmost)
+                || actual_lyric_topmost != want_topmost)
+                && !(want_topmost && suppress_for_taskbar_popup)
+            {
                 #[cfg(target_os = "windows")]
                 win32_impl::set_always_on_top_raw(&lyric_win, want_topmost);
                 #[cfg(not(target_os = "windows"))]
@@ -1378,23 +1449,24 @@ impl LyricWindowManager {
                 }
             }
             #[cfg(target_os = "windows")]
-            if (owner_changed || (preview_zorder_touched && !lyric_zorder_updated))
+            if (owner_changed || force_resync || (preview_zorder_touched && !lyric_zorder_updated))
                 && want_topmost
-                && !taskbar_popup_open
+                && !suppress_for_taskbar_popup
             {
                 win32_impl::reassert_topmost(&lyric_win);
                 lyric_zorder_updated = true;
             }
 
             #[cfg(target_os = "windows")]
-            let currently_visible = win32_impl::is_window_visible_raw(&lyric_win);
+            let currently_visible = win32_impl::is_window_visible_raw(&lyric_win)
+                && !win32_impl::is_window_cloaked_by_webview(&lyric_win);
             #[cfg(not(target_os = "windows"))]
             let currently_visible = lyric_win.is_visible().unwrap_or(false);
-            if prev_lyric_vis != Some(true) || !currently_visible {
+            if force_resync || prev_lyric_vis != Some(true) || !currently_visible {
                 #[cfg(target_os = "windows")]
                 {
                     win32_impl::show_window_noactivate(&lyric_win);
-                    if want_topmost && !taskbar_popup_open {
+                    if want_topmost && !suppress_for_taskbar_popup {
                         win32_impl::reassert_topmost(&lyric_win);
                         lyric_zorder_updated = true;
                     }
@@ -1407,9 +1479,9 @@ impl LyricWindowManager {
             }
 
             #[cfg(target_os = "windows")]
-            if lyric_zorder_updated
+            if (lyric_zorder_updated || force_resync)
                 && !is_snap_preview
-                && !taskbar_popup_open
+                && !suppress_for_taskbar_popup
                 && next_toolbar_vis == Some(true)
             {
                 if let Some(ref tb_win) = toolbar_win {
@@ -1453,6 +1525,11 @@ impl LyricWindowManager {
                 rt.last_taskbar_edge = Some(p.edge);
                 rt.last_tb_rect_fast = Some(p.taskbar_rect);
             }
+            #[cfg(target_os = "windows")]
+            {
+                rt.last_taskbar_size_pref = Some(win32_impl::read_taskbar_size_pref());
+            }
+            Self::invalidate_win32_caches(&mut rt);
             Self::recompute_mode_and_layout(&mut rt, probe.as_ref());
             Self::recompute_visibility(&mut rt);
 
@@ -1468,6 +1545,7 @@ impl LyricWindowManager {
             next_state = rt.state.clone();
         }
 
+        self.force_win32_resync.store(true, Ordering::Release);
         self.request_ui_apply(app);
         self.wake_monitor();
         Ok(next_state)
@@ -1590,8 +1668,7 @@ impl LyricWindowManager {
                 rt.hover_leave_at = None;
                 rt.cursor_in_toolbar_unlock_zone = false;
                 rt.toolbar_hide_deadline = None;
-                rt.last_lyric_rect = None;
-                rt.last_toolbar_rect = None;
+                Self::invalidate_win32_caches(&mut rt);
             }
         }
         if delayed_switch {
@@ -2065,6 +2142,7 @@ impl LyricWindowManager {
             self.persist_desktop_pos(Some(pos));
         }
         self.emit_state_if_needed(app);
+        self.force_win32_resync.store(true, Ordering::Release);
         self.request_ui_apply(app);
         self.wake_monitor();
         Ok(next_state)
@@ -2114,16 +2192,19 @@ impl LyricWindowManager {
             }
         }
 
-        // 对任务栏槽位应用 8px 空间迟滞防抖，避免图标微小刷新导致歌词窗口抖动
+        // 对任务栏槽位应用 8px 主轴迟滞防抖；若任务栏矩形、停靠边或横轴厚度变化则立即失效缓存
+        let prev_probe = rt.cached_probe;
         let stabilized = fresh.map(|mut p| {
-            if let (Some(new_slot), Some(prev_slot)) = (p.slot_rect, rt.last_anchored_slot) {
-                let same_orient = (new_slot.width() > new_slot.height())
-                    == (prev_slot.width() > prev_slot.height());
-                let stable_horiz = (new_slot.left - prev_slot.left).abs() <= SLOT_HYSTERESIS_PHYS
-                    && (new_slot.width() - prev_slot.width()).abs() <= SLOT_HYSTERESIS_PHYS;
-                let stable_vert = (new_slot.top - prev_slot.top).abs() <= SLOT_HYSTERESIS_PHYS
-                    && (new_slot.height() - prev_slot.height()).abs() <= SLOT_HYSTERESIS_PHYS;
-                if same_orient && stable_horiz && stable_vert {
+            if let (Some(new_slot), Some(prev_slot), Some(prev_p)) =
+                (p.slot_rect, rt.last_anchored_slot, prev_probe)
+            {
+                if should_reuse_anchored_slot(
+                    prev_p.taskbar_rect,
+                    prev_p.edge,
+                    prev_slot,
+                    &p,
+                    new_slot,
+                ) {
                     p.slot_rect = Some(prev_slot);
                     p.slot_width_dp = prev_slot.width() as f64 / p.tb_scale;
                     p.slot_height_dp = prev_slot.height() as f64 / p.tb_scale;
@@ -2144,6 +2225,19 @@ impl LyricWindowManager {
         rt.cached_probe = stabilized;
         rt.last_probe_at = Instant::now();
         stabilized
+    }
+
+    fn invalidate_win32_caches(rt: &mut RuntimeInternal) {
+        rt.last_lyric_rect = None;
+        rt.last_toolbar_rect = None;
+        rt.last_lyric_visible = None;
+        rt.last_toolbar_visible = None;
+        rt.last_ignore_cursor = None;
+        rt.last_toolbar_ignore_cursor = None;
+        rt.last_lyric_topmost = None;
+        rt.last_toolbar_topmost = None;
+        rt.last_lyric_owner_hwnd = 0;
+        rt.last_toolbar_owner_hwnd = 0;
     }
 
     fn recompute_mode_and_layout(rt: &mut RuntimeInternal, probe_opt: Option<&TaskbarSlotProbe>) {
@@ -2212,6 +2306,7 @@ impl LyricWindowManager {
     fn reset_transient_motion_and_hover(rt: &mut RuntimeInternal) {
         rt.transition_started_at = None;
         rt.transition_last_candidate = None;
+        rt.transition_last_tb_rect = None;
         rt.transition_stable_ticks = 0;
         rt.state.slot_transitioning = false;
         rt.state.mode_switching = false;
@@ -2436,7 +2531,7 @@ impl LyricWindowManager {
         }
     }
 
-    // 检测任务栏对齐偏好（TaskbarAl）与停靠边切换，期间开启防碰撞过渡门控直至几何稳定
+    // 检测任务栏对齐偏好（TaskbarAl）、任务栏大小（TaskbarSize/厚度）与停靠边切换，期间开启防碰撞过渡门控直至几何稳定
     fn check_taskbar_transition_fast(&self, app: &AppHandle) -> bool {
         #[cfg(not(target_os = "windows"))]
         {
@@ -2475,6 +2570,7 @@ impl LyricWindowManager {
                     let mut rt = self.inner.lock();
                     rt.transition_started_at = None;
                     rt.transition_last_candidate = None;
+                    rt.transition_last_tb_rect = None;
                     rt.transition_stable_ticks = 0;
                     rt.state.slot_transitioning = false;
                 }
@@ -2489,16 +2585,17 @@ impl LyricWindowManager {
                     rt.last_taskbar_autohide = Some(autohide_now);
                     if prev_ah.is_some() {
                         rt.force_slow_check = true;
-                        rt.last_lyric_rect = None;
-                        rt.last_toolbar_rect = None;
+                        Self::invalidate_win32_caches(&mut rt);
                         rt.slide_anim = None;
                         rt.active_slide_rect = None;
+                        self.force_win32_resync.store(true, Ordering::Release);
                     }
                 }
                 if autohide_now {
                     if rt.transition_started_at.is_some() || rt.state.slot_transitioning {
                         rt.transition_started_at = None;
                         rt.transition_last_candidate = None;
+                        rt.transition_last_tb_rect = None;
                         rt.transition_stable_ticks = 0;
                         rt.state.slot_transitioning = false;
                     }
@@ -2507,6 +2604,7 @@ impl LyricWindowManager {
             }
 
             let al_now = win32_impl::read_taskbar_centered_pref();
+            let size_pref_now = win32_impl::read_taskbar_size_pref();
             let tb_fast = win32_impl::read_taskbar_edge_and_rect_fast();
 
             let mut started_transition = false;
@@ -2518,21 +2616,43 @@ impl LyricWindowManager {
                 if let Some((edge_now, rc_tb_now)) = tb_fast {
                     let prev_al = rt.last_taskbar_al;
                     let prev_edge = rt.last_taskbar_edge;
+                    let prev_size_pref = rt.last_taskbar_size_pref;
                     let prev_tb_rc = rt.last_tb_rect_fast;
 
                     let mode_or_edge_flipped = (prev_al.is_some() && prev_al != Some(al_now))
                         || (prev_edge.is_some() && prev_edge != Some(edge_now));
+                    let size_pref_flipped =
+                        prev_size_pref.is_some() && prev_size_pref != Some(size_pref_now);
+                    let thickness_changed = prev_tb_rc.is_some_and(|prev_rc| {
+                        if edge_now.is_vertical() {
+                            prev_rc.left != rc_tb_now.left || prev_rc.right != rc_tb_now.right
+                        } else {
+                            prev_rc.top != rc_tb_now.top || prev_rc.bottom != rc_tb_now.bottom
+                        }
+                    });
 
-                    if mode_or_edge_flipped {
+                    if mode_or_edge_flipped || size_pref_flipped || thickness_changed {
+                        tracing::debug!(
+                            ?edge_now,
+                            ?rc_tb_now,
+                            mode_or_edge_flipped,
+                            size_pref_flipped,
+                            thickness_changed,
+                            "检测到任务栏布局或尺寸变化，进入防碰撞过渡期"
+                        );
                         rt.last_taskbar_al = Some(al_now);
                         rt.last_taskbar_edge = Some(edge_now);
+                        rt.last_taskbar_size_pref = Some(size_pref_now);
                         rt.last_tb_rect_fast = Some(rc_tb_now);
                         rt.transition_started_at = Some(Instant::now());
                         rt.transition_last_candidate = None;
+                        rt.transition_last_tb_rect = None;
                         rt.transition_stable_ticks = 0;
                         rt.last_anchored_slot = None;
                         rt.slide_anim = None;
                         rt.active_slide_rect = None;
+                        Self::invalidate_win32_caches(&mut rt);
+                        self.force_win32_resync.store(true, Ordering::Release);
                         rt.state.slot_transitioning = true;
                         rt.state.hover_active = false;
                         rt.hover_enter_at = None;
@@ -2545,6 +2665,9 @@ impl LyricWindowManager {
                         }
                         if prev_edge.is_none() {
                             rt.last_taskbar_edge = Some(edge_now);
+                        }
+                        if prev_size_pref.is_none() {
+                            rt.last_taskbar_size_pref = Some(size_pref_now);
                         }
                         if prev_tb_rc != Some(rc_tb_now) {
                             rt.last_tb_rect_fast = Some(rc_tb_now);
@@ -2577,23 +2700,26 @@ impl LyricWindowManager {
                 return true;
             }
 
-            // 已度过图标滑动期，采样并校验连续两次几何稳定性
+            // 已度过图标滑动与任务栏尺寸动画期，采样并校验连续两次槽位与任务栏矩形稳定性
             let fresh_probe = win32_impl::probe_taskbar_slot();
             let mut finished_transition = false;
 
             {
                 let mut rt = self.inner.lock();
                 let cand = fresh_probe.and_then(|p| p.slot_rect);
-                let is_stable = match (cand, rt.transition_last_candidate) {
+                let cand_tb = fresh_probe.map(|p| p.taskbar_rect);
+                let slot_stable = match (cand, rt.transition_last_candidate) {
                     (Some(a), Some(b)) => slots_nearly_equal(a, b, 4),
                     (None, None) => true,
                     _ => false,
                 };
+                let tb_stable = cand_tb.is_some() && cand_tb == rt.transition_last_tb_rect;
 
-                if is_stable {
+                if slot_stable && tb_stable {
                     rt.transition_stable_ticks = rt.transition_stable_ticks.saturating_add(1);
                 } else {
                     rt.transition_last_candidate = cand;
+                    rt.transition_last_tb_rect = cand_tb;
                     rt.transition_stable_ticks = 0;
                 }
 
@@ -2602,18 +2728,31 @@ impl LyricWindowManager {
                 {
                     rt.transition_started_at = None;
                     rt.transition_last_candidate = None;
+                    rt.transition_last_tb_rect = None;
                     rt.transition_stable_ticks = 0;
                     rt.last_anchored_slot = cand;
                     rt.cached_probe = fresh_probe;
                     rt.last_probe_at = Instant::now();
-                    rt.last_lyric_rect = None;
-                    rt.last_toolbar_rect = None;
+                    rt.last_taskbar_al = Some(al_now);
+                    rt.last_taskbar_size_pref = Some(win32_impl::read_taskbar_size_pref());
+                    if let Some(p) = fresh_probe.as_ref() {
+                        rt.last_taskbar_edge = Some(p.edge);
+                        rt.last_tb_rect_fast = Some(p.taskbar_rect);
+                    }
+                    Self::invalidate_win32_caches(&mut rt);
+                    self.force_win32_resync.store(true, Ordering::Release);
                     rt.slide_anim = None;
                     rt.active_slide_rect = None;
                     Self::recompute_mode_and_layout(&mut rt, fresh_probe.as_ref());
                     Self::recompute_visibility(&mut rt);
                     rt.state.slot_transitioning = false;
                     finished_transition = true;
+                    tracing::debug!(
+                        effective_mode = %rt.state.effective_mode,
+                        slot_rect = ?cand,
+                        tb_rect = ?cand_tb,
+                        "任务栏过渡期结束，重新同步歌词窗口"
+                    );
                 }
             }
 
@@ -3024,8 +3163,8 @@ impl LyricWindowManager {
                     rt.last_anchored_slot = None;
                 }
                 rt.toolbar_hide_deadline = None;
-                rt.last_lyric_rect = None;
-                rt.last_toolbar_rect = None;
+                Self::invalidate_win32_caches(&mut rt);
+                self.force_win32_resync.store(true, Ordering::Release);
                 rt.slide_anim = None;
                 rt.active_slide_rect = None;
                 rt.force_slow_check = true;
@@ -3123,7 +3262,7 @@ impl LyricWindowManager {
 
             if active_guard
                 && !win32_impl::is_system_overlay_foreground(fg)
-                && !win32_impl::is_taskbar_popup_menu_active()
+                && (!is_taskbar_mode || !win32_impl::is_taskbar_popup_menu_active())
             {
                 let check_topmost_fg = run_slow_checks && fg_changed;
                 let obscured = win32_impl::is_window_obscured_in_zorder(
@@ -3142,6 +3281,30 @@ impl LyricWindowManager {
                 if obscured && (fg_changed || throttled_ok) {
                     self.inner.lock().last_topmost_reassert_at = Instant::now();
                     self.request_topmost_reassert(app);
+                }
+            }
+
+            // 定期自愈：若目标应可见却意外被隐藏或 DWM cloaked，立即强制全量重同步 Win32 状态
+            if run_slow_checks {
+                let (should_be_vis, l_hwnd) = {
+                    let rt = self.inner.lock();
+                    (
+                        rt.state.effective_visible
+                            && !rt.state.visibility_exiting
+                            && !rt.state.slot_transitioning
+                            && !rt.is_dragging
+                            && !rt.state.snap_docking,
+                        rt.lyric_hwnd,
+                    )
+                };
+                if should_be_vis
+                    && l_hwnd != 0
+                    && (!win32_impl::is_window_visible_by_raw_hwnd(l_hwnd)
+                        || win32_impl::is_window_cloaked_by_raw_hwnd(l_hwnd))
+                {
+                    tracing::debug!("检测到歌词窗口处于异常隐藏或 cloaked 状态，触发强制重同步");
+                    self.force_win32_resync.store(true, Ordering::Release);
+                    self.request_ui_apply(app);
                 }
             }
         }
@@ -3190,8 +3353,17 @@ impl LyricWindowManager {
         }
 
         #[cfg(target_os = "windows")]
-        let menu_pinned =
-            effective_mode == "taskbar" && win32_impl::is_taskbar_popup_menu_active();
+        let tb_rect_changed_fast = win32_impl::read_taskbar_edge_and_rect_fast()
+            .map(|(_, rc)| Some(rc) != self.inner.lock().last_tb_rect_fast)
+            .unwrap_or(false);
+        #[cfg(not(target_os = "windows"))]
+        let tb_rect_changed_fast = false;
+
+        #[cfg(target_os = "windows")]
+        let menu_pinned = effective_mode == "taskbar"
+            && !self.force_win32_resync.load(Ordering::Acquire)
+            && !tb_rect_changed_fast
+            && win32_impl::is_taskbar_popup_menu_active();
         #[cfg(not(target_os = "windows"))]
         let menu_pinned = false;
 
@@ -3337,8 +3509,25 @@ impl LyricWindowManager {
             #[cfg(not(target_os = "windows"))]
             let owner_changed = false;
 
+            #[cfg(target_os = "windows")]
+            let actual_lyric_rect_drifted = rt.state.effective_visible
+                && !rt.state.slot_transitioning
+                && !rt.is_dragging
+                && !rt.state.snap_docking
+                && rt.slide_anim.is_none()
+                && rt.lyric_hwnd != 0
+                && expected_lyric_rect.is_some_and(|exp| {
+                    win32_impl::get_window_rect_raw(rt.lyric_hwnd)
+                        .map(|r| (r.left, r.top, r.width(), r.height()))
+                        != Some(exp)
+                });
+            #[cfg(not(target_os = "windows"))]
+            let actual_lyric_rect_drifted = false;
+
             need_ui_sync = prev_state != next_state
                 || (rt.last_lyric_rect != expected_lyric_rect && rt.slide_anim.is_none())
+                || actual_lyric_rect_drifted
+                || self.force_win32_resync.load(Ordering::Acquire)
                 || owner_changed;
         }
 
@@ -3622,7 +3811,19 @@ impl LyricWindowManager {
         }
 
         // 统一交由主线程先完成 SW_SHOWNOACTIVATE / 穿透切换，再于 run_main_thread_ui_sync 末尾广播状态，避免入场动画在隐藏窗口期被吞掉
-        if state_changed || need_unlock_hit_sync {
+        #[cfg(target_os = "windows")]
+        let toolbar_needs_resync = hover_active
+            && toolbar_hwnd != 0
+            && (!win32_impl::is_window_visible_by_raw_hwnd(toolbar_hwnd)
+                || win32_impl::is_window_cloaked_by_raw_hwnd(toolbar_hwnd));
+        #[cfg(not(target_os = "windows"))]
+        let toolbar_needs_resync = false;
+
+        if toolbar_needs_resync {
+            tracing::debug!("检测到悬停工具栏处于隐藏或 cloaked 状态，触发强制重同步");
+            self.force_win32_resync.store(true, Ordering::Release);
+            self.request_ui_apply(app);
+        } else if state_changed || need_unlock_hit_sync {
             self.request_ui_apply(app);
         }
         near
@@ -3797,6 +3998,51 @@ fn slots_nearly_equal(a: PhysicalRect, b: PhysicalRect, tol: i32) -> bool {
         && (a.bottom - b.bottom).abs() <= tol
 }
 
+// 仅在任务栏外框与停靠边完全一致且横轴厚度零变化时，才允许对主轴应用 8px 迟滞防抖
+fn should_reuse_anchored_slot(
+    prev_tb_rect: PhysicalRect,
+    prev_edge: TaskbarEdge,
+    prev_slot: PhysicalRect,
+    new_probe: &TaskbarSlotProbe,
+    new_slot: PhysicalRect,
+) -> bool {
+    if prev_tb_rect != new_probe.taskbar_rect || prev_edge != new_probe.edge {
+        return false;
+    }
+    let same_orient =
+        (new_slot.width() > new_slot.height()) == (prev_slot.width() > prev_slot.height());
+    if !same_orient {
+        return false;
+    }
+    if new_probe.edge.is_vertical() {
+        new_slot.left == prev_slot.left
+            && new_slot.right == prev_slot.right
+            && (new_slot.top - prev_slot.top).abs() <= SLOT_HYSTERESIS_PHYS
+            && (new_slot.height() - prev_slot.height()).abs() <= SLOT_HYSTERESIS_PHYS
+    } else {
+        new_slot.top == prev_slot.top
+            && new_slot.bottom == prev_slot.bottom
+            && (new_slot.left - prev_slot.left).abs() <= SLOT_HYSTERESIS_PHYS
+            && (new_slot.width() - prev_slot.width()).abs() <= SLOT_HYSTERESIS_PHYS
+    }
+}
+
+// 判定 Win11 任务栏 XAML 浮层窗口是否属于真实打开的右键/系统弹出菜单，避免未激活的残留宿主误触发
+fn is_active_xaml_taskbar_popup(
+    passed_taskbar: bool,
+    is_fg_window: bool,
+    fg_is_taskbar_or_shell: bool,
+    width: i32,
+    height: i32,
+    min_w: i32,
+    min_h: i32,
+) -> bool {
+    !passed_taskbar
+        && width > min_w
+        && height > min_h
+        && (is_fg_window || fg_is_taskbar_or_shell)
+}
+
 fn merge_occupied_and_extract_gaps(
     axis_start: i32,
     axis_end: i32,
@@ -3958,8 +4204,8 @@ fn select_vertical_slot(
 #[cfg(target_os = "windows")]
 mod win32_impl {
     use super::{
-        merge_occupied_and_extract_gaps, select_horizontal_slot, select_vertical_slot,
-        LyricWindowManager, PhysicalRect, TaskbarEdge, TaskbarSlotProbe,
+        is_active_xaml_taskbar_popup, merge_occupied_and_extract_gaps, select_horizontal_slot,
+        select_vertical_slot, LyricWindowManager, PhysicalRect, TaskbarEdge, TaskbarSlotProbe,
         DESKTOP_VISIBLE_PAD_V_DP, TASKBAR_IDEAL_SLOT_DP, TASKBAR_MIN_SLOT_DP,
         TASKBAR_VERTICAL_IDEAL_SLOT_DP, TASKBAR_VERTICAL_MIN_SLOT_DP,
     };
@@ -4004,17 +4250,18 @@ mod win32_impl {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
-        GetGUIThreadInfo, GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER,
-        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-        GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE,
-        GW_HWNDNEXT, HWND_NOTOPMOST, HWND_TOPMOST, MINMAXINFO, OBJID_WINDOW, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETMINMAXINFO, WM_NCDESTROY, WS_CAPTION,
-        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-        WS_THICKFRAME,
+        GetGUIThreadInfo, GetLayeredWindowAttributes, GetTopWindow, GetWindow, GetWindowLongPtrW,
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GUITHREADINFO, GUI_INMENUMODE,
+        GUI_POPUPMENUMODE, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, HWND_NOTOPMOST,
+        HWND_TOPMOST, LWA_ALPHA, MINMAXINFO, OBJID_WINDOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_NCDESTROY,
+        WM_SETTINGCHANGE, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     static HOOK_MANAGER: OnceLock<LyricWindowManager> = OnceLock::new();
@@ -4086,7 +4333,7 @@ mod win32_impl {
             return;
         }
         let fg = get_foreground_hwnd_raw();
-        if is_system_overlay_foreground(fg) || is_taskbar_popup_menu_active() {
+        if is_system_overlay_foreground(fg) || (is_tb && is_taskbar_popup_menu_active()) {
             return;
         }
         let on_restore_or_fg = matches!(
@@ -4212,6 +4459,13 @@ mod win32_impl {
         }
     }
 
+    pub fn get_window_owner_raw(window: &WebviewWindow) -> isize {
+        let Some(hwnd) = to_win_hwnd(window) else {
+            return 0;
+        };
+        unsafe { GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) }
+    }
+
     pub fn set_window_owner_raw(window: &WebviewWindow, owner_hwnd: isize) {
         let Some(hwnd) = to_win_hwnd(window) else {
             return;
@@ -4226,7 +4480,7 @@ mod win32_impl {
 
     pub fn apply_window_rect_atomic(
         window: &WebviewWindow,
-        prev_rect: Option<(i32, i32, i32, i32)>,
+        _prev_rect: Option<(i32, i32, i32, i32)>,
         target: (i32, i32, i32, i32),
         insert_topmost: bool,
     ) -> bool {
@@ -4235,11 +4489,14 @@ mod win32_impl {
         };
         let (x, y, w, h) = target;
         let mut flags = SWP_NOACTIVATE;
-        if let Some((px, py, pw, ph)) = prev_rect {
-            if px == x && py == y {
+        let mut cur_rc = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut cur_rc).is_ok() } {
+            let cw = cur_rc.right - cur_rc.left;
+            let ch = cur_rc.bottom - cur_rc.top;
+            if cur_rc.left == x && cur_rc.top == y {
                 flags |= SWP_NOMOVE;
             }
-            if pw == w && ph == h {
+            if cw == w && ch == h {
                 flags |= SWP_NOSIZE;
             }
         }
@@ -4345,8 +4602,14 @@ mod win32_impl {
     }
 
     const MIN_TRACK_SUBCLASS_ID: usize = 0x524F_4E44;
+    static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 
-    // 覆写 WM_GETMINMAXINFO 的 ptMinTrackSize，防止竖向任务栏下的窄窗口被 Win32 SM_CXMINTRACK 强行拉宽
+    fn taskbar_created_msg_id() -> u32 {
+        *TASKBAR_CREATED_MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+    }
+
+    // 覆写 WM_GETMINMAXINFO 的 ptMinTrackSize，防止竖向任务栏下的窄窗口被 Win32 SM_CXMINTRACK 强行拉宽；
+    // 同时捕获 WM_SETTINGCHANGE / WM_DISPLAYCHANGE / TaskbarCreated 以无锁标记强制重同步
     unsafe extern "system" fn min_track_subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -4355,6 +4618,18 @@ mod win32_impl {
         uid_subclass: usize,
         _ref_data: usize,
     ) -> LRESULT {
+        let tb_created = taskbar_created_msg_id();
+        if msg == WM_SETTINGCHANGE
+            || msg == WM_DISPLAYCHANGE
+            || (tb_created != 0 && msg == tb_created)
+        {
+            if let Some(mgr) = HOOK_MANAGER.get() {
+                mgr.force_win32_resync.store(true, Ordering::Release);
+                mgr.env_dirty.store(true, Ordering::Release);
+                mgr.wake_monitor();
+            }
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
         match msg {
             WM_GETMINMAXINFO => {
                 let res = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -4474,6 +4749,19 @@ mod win32_impl {
         )
     }
 
+    fn is_transparent_zero_alpha_layered(hwnd: HWND, ex: u32) -> bool {
+        if (ex & WS_EX_LAYERED.0) == 0 {
+            return false;
+        }
+        let mut alpha: u8 = 255;
+        let mut flags = windows::Win32::UI::WindowsAndMessaging::LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        unsafe {
+            GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+                && (flags.0 & LWA_ALPHA.0) != 0
+                && alpha == 0
+        }
+    }
+
     // 检测任务栏右键菜单（Win10 #32768 / Win11 XAML 弹出菜单）或系统壳层弹出面板是否打开
     pub fn is_taskbar_popup_menu_active() -> bool {
         unsafe {
@@ -4539,7 +4827,7 @@ mod win32_impl {
                 }
             }
 
-            // 3. 沿 Z 序顶部轻量扫描可见非穿透的任务栏右键菜单与壳层弹出浮层（排除鼠标悬停 Tooltip）
+            // 3. 沿 Z 序顶部轻量扫描可见非穿透的任务栏右键菜单与壳层弹出浮层（排除鼠标悬停 Tooltip 与未激活 XAML 残留宿主）
             let Ok(mut cur) = GetTopWindow(None) else {
                 return false;
             };
@@ -4558,7 +4846,9 @@ mod win32_impl {
                     GetWindowThreadProcessId(cur, Some(&mut pid));
                     if pid != own_pid {
                         let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
-                        if (ex & WS_EX_TRANSPARENT.0) == 0 {
+                        if (ex & WS_EX_TRANSPARENT.0) == 0
+                            && !is_transparent_zero_alpha_layered(cur, ex)
+                        {
                             let cls = class_name_of(cur);
                             if cls == "#32768" {
                                 if (tb_pid != 0 && pid == tb_pid) || fg_is_taskbar_or_shell {
@@ -4571,7 +4861,15 @@ mod win32_impl {
                                     | "ControlCenterWindow"
                             ) {
                                 if let Some(rc) = get_window_rect_raw(cur.0 as isize) {
-                                    if rc.width() > 24 && rc.height() > 24 {
+                                    if is_active_xaml_taskbar_popup(
+                                        passed_taskbar,
+                                        cur == fg,
+                                        fg_is_taskbar_or_shell,
+                                        rc.width(),
+                                        rc.height(),
+                                        24,
+                                        24,
+                                    ) {
                                         return true;
                                     }
                                 }
@@ -4584,12 +4882,15 @@ mod win32_impl {
                                 && pid == tb_pid
                             {
                                 if let Some(rc) = get_window_rect_raw(cur.0 as isize) {
-                                    if rc.width() > 32
-                                        && rc.height() > 24
-                                        && (cur == fg
-                                            || fg_is_taskbar_or_shell
-                                            || (ex & WS_EX_NOACTIVATE.0) == 0)
-                                    {
+                                    if is_active_xaml_taskbar_popup(
+                                        passed_taskbar,
+                                        cur == fg,
+                                        fg_is_taskbar_or_shell,
+                                        rc.width(),
+                                        rc.height(),
+                                        32,
+                                        24,
+                                    ) {
                                         return true;
                                     }
                                 }
@@ -4686,6 +4987,20 @@ mod win32_impl {
         }
     }
 
+    pub fn is_window_cloaked_by_raw_hwnd(raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        is_window_cloaked_raw(HWND(raw_hwnd as *mut c_void))
+    }
+
+    pub fn is_window_cloaked_by_webview(window: &WebviewWindow) -> bool {
+        let Some(hwnd) = to_win_hwnd(window) else {
+            return false;
+        };
+        is_window_cloaked_raw(hwnd)
+    }
+
     fn has_topmost_style_raw(raw_hwnd: isize) -> bool {
         if raw_hwnd == 0 {
             return false;
@@ -4694,6 +5009,13 @@ mod win32_impl {
             let ex = GetWindowLongPtrW(HWND(raw_hwnd as *mut c_void), GWL_EXSTYLE) as u32;
             (ex & WS_EX_TOPMOST.0) != 0
         }
+    }
+
+    pub fn has_topmost_style_by_webview(window: &WebviewWindow) -> bool {
+        let Some(hwnd) = to_win_hwnd(window) else {
+            return false;
+        };
+        has_topmost_style_raw(hwnd.0 as isize)
     }
 
     // 识别开始菜单、右键菜单、托盘弹出面板与系统截图遮罩，避免歌词窗口抢占其上方 Z 序
@@ -4856,6 +5178,13 @@ mod win32_impl {
         unsafe { IsWindowVisible(hwnd).as_bool() }
     }
 
+    pub fn is_window_visible_by_raw_hwnd(raw_hwnd: isize) -> bool {
+        if raw_hwnd == 0 {
+            return false;
+        }
+        unsafe { IsWindowVisible(HWND(raw_hwnd as *mut c_void)).as_bool() }
+    }
+
     pub fn hide_window_raw(window: &WebviewWindow) {
         let Some(hwnd) = to_win_hwnd(window) else {
             return;
@@ -4877,6 +5206,9 @@ mod win32_impl {
             let tool_bits = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
             if (ex & tool_bits) != tool_bits {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | tool_bits);
+            }
+            if is_window_cloaked_raw(hwnd) {
+                let _ = ShowWindow(hwnd, SW_HIDE);
             }
             if !IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -5149,6 +5481,18 @@ mod win32_impl {
         )
         .map(|v| v == 1)
         .unwrap_or(false)
+    }
+
+    pub fn read_taskbar_size_pref() -> (Option<u32>, Option<u32>) {
+        let size = read_hkcu_dword(
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"),
+            w!("TaskbarSize"),
+        );
+        let small_icons = read_hkcu_dword(
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"),
+            w!("TaskbarSmallIcons"),
+        );
+        (size, small_icons)
     }
 
     fn read_taskbar_widgets_pref() -> bool {
@@ -6280,5 +6624,79 @@ mod tests {
         assert!(!rt.state.visibility_exiting);
         assert!(!rt.state.effective_visible);
         assert!(rt.visibility_exit_deadline.is_none());
+    }
+
+    #[test]
+    fn taskbar_thickness_change_bypasses_slot_hysteresis() {
+        let tb_default = PhysicalRect {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        let slot_default = PhysicalRect {
+            left: 828,
+            top: 1032,
+            right: 1092,
+            bottom: 1080,
+        };
+        let probe_same_tb = make_probe(
+            TaskbarEdge::Bottom,
+            tb_default,
+            Some(PhysicalRect {
+                left: 832,
+                top: 1032,
+                right: 1096,
+                bottom: 1080,
+            }),
+            264.0,
+            false,
+        );
+        assert!(should_reuse_anchored_slot(
+            tb_default,
+            TaskbarEdge::Bottom,
+            slot_default,
+            &probe_same_tb,
+            probe_same_tb.slot_rect.unwrap(),
+        ));
+
+        // 水平任务栏从默认 (48px) 切换为小任务栏 (40px)：横轴厚度变化 <= 8px 时绝不可复用旧槽位
+        let tb_small = PhysicalRect {
+            left: 0,
+            top: 1040,
+            right: 1920,
+            bottom: 1080,
+        };
+        let slot_small = PhysicalRect {
+            left: 828,
+            top: 1040,
+            right: 1092,
+            bottom: 1080,
+        };
+        let probe_small = make_probe(
+            TaskbarEdge::Bottom,
+            tb_small,
+            Some(slot_small),
+            264.0,
+            false,
+        );
+        assert!(!should_reuse_anchored_slot(
+            tb_default,
+            TaskbarEdge::Bottom,
+            slot_default,
+            &probe_small,
+            slot_small,
+        ));
+    }
+
+    #[test]
+    fn inactive_xaml_host_is_not_treated_as_taskbar_popup() {
+        // 即使窗口尺寸够大且在 Shell_TrayWnd 之上，只要既不是前台也不是壳层前景态，就不得判定为弹出菜单
+        assert!(!is_active_xaml_taskbar_popup(false, false, false, 320, 400, 32, 24));
+        // 在任务栏 Z 序下方时也不得判定为弹出菜单
+        assert!(!is_active_xaml_taskbar_popup(true, true, true, 320, 400, 32, 24));
+        // 真正作为前景或在任务栏前景态且位于任务栏之上时判定为弹出菜单
+        assert!(is_active_xaml_taskbar_popup(false, true, false, 320, 400, 32, 24));
+        assert!(is_active_xaml_taskbar_popup(false, false, true, 320, 400, 32, 24));
     }
 }

@@ -4,7 +4,6 @@ import { AnimatePresence, motion, useMotionValue, animate } from "framer-motion"
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/useSettingsStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import {
-  AppRuntimeInfo,
   AudioBackendType,
   FileAssociationStatus,
   GlobalHotkeyConfig,
@@ -13,6 +12,7 @@ import {
   HotkeyConfig,
   ThemeMode,
 } from "../../types/settings";
+import { AboutSettingsTab } from "./AboutSettingsTab";
 import { MonitoredFolder } from "../../types/library";
 import { UnifiedStageModal, QuartzSwitch, QuartzSlider, useModalEntered } from "./UnifiedStageModal";
 import { toast } from "../../stores/useToastStore";
@@ -30,17 +30,11 @@ const ALL_ASSOC_EXTENSIONS = ["flac", "wav", "mp3", "ogg", "cue"] as const;
 
 // 模块级首帧预热缓存：打开面板或切页前即持有一份已知快照，避免异步回填引起页面高度跳变
 let cachedMonitoredFolders: MonitoredFolder[] = [];
-let cachedRuntimeInfo: AppRuntimeInfo | null = null;
 let cachedFileAssocStatus: FileAssociationStatus | null = null;
 try {
   invoke<MonitoredFolder[]>("get_monitored_folders")
     .then((list) => {
       cachedMonitoredFolders = list;
-    })
-    .catch(() => {});
-  invoke<AppRuntimeInfo>("get_app_runtime_info")
-    .then((info) => {
-      cachedRuntimeInfo = info;
     })
     .catch(() => {});
   invoke<FileAssociationStatus>("get_file_association_status")
@@ -515,21 +509,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const [folders, setFolders] = useState<MonitoredFolder[]>(cachedMonitoredFolders);
   const [rescanningFolder, setRescanningFolder] = useState<string | null>(null);
-  const [runtimeInfo, setRuntimeInfo] = useState<AppRuntimeInfo | null>(cachedRuntimeInfo);
   const [fileAssocStatus, setFileAssocStatus] = useState<FileAssociationStatus | null>(
     cachedFileAssocStatus
   );
   const [isSettingDefaultApp, setIsSettingDefaultApp] = useState(false);
-
-  const fetchRuntimeInfo = useCallback(async () => {
-    try {
-      const info = await invoke<AppRuntimeInfo>("get_app_runtime_info");
-      cachedRuntimeInfo = info;
-      setRuntimeInfo(info);
-    } catch (err) {
-      console.error("获取运行时信息失败:", err);
-    }
-  }, []);
 
   const fetchFileAssocStatus = useCallback(async () => {
     try {
@@ -552,15 +535,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       return () => {
         window.removeEventListener("focus", fetchFileAssocStatus);
       };
-    } else if (activeTab === "about") {
-      fetchRuntimeInfo();
     }
   }, [
     activeTab,
     refreshGlobalHotkeyStatus,
     fetchAudioDevices,
     fetchFileAssocStatus,
-    fetchRuntimeInfo,
   ]);
 
   const isRecordingWindow = recordingTarget?.scope === "window";
@@ -2376,34 +2356,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </div>
             )}
 
-            {activeTab === "about" && (
-              <div
-                key="tab-about"
-                className="min-h-full flex flex-col items-center justify-center py-6 text-center"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-slate-900/[0.035] dark:bg-white/[0.06] border border-slate-900/[0.09] dark:border-white/[0.10] flex items-center justify-center shadow-[0_4px_16px_-4px_rgba(15,23,42,0.08)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.45)]">
-                  <img
-                    src="/rondo-icon.png"
-                    alt="Rondo"
-                    className="w-11 h-11 object-contain"
-                  />
-                </div>
-                <div className="flex items-center justify-center gap-2 mt-4">
-                  <span className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9] tracking-tight">
-                    Rondo
-                  </span>
-                  <span className="quartz-badge px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:text-[#E2E8F0]">
-                    v{runtimeInfo?.version ?? "3.0.0"}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-1.5">
-                  简洁纯粹的本地无损音乐播放器
-                </p>
-                <p className="text-[11px] text-slate-400 dark:text-[#64748B] mt-3">
-                  支持 FLAC · WAV · MP3 · OGG · CUE
-                </p>
-              </div>
-            )}
+            {activeTab === "about" && <AboutSettingsTab />}
               </motion.div>
             </AnimatePresence>
           </div>

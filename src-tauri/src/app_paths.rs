@@ -1,16 +1,5 @@
 use std::path::{Path, PathBuf};
-use serde::Serialize;
 use tauri::Manager;
-
-/// 前端展示用的运行时路径与模式信息快照。
-#[derive(Clone, Debug, Serialize)]
-pub struct AppRuntimeInfo {
-    pub version: String,
-    pub is_portable: bool,
-    pub data_dir: String,
-    pub webview_dir: String,
-    pub exe_path: String,
-}
 
 /// 统一的应用路径解析结果（按便携模式 / 安装模式隔离业务数据与 WebView2 缓存）。
 #[derive(Clone, Debug)]

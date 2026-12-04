@@ -5,7 +5,7 @@
   "identifier": "com.rondo.player",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://127.0.0.1:1420",
+    "devUrl": "http://127.0.0.1:14200",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
@@ -18,6 +18,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "SansSugar",
+    "copyright": "Copyright (C) SansSugar · Licensed under GNU GPL v3.0",
+    "license": "GPL-3.0",
+    "shortDescription": "Rondo 本地无损音乐播放器",
+    "category": "Music",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -29,9 +34,18 @@
         "type": "downloadBootstrapper"
       },
       "nsis": {
+        "template": "nsis/installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "nsis/sidebar.bmp",
         "installMode": "both",
         "languages": ["SimpChinese", "English"],
-        "displayLanguageSelector": false
+        "customLanguageFiles": {
+          "SimpChinese": "nsis/SimpChinese.nsh",
+          "English": "nsis/English.nsh"
+        },
+        "displayLanguageSelector": false,
+        "installerHooks": "nsis/hooks.nsh"
       }
     }
   }
