@@ -2333,7 +2333,7 @@ impl LyricWindowManager {
             Some(TaskbarEdge::Left) => {
                 let tb_w = (TOOLBAR_HEIGHT_DP * scale).round() as i32;
                 let tb_h = (TOOLBAR_CAPSULE_WIDTH_DP * scale).round() as i32;
-                let tb_x = lx + lw;
+                let tb_x = (lx + lw).min(bounds.right - 4 - tb_w);
                 let center_y = ly + lh / 2;
                 let max_y = (bounds.bottom - 4 - tb_h).max(bounds.top + 4);
                 let tb_y = (center_y - tb_h / 2).clamp(bounds.top + 4, max_y);
@@ -2342,7 +2342,7 @@ impl LyricWindowManager {
             Some(TaskbarEdge::Right) => {
                 let tb_w = (TOOLBAR_HEIGHT_DP * scale).round() as i32;
                 let tb_h = (TOOLBAR_CAPSULE_WIDTH_DP * scale).round() as i32;
-                let tb_x = lx - tb_w;
+                let tb_x = (lx - tb_w).max(bounds.left + 4);
                 let center_y = ly + lh / 2;
                 let max_y = (bounds.bottom - 4 - tb_h).max(bounds.top + 4);
                 let tb_y = (center_y - tb_h / 2).clamp(bounds.top + 4, max_y);
@@ -3477,10 +3477,11 @@ impl LyricWindowManager {
                     let hit_h = ((visual_len_dp * scale).round() as i32).min(r.height());
                     let center_y = r.top + r.height() / 2;
                     let half_h = hit_h / 2;
+                    let hit_w = ((TOOLBAR_HEIGHT_DP * scale).round() as i32).min(r.width());
                     let (left, right) = if toolbar_side == "right" {
-                        (r.left, r.right - pad_edge)
+                        (r.left, (r.left + hit_w - pad_edge).max(r.left + 1))
                     } else {
-                        (r.left + pad_edge, r.right)
+                        ((r.right - hit_w + pad_edge).min(r.right - 1), r.right)
                     };
                     PhysicalRect {
                         left,
@@ -3968,7 +3969,7 @@ mod win32_impl {
     use std::sync::OnceLock;
     use tauri::{AppHandle, WebviewWindow};
     use windows::core::{w, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
         DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -3997,8 +3998,9 @@ mod win32_impl {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::Shell::{
-        SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABM_GETTASKBARPOS,
-        ABS_AUTOHIDE, APPBARDATA, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        DefSubclassProc, RemoveWindowSubclass, SHAppBarMessage, SHQueryUserNotificationState,
+        SetWindowSubclass, ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
+        QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -4007,10 +4009,12 @@ mod win32_impl {
         SetWindowPos, ShowWindow, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER,
         EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
         GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE,
-        GW_HWNDNEXT, HWND_NOTOPMOST, HWND_TOPMOST, OBJID_WINDOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT,
-        WINEVENT_SKIPOWNPROCESS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        GW_HWNDNEXT, HWND_NOTOPMOST, HWND_TOPMOST, MINMAXINFO, OBJID_WINDOW, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETMINMAXINFO, WM_NCDESTROY, WS_CAPTION,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_THICKFRAME,
     };
 
     static HOOK_MANAGER: OnceLock<LyricWindowManager> = OnceLock::new();
@@ -4245,7 +4249,26 @@ mod win32_impl {
             flags |= SWP_NOZORDER;
             HWND::default()
         };
-        unsafe { SetWindowPos(hwnd, insert_after, x, y, w, h, flags).is_ok() }
+        let ok = unsafe { SetWindowPos(hwnd, insert_after, x, y, w, h, flags).is_ok() };
+        #[cfg(debug_assertions)]
+        if ok && (flags & SWP_NOSIZE).0 == 0 {
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rc).is_ok() } {
+                let actual_w = rc.right - rc.left;
+                let actual_h = rc.bottom - rc.top;
+                if actual_w != w || actual_h != h {
+                    tracing::warn!(
+                        label = window.label(),
+                        target_w = w,
+                        target_h = h,
+                        actual_w,
+                        actual_h,
+                        "SetWindowPos 实际尺寸与目标尺寸不一致（可能被系统最小尺寸钳位）"
+                    );
+                }
+            }
+        }
+        ok
     }
 
     pub fn move_hwnd_no_zorder(raw_hwnd: isize, x: i32, y: i32) {
@@ -4321,16 +4344,63 @@ mod win32_impl {
         }
     }
 
-    // 首次初始化窗口扩展样式（WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE）并禁用 DWM 显隐过渡动画
+    const MIN_TRACK_SUBCLASS_ID: usize = 0x524F_4E44;
+
+    // 覆写 WM_GETMINMAXINFO 的 ptMinTrackSize，防止竖向任务栏下的窄窗口被 Win32 SM_CXMINTRACK 强行拉宽
+    unsafe extern "system" fn min_track_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        uid_subclass: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        match msg {
+            WM_GETMINMAXINFO => {
+                let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                if lparam.0 != 0 {
+                    let mmi = lparam.0 as *mut MINMAXINFO;
+                    (*mmi).ptMinTrackSize = POINT { x: 1, y: 1 };
+                }
+                let _ = res;
+                LRESULT(0)
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(min_track_subclass_proc), uid_subclass);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    // 首次初始化纯无边框 WS_POPUP 与工具窗扩展样式、解除最小跟踪尺寸限制并禁用 DWM 显隐过渡动画
     pub fn init_tool_noactivate_style_once(window: &WebviewWindow) -> isize {
         let Some(hwnd) = to_win_hwnd(window) else {
             return 0;
         };
         unsafe {
+            let mut frame_changed = false;
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let strip_style = (WS_CAPTION.0
+                | WS_THICKFRAME.0
+                | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0
+                | WS_SYSMENU.0) as isize;
+            let add_style = (WS_POPUP.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0) as isize;
+            let next_style = (style & !strip_style) | add_style;
+            if next_style != style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, next_style);
+                frame_changed = true;
+            }
+
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let desired = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
             if (ex & desired) != desired {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | desired);
+                frame_changed = true;
+            }
+
+            if frame_changed {
                 let _ = SetWindowPos(
                     hwnd,
                     None,
@@ -4341,6 +4411,14 @@ mod win32_impl {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
+
+            let _ = SetWindowSubclass(
+                hwnd,
+                Some(min_track_subclass_proc),
+                MIN_TRACK_SUBCLASS_ID,
+                0,
+            );
+
             let disable_transitions = BOOL(1);
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -4806,7 +4884,8 @@ mod win32_impl {
         }
     }
 
-    // 纯 Win32 切换鼠标穿透扩展样式，仅开关 WS_EX_TRANSPARENT 并保留 WS_EX_LAYERED / WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+    // 纯 Win32 切换鼠标穿透扩展样式：同步开关 WS_EX_TRANSPARENT | WS_EX_LAYERED（与 tao 保持一致）。
+    // 若取消穿透时残留 WS_EX_LAYERED，窗口从横向 236×44 变为竖向 44×236 后，分层命中表面会滞留在旧高度导致下方按钮穿透至桌面。
     pub fn set_ignore_cursor_events_raw(window: &WebviewWindow, ignore: bool) {
         let Some(hwnd) = to_win_hwnd(window) else {
             return;
@@ -4814,10 +4893,11 @@ mod win32_impl {
         unsafe {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let tool_bits = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+            let ignore_bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
             let desired = if ignore {
-                ex | tool_bits | (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize
+                ex | tool_bits | ignore_bits
             } else {
-                (ex | tool_bits) & !(WS_EX_TRANSPARENT.0 as isize)
+                (ex | tool_bits) & !ignore_bits
             };
             if desired != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);

@@ -23,6 +23,7 @@ import {
   resolveTaskbarLyricSegment,
 } from "../utils/lyricUtils";
 import {
+  clearLyricMeasureCache,
   LYRIC_SERIF_FONT_FAMILY,
   LyricMeasureOptions,
   measureLyricTextWidth,
@@ -366,6 +367,23 @@ export const DesktopLyricWindow: React.FC = () => {
     )
   );
   const [overflowPx, setOverflowPx] = useState<number>(0);
+  const [fontVersion, setFontVersion] = useState(0);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || !("fonts" in document)) return;
+    let disposed = false;
+    const handleFontsReady = () => {
+      if (disposed) return;
+      clearLyricMeasureCache();
+      setFontVersion((v) => v + 1);
+    };
+    document.fonts.ready.then(handleFontsReady).catch(() => {});
+    document.fonts.addEventListener("loadingdone", handleFontsReady);
+    return () => {
+      disposed = true;
+      document.fonts.removeEventListener("loadingdone", handleFontsReady);
+    };
+  }, []);
 
   // 按 itemKey 隔离 DOM 引用，防止 AnimatePresence 退场旧句卸载时清空新句 ref
   const highlightRefsMap = useRef<Map<string, HTMLSpanElement>>(new Map());
@@ -715,6 +733,7 @@ export const DesktopLyricWindow: React.FC = () => {
     winState.slotWidthLogical,
     winState.slotHeightLogical,
     effectiveTaskbarFontSize,
+    fontVersion,
   ]);
 
   // 同步主行遮罩进度、溢出宽度与平移量，供 useLayoutEffect 与 ref 异步挂载回调共用
@@ -829,6 +848,7 @@ export const DesktopLyricWindow: React.FC = () => {
     winState.slotWidthLogical,
     winState.slotHeightLogical,
     effectiveTaskbarFontSize,
+    fontVersion,
   ]);
 
   useLayoutEffect(() => {
@@ -844,6 +864,7 @@ export const DesktopLyricWindow: React.FC = () => {
     effectiveTaskbarFontSize,
     effectiveDesktopFontSize,
     desktopDisplayScale,
+    fontVersion,
   ]);
 
   const clearDragHoldTimer = () => {
@@ -1012,6 +1033,7 @@ export const DesktopLyricWindow: React.FC = () => {
     fallbackIdleSub,
     effectiveDesktopFontSize,
     desktopDisplayScale,
+    fontVersion,
   ]);
 
   const dragBoxHeight = Math.min(
