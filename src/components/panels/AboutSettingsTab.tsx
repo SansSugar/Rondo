@@ -7,7 +7,7 @@ import { useTranslation } from "../../i18n";
 
 const GITHUB_REPO_URL = "https://github.com/SansSugar/Rondo";
 const GITHUB_ISSUES_URL = "https://github.com/SansSugar/Rondo/issues";
-const GITHUB_LICENSE_URL = "https://github.com/SansSugar/Rondo/blob/main/LICENSE";
+const GITHUB_LICENSE_URL = "https://github.com/SansSugar/Rondo/blob/master/LICENSE";
 const AUTHOR_ID = "SansSugar";
 
 const THIRD_PARTY_ACKNOWLEDGMENTS = [
