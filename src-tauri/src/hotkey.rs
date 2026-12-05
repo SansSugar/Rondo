@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use crate::config::GlobalHotkeyConfig;
+use crate::locale::{format_i18n, format_i18n_param};
 
 /// 单项系统全局热键注册状态。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,23 +25,12 @@ pub struct GlobalHotkeyProbeResult {
     pub reason: Option<String>,
 }
 
-fn action_display_name(action: &str) -> &'static str {
-    match action {
-        "playPause" => "播放 / 暂停",
-        "previous" => "上一曲",
-        "next" => "下一曲",
-        "volumeUp" => "音量增加",
-        "volumeDown" => "音量减少",
-        _ => "其他热键",
-    }
-}
-
 /// 将标准按键组合字符串（如 `"Ctrl + Alt + Space"`）解析为 Win32 `(modifiers_bits, vk)`。
 /// 当主键为非功能键/非媒体键时，强制要求至少包含 `Ctrl`、`Alt` 或 `Shift` 修饰键。
 pub fn parse_hotkey_combo(combo: &str) -> Result<(u32, u32), String> {
     let trimmed = combo.trim();
     if trimmed.is_empty() {
-        return Err("热键组合不能为空".to_string());
+        return Err(format_i18n("hotkeyEmpty"));
     }
 
     const MOD_ALT_BIT: u32 = 0x0001;
@@ -54,7 +44,7 @@ pub fn parse_hotkey_combo(combo: &str) -> Result<(u32, u32), String> {
     for raw_part in trimmed.split('+') {
         let part = raw_part.trim();
         if part.is_empty() {
-            return Err(format!("无效的热键格式: {combo}"));
+            return Err(format_i18n_param("hotkeyInvalidFormat", "detail", combo));
         }
         if part.eq_ignore_ascii_case("Ctrl") || part.eq_ignore_ascii_case("Control") {
             mods |= MOD_CTRL_BIT;
@@ -63,17 +53,17 @@ pub fn parse_hotkey_combo(combo: &str) -> Result<(u32, u32), String> {
         } else if part.eq_ignore_ascii_case("Shift") {
             mods |= MOD_SHIFT_BIT;
         } else if main_key.is_some() {
-            return Err(format!("热键包含多个主键: {combo}"));
+            return Err(format_i18n_param("hotkeyMultipleMain", "detail", combo));
         } else {
             main_key = Some(part);
         }
     }
 
-    let key = main_key.ok_or_else(|| format!("缺少主键: {combo}"))?;
+    let key = main_key.ok_or_else(|| format_i18n_param("hotkeyMissingMain", "detail", combo))?;
     let (vk, allow_without_mod) = parse_main_key_vk(key)?;
 
     if mods == 0 && !allow_without_mod {
-        return Err("全局热键须包含 Ctrl / Alt / Shift 修饰键".to_string());
+        return Err(format_i18n("hotkeyNeedModifier"));
     }
 
     Ok((mods | MOD_NOREPEAT_BIT, vk))
@@ -110,7 +100,7 @@ fn parse_main_key_vk(key: &str) -> Result<(u32, bool), String> {
         "MEDIANEXTTRACK" => Ok((0xB0, true)),
         "MEDIAPREVTRACK" => Ok((0xB1, true)),
         "MEDIASTOP" => Ok((0xB2, true)),
-        _ => Err(format!("不支持的按键名: {key}")),
+        _ => Err(format_i18n_param("hotkeyUnsupportedKey", "detail", key)),
     }
 }
 
@@ -149,9 +139,12 @@ mod imp {
     fn classify_register_hotkey_error(err: &windows::core::Error) -> (bool, String) {
         let code = err.code().0 as u32;
         if (code & 0xFFFF) == WIN32_ERROR_HOTKEY_ALREADY_REGISTERED {
-            (true, "该组合键已被 Windows 或其他应用占用".to_string())
+            (true, format_i18n("hotkeyOccupied"))
         } else {
-            (false, format!("系统注册失败 (错误码 0x{code:08X})"))
+            (
+                false,
+                format_i18n_param("hotkeyRegisterFailed", "detail", &format!("0x{code:08X}")),
+            )
         }
     }
 
@@ -333,7 +326,7 @@ mod imp {
                     combo: trimmed,
                     available: false,
                     conflict: false,
-                    reason: Some("热键服务已停止".to_string()),
+                    reason: Some(format_i18n("hotkeyServiceStopped")),
                 };
             }
             let (ack_tx, ack_rx) = mpsc::channel();
@@ -350,7 +343,7 @@ mod imp {
                     combo: trimmed,
                     available: false,
                     conflict: false,
-                    reason: Some("热键检测超时，请稍后重试".to_string()),
+                    reason: Some(format_i18n("hotkeyProbeTimeout")),
                 })
         }
 
@@ -494,7 +487,7 @@ mod imp {
                             combo: trimmed.to_string(),
                             registered: false,
                             conflict: true,
-                            error: Some(format!("与「{}」热键重复", action_display_name(prev_action))),
+                            error: Some(format_i18n_param("hotkeyDuplicate", "action", prev_action)),
                         });
                         continue;
                     }

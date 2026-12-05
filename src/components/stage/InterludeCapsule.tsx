@@ -1,6 +1,7 @@
 import React from "react";
 import { motion } from "framer-motion";
 import type { BackdropTone } from "../../utils/lyricUtils";
+import { useTranslation } from "../../i18n";
 
 export interface InterludeCapsuleProps {
   label: string;
@@ -55,8 +56,10 @@ export const InterludeCapsule: React.FC<InterludeCapsuleProps> = ({
   vertical = false,
   className = "",
 }) => {
+  const { t } = useTranslation();
   const displayRemainSec = Math.max(1, remainSec).toString().padStart(2, "0");
   const isDark = tone === "dark";
+  const hasCjkLabel = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(label);
 
   const glassStyle: React.CSSProperties = isDark
     ? {
@@ -91,7 +94,10 @@ export const InterludeCapsule: React.FC<InterludeCapsuleProps> = ({
           ? "h-[24px] px-2.5 gap-1.5"
           : "h-[26px] px-3 gap-2"
       } ${className}`}
-      aria-label={`${label || "间奏"} 剩余 ${displayRemainSec} 秒`}
+      aria-label={t("lyrics.interludeAria", {
+        label: label || t("lyrics.interludeGap"),
+        sec: displayRemainSec,
+      })}
     >
       <div className="absolute inset-0 rounded-full z-0 pointer-events-none" style={glassStyle} />
 
@@ -101,7 +107,10 @@ export const InterludeCapsule: React.FC<InterludeCapsuleProps> = ({
         } ${isDark ? "text-slate-100" : "text-slate-700"}`}
         style={
           vertical
-            ? { writingMode: "vertical-rl", textOrientation: "upright" }
+            ? {
+                writingMode: "vertical-rl",
+                textOrientation: hasCjkLabel ? "upright" : "mixed",
+              }
             : undefined
         }
       >

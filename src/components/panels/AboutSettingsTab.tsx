@@ -3,6 +3,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
 import { UpdateCheckResult, UpdateDownloadProgress } from "../../types/settings";
 import { toast } from "../../stores/useToastStore";
+import { useTranslation } from "../../i18n";
 
 const GITHUB_REPO_URL = "https://github.com/SansSugar/Rondo";
 const GITHUB_ISSUES_URL = "https://github.com/SansSugar/Rondo/issues";
@@ -43,6 +44,7 @@ function formatDateLabel(iso: string | null | undefined): string {
 export const AboutSettingsTab: React.FC = () => {
   const [appVersion, setAppVersion] = useState<string>("3.0.0");
   const [discTurns, setDiscTurns] = useState(0);
+  const { t, formatBackendMessage } = useTranslation();
 
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
@@ -65,9 +67,9 @@ export const AboutSettingsTab: React.FC = () => {
     try {
       await invoke("open_external_url", { url });
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "无法打开链接");
+      toast.error(formatBackendMessage(err, "settings.about.toastOpenLinkFailed"));
     }
-  }, []);
+  }, [formatBackendMessage]);
 
   const handleCheckUpdates = useCallback(async () => {
     if (isCheckingUpdate || isInstalling) return;
@@ -80,18 +82,18 @@ export const AboutSettingsTab: React.FC = () => {
         setAppVersion(result.current_version);
       }
       if (result.status === "latest") {
-        toast.success(`当前已是最新版本 v${result.current_version}`);
+        toast.success(t("settings.about.upToDate", { version: result.current_version }));
       } else if (result.status === "update_available") {
-        toast.info(`发现新版本 v${result.latest_version ?? ""}`);
+        toast.info(t("settings.about.updateAvailable", { version: result.latest_version ?? "" }));
       }
     } catch (err) {
-      const msg = typeof err === "string" ? err : "检查更新失败，请稍后重试";
+      const msg = formatBackendMessage(err, "settings.about.toastCheckFailed");
       setUpdateError(msg);
       toast.error(msg);
     } finally {
       setIsCheckingUpdate(false);
     }
-  }, [isCheckingUpdate, isInstalling]);
+  }, [isCheckingUpdate, isInstalling, t, formatBackendMessage]);
 
   const handleInstallUpdate = useCallback(async () => {
     if (!updateResult?.download_url || !updateResult.asset_name || isInstalling) return;
@@ -118,30 +120,30 @@ export const AboutSettingsTab: React.FC = () => {
         onProgress: channel,
       });
     } catch (err) {
-      const msg = typeof err === "string" ? err : "安装更新失败";
+      const msg = formatBackendMessage(err, "settings.about.toastInstallFailed");
       setUpdateError(msg);
       setIsInstalling(false);
       setDownloadProgress(null);
       toast.error(msg);
     }
-  }, [isInstalling, updateResult]);
+  }, [isInstalling, updateResult, formatBackendMessage]);
 
   const hasAvailableUpdate = updateResult?.status === "update_available";
 
   const progressStageText = (() => {
     if (!downloadProgress) return "";
-    if (downloadProgress.stage === "verifying") return "正在校验安装包完整性...";
-    if (downloadProgress.stage === "installing") return "正在准备重启并完成更新...";
+    if (downloadProgress.stage === "verifying") return t("settings.about.progressVerifying");
+    if (downloadProgress.stage === "installing") return t("settings.about.progressInstalling");
     const pct = downloadProgress.percent;
     const loaded = formatBytes(downloadProgress.downloaded_bytes);
     const total = formatBytes(downloadProgress.total_bytes);
     if (pct !== null && total) {
-      return `正在下载更新 · ${pct}% (${loaded} / ${total})`;
+      return t("settings.about.progressDownloadingFull", { percent: pct, loaded, total });
     }
     if (loaded) {
-      return `正在下载更新 · ${loaded}`;
+      return t("settings.about.progressDownloadingPartial", { loaded });
     }
-    return "正在连接下载...";
+    return t("settings.about.progressConnecting");
   })();
 
   return (
@@ -181,10 +183,10 @@ export const AboutSettingsTab: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-1 truncate">
-                简洁纯粹的本地无损音乐播放器
+                {t("settings.about.tagline")}
               </p>
               <p className="text-[11px] text-slate-400 dark:text-[#64748B] mt-0.5">
-                作者：{AUTHOR_ID}
+                {t("settings.about.author", { author: AUTHOR_ID })}
               </p>
             </div>
           </div>
@@ -218,7 +220,7 @@ export const AboutSettingsTab: React.FC = () => {
               <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
               <path d="M16 21h5v-5" />
             </svg>
-            <span>{isCheckingUpdate ? "正在检查..." : "检查更新"}</span>
+            <span>{isCheckingUpdate ? t("settings.about.checkingUpdates") : t("settings.about.checkUpdates")}</span>
           </button>
         </div>
 
@@ -239,12 +241,12 @@ export const AboutSettingsTab: React.FC = () => {
                     <span className="text-[11.5px] text-red-600 dark:text-red-400">
                       {updateError}
                     </span>
-                    <button
+                      <button
                       type="button"
                       onClick={() => openExternal(`${GITHUB_REPO_URL}/releases`)}
                       className="quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0"
                     >
-                      前往 Releases
+                      {t("settings.about.goReleases")}
                     </button>
                   </div>
                 ) : updateResult?.status === "update_available" ? (
@@ -253,7 +255,7 @@ export const AboutSettingsTab: React.FC = () => {
                       <div className="flex flex-col gap-0.5 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] tabular-nums">
-                            发现新版本 v{updateResult.latest_version}
+                            {t("settings.about.updateAvailable", { version: updateResult.latest_version ?? "" })}
                           </span>
                           {updateResult.asset_size ? (
                             <span className="quartz-badge px-1.5 py-0.5 text-[10.5px] font-medium text-slate-600 dark:text-[#CBD5E1] tabular-nums">
@@ -280,7 +282,7 @@ export const AboutSettingsTab: React.FC = () => {
                           disabled={isInstalling}
                           className="quartz-btn quartz-btn-sm quartz-btn-primary shrink-0 px-3"
                         >
-                          {isInstalling ? "正在更新..." : "立即更新并重启"}
+                          {isInstalling ? t("settings.about.updating") : t("settings.about.updateAndRestart")}
                         </button>
                       ) : (
                         <button
@@ -290,7 +292,7 @@ export const AboutSettingsTab: React.FC = () => {
                           }
                           className="quartz-btn quartz-btn-sm quartz-btn-primary shrink-0 px-3"
                         >
-                          前往下载
+                          {t("settings.about.goDownload")}
                         </button>
                       )}
                     </div>
@@ -323,27 +325,29 @@ export const AboutSettingsTab: React.FC = () => {
                 ) : updateResult?.status === "repo_unavailable" ? (
                   <div className="quartz-well rounded-[10px] px-3.5 py-2.5 flex items-center justify-between gap-3">
                     <span className="text-[11.5px] text-slate-600 dark:text-[#94A3B8]">
-                      {updateResult.message || "暂未获取到公开发布版本"}
+                      {updateResult.message
+                        ? formatBackendMessage(updateResult.message, "settings.about.repoUnavailableFallback")
+                        : t("settings.about.repoUnavailableFallback")}
                     </span>
                     <button
                       type="button"
                       onClick={() => openExternal(`${GITHUB_REPO_URL}/releases`)}
                       className="quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0"
                     >
-                      打开发布页
+                      {t("settings.about.openReleases")}
                     </button>
                   </div>
                 ) : updateResult?.status === "latest" ? (
                   <div className="quartz-well rounded-[10px] px-3.5 py-2 flex items-center justify-between gap-3">
                     <span className="text-[11.5px] text-slate-600 dark:text-[#94A3B8] tabular-nums">
-                      当前已是最新版本 v{updateResult.current_version}
+                      {t("settings.about.upToDate", { version: updateResult.current_version })}
                     </span>
                     <button
                       type="button"
                       onClick={() => openExternal(`${GITHUB_REPO_URL}/releases`)}
                       className="quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0"
                     >
-                      版本历史
+                      {t("settings.about.changelog")}
                     </button>
                   </div>
                 ) : null}
@@ -356,7 +360,7 @@ export const AboutSettingsTab: React.FC = () => {
       {/* 开源与社区 */}
       <div className="flex flex-col gap-2">
         <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-          开源与许可
+          {t("settings.about.openSourceHeading")}
         </h4>
 
         <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
@@ -375,7 +379,7 @@ export const AboutSettingsTab: React.FC = () => {
               </div>
               <div className="flex flex-col min-w-0">
                 <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                  GitHub 开源仓库
+                  {t("settings.about.githubRepo")}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-[#94A3B8] truncate">
                   github.com/SansSugar/Rondo
@@ -413,7 +417,7 @@ export const AboutSettingsTab: React.FC = () => {
               </div>
               <div className="flex flex-col min-w-0">
                 <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                  问题反馈与建议
+                  {t("settings.about.issuesFeedback")}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-[#94A3B8] truncate">
                   github.com/SansSugar/Rondo/issues
@@ -451,7 +455,7 @@ export const AboutSettingsTab: React.FC = () => {
                   </svg>
                 </div>
                 <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                  开源协议 · GNU GPL v3.0
+                  {t("settings.about.licenseTitle")}
                 </span>
               </div>
 
@@ -485,7 +489,9 @@ export const AboutSettingsTab: React.FC = () => {
                   <div className="px-3.5 pb-3.5 pt-1">
                     <div className="quartz-well rounded-[10px] p-3.5 flex flex-col gap-2.5">
                       <p className="text-[11.5px] leading-relaxed text-slate-600 dark:text-[#CBD5E1]">
-                        Rondo 是基于 <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">GNU General Public License v3.0</span> 发布的自由开源软件。你可以自由运行、研究、修改并重新分发本软件；若公开发布修改后的衍生版本，须同样以 GPL-3.0 协议开放源代码并保留原作者署名与许可声明。
+                        {t("settings.about.licenseBodyPrefix")}
+                        <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">GNU General Public License v3.0</span>
+                        {t("settings.about.licenseBodySuffix")}
                       </p>
                       <div className="flex items-center justify-end">
                         <button
@@ -493,7 +499,7 @@ export const AboutSettingsTab: React.FC = () => {
                           onClick={() => openExternal(GITHUB_LICENSE_URL)}
                           className="quartz-btn quartz-btn-sm quartz-btn-secondary"
                         >
-                          查看完整 LICENSE
+                          {t("settings.about.viewFullLicense")}
                         </button>
                       </div>
                     </div>
@@ -517,7 +523,7 @@ export const AboutSettingsTab: React.FC = () => {
                   </svg>
                 </div>
                 <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                  第三方开源致谢
+                  {t("settings.about.acknowledgments")}
                 </span>
               </div>
 

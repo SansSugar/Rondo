@@ -27,7 +27,15 @@ import { LyricsStage } from "../components/stage/LyricsStage";
 import { ErrorBoundary } from "../components/common/ErrorBoundary";
 import { ToastContainer } from "../components/common/ToastContainer";
 import { ScrollFadeText } from "../components/common/ScrollFadeText";
-import { getRandomPoetry, getRandomIdlePoeticTheme, IDLE_THEME_STORAGE_KEY, IdlePoeticTheme, PoetryQuote } from "../utils/poetryQuotes";
+import {
+  getIdlePoeticThemeAt,
+  getPoetryQuoteAt,
+  getRandomIdleThemeIndex,
+  getRandomPoetryIndex,
+  IDLE_THEME_INDEX_STORAGE_KEY,
+  IDLE_THEME_STORAGE_KEY,
+} from "../utils/poetryQuotes";
+import { localizeTrackMetaField, translate, useSyncBackendLocale, useTranslation } from "../i18n";
 import { extractPaletteFromImage, AmbientPalette, DEFAULT_AMBIENT_PALETTE } from "../utils/colorExtractor";
 import { useResolvedTheme } from "../utils/theme";
 import {
@@ -57,10 +65,10 @@ type IslandAction =
 
 const PANEL_META_MAP: Record<
   IslandPanelId,
-  { title: string; icon: React.ReactNode; renderHeaderRightExtra?: () => React.ReactNode }
+  { titleKey: "panels.library" | "panels.eq" | "panels.settings"; icon: React.ReactNode; renderHeaderRightExtra?: () => React.ReactNode }
 > = {
   library: {
-    title: "音乐库",
+    titleKey: "panels.library",
     icon: (
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <circle cx="12" cy="12" r="10" />
@@ -71,7 +79,7 @@ const PANEL_META_MAP: Record<
     renderHeaderRightExtra: () => <LibraryHeaderControls />,
   },
   eq: {
-    title: "均衡器",
+    titleKey: "panels.eq",
     icon: (
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
@@ -82,7 +90,7 @@ const PANEL_META_MAP: Record<
     ),
   },
   settings: {
-    title: "设置",
+    titleKey: "panels.settings",
     icon: (
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
@@ -113,6 +121,8 @@ export const MainWindow: React.FC = () => {
   const gaussianBokehBackground = useSettingsStore((s) => s.gaussianBokehBackground);
   const resolvedTheme = useResolvedTheme();
   const isDark = resolvedTheme === "dark";
+  const { t, locale } = useTranslation();
+  useSyncBackendLocale();
 
   const [activePanel, setActivePanel] = useState<IslandPanelId | null>(null);
   const [settingsLaunchIntent, setSettingsLaunchIntent] = useState<{
@@ -129,8 +139,10 @@ export const MainWindow: React.FC = () => {
   const closingExitEndpointRef = useRef<ModalMorphEndpoint | null>(null);
   const interruptedFromPopoverRef = useRef<IslandPopoverOrigin | null>(null);
 
-  const [idlePoetry] = useState<PoetryQuote>(getRandomPoetry);
-  const [idleTheme] = useState<IdlePoeticTheme>(getRandomIdlePoeticTheme);
+  const [idlePoetryIndex] = useState<number>(() => getRandomPoetryIndex());
+  const [idleThemeIndex] = useState<number>(() => getRandomIdleThemeIndex());
+  const idlePoetry = getPoetryQuoteAt(idlePoetryIndex, locale);
+  const idleTheme = getIdlePoeticThemeAt(idleThemeIndex, locale);
 
   const [palette, setPalette] = useState<AmbientPalette>(DEFAULT_AMBIENT_PALETTE);
 
@@ -160,6 +172,7 @@ export const MainWindow: React.FC = () => {
   // 响应歌词与工具栏窗口的初始状态拉取请求
   useEffect(() => {
     try {
+      localStorage.setItem(IDLE_THEME_INDEX_STORAGE_KEY, String(idleThemeIndex));
       localStorage.setItem(IDLE_THEME_STORAGE_KEY, JSON.stringify(idleTheme));
     } catch {
       // 忽略本地存储写入异常
@@ -189,7 +202,7 @@ export const MainWindow: React.FC = () => {
       unlistenIdleReq?.();
       unlistenPlayReq?.();
     };
-  }, [idleTheme]);
+  }, [idleThemeIndex, idleTheme]);
 
   const isFavoriteTrack = Boolean(currentTrack?.is_favorite);
   const hasCurrentTrack = Boolean(currentTrack);
@@ -420,6 +433,9 @@ export const MainWindow: React.FC = () => {
       if (activePanel) {
         if (action.type === "panel") {
           if (action.panel === activePanel) {
+            if (activePanel === "settings") {
+              setSettingsLaunchIntent(null);
+            }
             closingExitEndpointRef.current = { type: "tooltip", id: activePanel };
             closingPanelRef.current = activePanel;
             pendingActionRef.current = null;
@@ -429,6 +445,9 @@ export const MainWindow: React.FC = () => {
           }
 
           // 大面板互切时不经由 null，保持外壳常驻并仅切换内部内容
+          if (activePanel === "settings" && action.panel !== "settings") {
+            setSettingsLaunchIntent(null);
+          }
           closingExitEndpointRef.current = null;
           pendingActionRef.current = null;
           setPanelOpenedFromPopover(null);
@@ -439,6 +458,9 @@ export const MainWindow: React.FC = () => {
 
         if (action.popover === "volume" || action.popover === "more") {
           // 大面板收缩至对应二级弹出菜单位置并直接交接
+          if (activePanel === "settings") {
+            setSettingsLaunchIntent(null);
+          }
           closingExitEndpointRef.current = {
             type: "popover",
             id: action.popover,
@@ -453,6 +475,9 @@ export const MainWindow: React.FC = () => {
           return true;
         }
 
+        if (activePanel === "settings") {
+          setSettingsLaunchIntent(null);
+        }
         closingExitEndpointRef.current = { type: "tooltip", id: activePanel };
         closingPanelRef.current = activePanel;
         pendingActionRef.current = action;
@@ -610,7 +635,7 @@ export const MainWindow: React.FC = () => {
         .playTrack(
           incoming[0],
           incoming.length > 1 ? incoming : undefined,
-          incoming.length > 1 ? "外部打开" : undefined,
+          incoming.length > 1 ? translate("library.categories.externalOpen") : undefined,
           "direct"
         );
     }).then((fn) => {
@@ -768,6 +793,7 @@ export const MainWindow: React.FC = () => {
           <button
             type="button"
             onClick={handleMinimize}
+            aria-label={t("window.minimize")}
             className="w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] active:scale-[0.93] transition-colors duration-100 ease-out select-none outline-none"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="pointer-events-none">
@@ -777,7 +803,7 @@ export const MainWindow: React.FC = () => {
           <button
             type="button"
             onClick={handleToggleMaximize}
-            aria-label={isMaximized ? "还原窗口" : "最大化窗口"}
+            aria-label={isMaximized ? t("window.restore") : t("window.maximize")}
             className="w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] active:scale-[0.93] transition-colors duration-100 ease-out select-none outline-none"
           >
             {isMaximized ? (
@@ -794,6 +820,7 @@ export const MainWindow: React.FC = () => {
           <button
             type="button"
             onClick={handleClose}
+            aria-label={t("window.closeToTray")}
             className="w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-white hover:bg-[#EF4444] active:scale-[0.93] transition-colors duration-100 ease-out select-none outline-none"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="pointer-events-none">
@@ -857,25 +884,31 @@ export const MainWindow: React.FC = () => {
               >
                 <div className="stage-track-title-row h-[26px] flex items-center justify-center">
                   <ScrollFadeText
-                    text={currentTrack ? currentTrack.title : idleTheme.title}
+                    text={
+                      currentTrack
+                        ? localizeTrackMetaField(currentTrack.title, "title", locale)
+                        : idleTheme.title
+                    }
                     className="stage-track-title"
                     maskWidth={24}
                   >
-                    {currentTrack ? currentTrack.title : idleTheme.title}
+                    {currentTrack
+                      ? localizeTrackMetaField(currentTrack.title, "title", locale)
+                      : idleTheme.title}
                   </ScrollFadeText>
                 </div>
 
-                <div className="h-[22px] mt-[3px] flex items-center justify-center">
+                <div className="h-[22px] mt-[3px] flex items-center justify-center max-w-full">
                   {currentTrack ? (
                     <ScrollFadeText
-                      text={`${currentTrack.artist} · ${currentTrack.album}`}
+                      text={`${localizeTrackMetaField(currentTrack.artist, "artist", locale)} · ${localizeTrackMetaField(currentTrack.album, "album", locale)}`}
                       className="stage-track-artist"
                       maskWidth={20}
                     >
-                      {`${currentTrack.artist} · ${currentTrack.album}`}
+                      {`${localizeTrackMetaField(currentTrack.artist, "artist", locale)} · ${localizeTrackMetaField(currentTrack.album, "album", locale)}`}
                     </ScrollFadeText>
                   ) : (
-                    <span className="text-[12.5px] font-serif italic text-slate-500/80 dark:text-slate-400/85 tracking-wide select-none">
+                    <span className="text-[12.5px] font-serif italic text-slate-500/80 dark:text-slate-400/85 tracking-wide select-none truncate max-w-full">
                       {idleTheme.subtitle}
                     </span>
                   )}
@@ -903,7 +936,7 @@ export const MainWindow: React.FC = () => {
         </div>
 
         <div className="stage-lyrics-column">
-          <ErrorBoundary title="歌词舞台渲染异常">
+          <ErrorBoundary title={t("lyrics.stageErrorTitle")}>
             <LyricsStage
               currentTrack={currentTrack}
               lyrics={currentLyrics}
@@ -939,7 +972,7 @@ export const MainWindow: React.FC = () => {
           <UnifiedStageModal
             key="unified-stage-modal"
             id={activePanel}
-            title={PANEL_META_MAP[activePanel].title}
+            title={t(PANEL_META_MAP[activePanel].titleKey)}
             icon={PANEL_META_MAP[activePanel].icon}
             headerRightExtra={PANEL_META_MAP[activePanel].renderHeaderRightExtra?.()}
             onClose={handleClosePanel}

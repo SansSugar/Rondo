@@ -8,6 +8,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
 use crate::ipc::AppAudioState;
+use crate::locale::{format_i18n, format_i18n_param};
 use crate::persist_and_flush_on_exit;
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/SansSugar/Rondo";
@@ -362,14 +363,11 @@ fn verify_downloaded_package(
 ) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("无法读取已下载文件信息: {e}"))?;
     if meta.len() == 0 {
-        return Err("下载的更新包为空文件".to_string());
+        return Err(format_i18n("updaterEmptyFile"));
     }
     if let Some(size) = expected_size {
         if size > 0 && meta.len() != size {
-            return Err(format!(
-                "更新包大小不匹配（预期 {size} 字节，实际 {} 字节）",
-                meta.len()
-            ));
+            return Err(format_i18n("updaterSizeMismatch"));
         }
     }
 
@@ -379,10 +377,10 @@ fn verify_downloaded_package(
         .map_err(|e| format!("读取更新包文件头失败: {e}"))?;
     if is_portable {
         if &magic != b"PK\x03\x04" {
-            return Err("便携更新包格式无效（非有效 ZIP 压缩包）".to_string());
+            return Err(format_i18n("updaterInvalidZip"));
         }
     } else if &magic[..2] != b"MZ" {
-        return Err("安装更新包格式无效（非有效 Windows 可执行文件）".to_string());
+        return Err(format_i18n("updaterInvalidExe"));
     }
 
     if let Some(raw_digest) = expected_digest {
@@ -391,7 +389,7 @@ fn verify_downloaded_package(
             if expected_lower.len() == 64 {
                 let actual_hex = sha256_file_hex(path)?;
                 if actual_hex != expected_lower {
-                    return Err("更新包 SHA-256 校验未通过，文件可能已损坏".to_string());
+                    return Err(format_i18n("updaterShaMismatch"));
                 }
             }
         }
@@ -530,9 +528,10 @@ pub fn get_app_version(app: AppHandle) -> String {
 /// 在系统默认浏览器中安全打开受限的 GitHub 仓库相关页面。
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| format!("链接格式无效: {e}"))?;
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|e| format_i18n_param("updaterInvalidUrl", "detail", &e.to_string()))?;
     if !is_allowed_external_url(&parsed) {
-        return Err("仅允许打开 Rondo 项目 GitHub 仓库相关页面".to_string());
+        return Err(format_i18n("updaterUntrustedUrl"));
     }
 
     #[cfg(target_os = "windows")]
@@ -559,14 +558,14 @@ pub fn open_external_url(url: String) -> Result<(), String> {
             )
         };
         if (ret.0 as isize) <= 32 {
-            return Err("无法调用系统默认浏览器打开链接".to_string());
+            return Err(format_i18n("updaterOpenBrowserFailed"));
         }
         Ok(())
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        Err("当前系统暂不支持直接打开外部链接".to_string())
+        Err(format_i18n("updaterOpenLinkUnsupported"))
     }
 }
 
@@ -592,9 +591,9 @@ pub async fn check_for_updates(
         .await
         .map_err(|e| {
             if e.is_timeout() {
-                "连接 GitHub 超时，请检查网络后重试".to_string()
+                format_i18n("updaterTimeout")
             } else {
-                format!("无法连接更新服务器: {e}")
+                format_i18n_param("updaterConnectFailed", "detail", &e.to_string())
             }
         })?;
 
@@ -613,22 +612,26 @@ pub async fn check_for_updates(
             asset_size: None,
             asset_digest: None,
             update_channel,
-            message: Some("暂未获取到公开发布版本，仓库可能尚未公开或尚未发布 Release".to_string()),
+            message: Some(format_i18n("updaterRepoUnavailable")),
         });
     }
 
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err("GitHub 接口请求过于频繁，请稍后再试".to_string());
+        return Err(format_i18n("updaterRateLimited"));
     }
 
     if !status.is_success() {
-        return Err(format!("检查更新失败（HTTP {}）", status.as_u16()));
+        return Err(format_i18n_param(
+            "updaterHttpError",
+            "detail",
+            &status.as_u16().to_string(),
+        ));
     }
 
     let release = resp
         .json::<GitHubRelease>()
         .await
-        .map_err(|e| format!("解析发布信息失败: {e}"))?;
+        .map_err(|e| format_i18n_param("updaterParseFailed", "detail", &e.to_string()))?;
 
     if release.draft || release.prerelease {
         return Ok(UpdateCheckResult {
@@ -701,7 +704,7 @@ pub async fn install_app_update(
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
     if cfg!(debug_assertions) {
-        return Err("开发调试构建不支持应用内覆盖安装，请先构建正式版本后测试".to_string());
+        return Err(format_i18n("updaterDevUnsupported"));
     }
 
     let validated_url = validate_download_url(&download_url)?;
@@ -725,12 +728,13 @@ pub async fn install_app_update(
         .get(validated_url)
         .send()
         .await
-        .map_err(|e| format!("下载更新包失败: {e}"))?;
+        .map_err(|e| format_i18n_param("updaterDownloadFailed", "detail", &e.to_string()))?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "下载更新包失败（HTTP {}）",
-            resp.status().as_u16()
+        return Err(format_i18n_param(
+            "updaterDownloadHttpError",
+            "detail",
+            &resp.status().as_u16().to_string(),
         ));
     }
 
@@ -740,7 +744,7 @@ pub async fn install_app_update(
         .filter(|&n| n > 0);
     if let Some(total) = total_bytes {
         if total > MAX_UPDATE_PACKAGE_BYTES {
-            return Err("更新包体积超出安全上限".to_string());
+            return Err(format_i18n("updaterSizeLimit"));
         }
     }
 
@@ -764,7 +768,7 @@ pub async fn install_app_update(
         if downloaded > MAX_UPDATE_PACKAGE_BYTES {
             drop(file);
             let _ = std::fs::remove_file(&part_path);
-            return Err("更新包下载体积超出安全上限".to_string());
+            return Err(format_i18n("updaterSizeLimit"));
         }
         file.write_all(&chunk)
             .map_err(|e| format!("写入更新包失败: {e}"))?;
@@ -827,7 +831,7 @@ pub async fn install_app_update(
 
     #[cfg(not(target_os = "windows"))]
     {
-        Err("当前系统暂不支持应用内自动安装更新".to_string())
+        Err(format_i18n("updaterUnsupportedOs"))
     }
 }
 

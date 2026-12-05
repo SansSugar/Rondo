@@ -1,6 +1,11 @@
 use std::collections::HashSet;
 use serde::Serialize;
 
+#[cfg(target_os = "windows")]
+use crate::locale::{format_i18n_param, is_system_chinese};
+#[cfg(not(target_os = "windows"))]
+use crate::locale::format_i18n;
+
 /// 支持注册为 Windows HKCU 文件关联的音频与分轨后缀白名单。
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["flac", "wav", "mp3", "ogg", "cue"];
 
@@ -8,10 +13,24 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &["flac", "wav", "mp3", "ogg", "cue"];
 const APP_PROG_ID: &str = "Rondo.Audio";
 #[cfg(target_os = "windows")]
 const APP_NAME: &str = "Rondo";
+
 #[cfg(target_os = "windows")]
-const APP_DESCRIPTION: &str = "Rondo 本地无损音乐播放器";
+fn app_description() -> &'static str {
+    if is_system_chinese() {
+        "Rondo 本地无损音乐播放器"
+    } else {
+        "Rondo Local Lossless Music Player"
+    }
+}
+
 #[cfg(target_os = "windows")]
-const PROG_ID_DESCRIPTION: &str = "Rondo 音频文件";
+fn prog_id_description() -> &'static str {
+    if is_system_chinese() {
+        "Rondo 音频文件"
+    } else {
+        "Rondo Audio File"
+    }
+}
 
 /// 单个后缀的当前关联与默认应用状态。
 #[derive(Clone, Debug, Serialize)]
@@ -349,7 +368,7 @@ mod win32_impl {
         // 1. 注册 HKCU ProgID（定义图标与打开命令）
         let prog_subkey = format!("Software\\Classes\\{APP_PROG_ID}");
         let prog_key = create_hkcu_subkey(&prog_subkey)?;
-        set_reg_sz(prog_key.0, None, PROG_ID_DESCRIPTION)?;
+        set_reg_sz(prog_key.0, None, prog_id_description())?;
 
         let icon_key = create_hkcu_subkey(&format!("{prog_subkey}\\DefaultIcon"))?;
         set_reg_sz(icon_key.0, None, &format!("\"{exe_str}\",0"))?;
@@ -361,7 +380,7 @@ mod win32_impl {
         let cap_subkey = format!("Software\\{APP_NAME}\\Capabilities");
         let cap_key = create_hkcu_subkey(&cap_subkey)?;
         set_reg_sz(cap_key.0, Some("ApplicationName"), APP_NAME)?;
-        set_reg_sz(cap_key.0, Some("ApplicationDescription"), APP_DESCRIPTION)?;
+        set_reg_sz(cap_key.0, Some("ApplicationDescription"), app_description())?;
         set_reg_sz(cap_key.0, Some("ApplicationIcon"), &format!("\"{exe_str}\",0"))?;
 
         let assoc_subkey = format!("{cap_subkey}\\FileAssociations");
@@ -471,9 +490,10 @@ mod win32_impl {
             )
         };
         if (fallback_ret.0 as usize) <= 32 {
-            return Err(format!(
-                "无法打开 Windows 默认应用设置页 (code {})",
-                fallback_ret.0 as usize
+            return Err(format_i18n_param(
+                "fileAssocOpenSettingsFailed",
+                "detail",
+                &(fallback_ret.0 as usize).to_string(),
             ));
         }
         Ok(())
@@ -507,7 +527,7 @@ mod win32_impl {
     }
 
     pub fn apply_file_associations(_extensions: Vec<String>) -> Result<FileAssociationStatus, String> {
-        Err("当前操作系统不支持 Windows 文件关联注册".to_string())
+        Err(format_i18n("fileAssocUnsupported"))
     }
 
     pub fn clear_file_associations() -> Result<FileAssociationStatus, String> {
@@ -517,7 +537,7 @@ mod win32_impl {
     pub fn repair_association_path_if_needed() {}
 
     pub fn open_windows_default_apps() -> Result<(), String> {
-        Err("当前操作系统不支持打开 Windows 默认应用设置".to_string())
+        Err(format_i18n("fileAssocOpenUnsupported"))
     }
 }
 

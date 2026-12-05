@@ -4,7 +4,8 @@ import { motion, AnimatePresence, useMotionValue, usePresence, animate } from "f
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { usePlayerStore } from "../../stores/usePlayerStore";
-import { useLibraryStore, PLAY_MODE_LABELS, PlayMode } from "../../stores/useLibraryStore";
+import { useLibraryStore, getPlayModeLabel, PlayMode } from "../../stores/useLibraryStore";
+import { useTranslation } from "../../i18n";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { ProgressBar } from "./ProgressBar";
 import { QuartzPod } from "./QuartzPod";
@@ -1517,23 +1518,27 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     };
   }, [isVolumeOpen, isPodOpen, isModePopoverOpen, closeVolumePopover, closePodPopover, cancelModeAutoHide]);
 
+  const { t, locale } = useTranslation();
+
   const getTooltipText = useCallback(
     (id: DockItemId): string | null => {
       if (id === "favorite") {
-        return isLiked ? "取消收藏" : "添加收藏";
+        return isLiked ? t("dock.removeFavorite") : t("dock.addFavorite");
       }
-      if (id === "volume") return "调节音量";
-      if (id === "eq") return "均衡器";
-      if (id === "library") return "音乐库";
+      if (id === "volume") return t("dock.volume");
+      if (id === "eq") return t("dock.eq");
+      if (id === "library") return t("dock.library");
       if (id === "desktop-lyric") {
-        const label = isDesktopModeLyric ? "桌面歌词" : "任务栏歌词";
-        return isDesktopLyricActive ? `关闭${label}` : `打开${label}`;
+        if (isDesktopModeLyric) {
+          return isDesktopLyricActive ? t("dock.closeDesktopLyric") : t("dock.openDesktopLyric");
+        }
+        return isDesktopLyricActive ? t("dock.closeTaskbarLyric") : t("dock.openTaskbarLyric");
       }
-      if (id === "more") return "更多功能";
-      if (id === "settings") return "设置";
+      if (id === "more") return t("dock.more");
+      if (id === "settings") return t("dock.settings");
       return null;
     },
-    [isLiked, isDesktopLyricActive, isDesktopModeLyric]
+    [isLiked, isDesktopLyricActive, isDesktopModeLyric, t]
   );
 
   const getTooltipTextRef = useRef(getTooltipText);
@@ -1565,7 +1570,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
         setHoverTooltip(null);
         const mode = playModeRef.current;
         setActivePopover((prev) =>
-          prev === null ? { id: "mode", text: PLAY_MODE_LABELS[mode], mode } : prev
+          prev === null ? { id: "mode", text: getPlayModeLabel(mode, locale), mode } : prev
         );
         return;
       }
@@ -1789,7 +1794,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           }
           setActivePopover({
             id: "mode",
-            text: PLAY_MODE_LABELS[playMode],
+            text: getPlayModeLabel(playMode, locale),
             mode: playMode,
           });
         }, 80);
@@ -1886,7 +1891,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     }
 
     const nextMode = cyclePlayMode();
-    const label = PLAY_MODE_LABELS[nextMode];
+    const label = getPlayModeLabel(nextMode, locale);
     const nextPop: ActivePopoverState = { id: "mode", text: label, mode: nextMode };
     activePopoverRef.current = nextPop;
     activePopoverIdRef.current = "mode";
@@ -2198,7 +2203,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     return (
       <div className="relative px-[8px] gap-[3px] h-full flex items-center whitespace-nowrap text-[#0F172A] dark:text-slate-100 select-none">
         <SubButtonTooltip
-          text={isMuteBtnHovered ? (showMutedIcon ? "取消静音" : "静音") : null}
+          text={isMuteBtnHovered ? (showMutedIcon ? t("dock.unmute") : t("dock.mute")) : null}
           anchorEl={muteBtnRef.current}
           isSwitching={false}
         />
@@ -2209,7 +2214,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           onPointerLeave={handleMutePointerLeave}
           onClick={handleToggleMute}
           className="quartz-sub-btn relative"
-          aria-label={isMuted ? "取消静音" : "静音"}
+          aria-label={isMuted ? t("dock.unmute") : t("dock.mute")}
         >
           <span className="relative z-10 flex items-center justify-center pointer-events-none transform-gpu">
             {renderSpeakerIcon(showMutedIcon, 14)}
@@ -2297,7 +2302,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       <MorphableSmallMenuBubble
         key={`small-menu-${activePopover.sessionId}`}
         id={activePopover.id}
-        tooltipText={activePopover.id === "volume" ? "调节音量" : "更多功能"}
+        tooltipText={activePopover.id === "volume" ? t("dock.volume") : t("dock.more")}
         openedFromTooltip={activePopover.openedFromTooltip}
         openedFromPanel={Boolean(activePopover.openedFromPanel)}
         targetCenterX={centerX}
@@ -2856,7 +2861,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
 
       case "favorite": {
         hoveredDockIdRef.current = "favorite";
-        let nextText = getTooltipTextRef.current("favorite") ?? "添加收藏";
+        let nextText = getTooltipTextRef.current("favorite") ?? t("dock.addFavorite");
         if (currentTrack) {
           await toggleFavorite(currentTrack.id);
           const latestTrack = useLibraryStore.getState().currentTrack;
@@ -2864,7 +2869,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
             latestTrack?.id === currentTrack.id
               ? Boolean(latestTrack.is_favorite)
               : isLiked;
-          nextText = latestLiked ? "取消收藏" : "添加收藏";
+          nextText = latestLiked ? t("dock.removeFavorite") : t("dock.addFavorite");
         }
         if (!hadTooltip) {
           restoreTooltipWithExplicitText("favorite", nextText);
@@ -2909,13 +2914,19 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       case "desktop-lyric": {
         hoveredDockIdRef.current = "desktop-lyric";
         const nextVisible = await handleToggleDesktopLyric();
-        const label = isDesktopModeLyric ? "桌面歌词" : "任务栏歌词";
+        const fallbackOpen = isDesktopModeLyric
+          ? t("dock.openDesktopLyric")
+          : t("dock.openTaskbarLyric");
         const nextText =
           nextVisible !== null
-            ? nextVisible
-              ? `关闭${label}`
-              : `打开${label}`
-            : getTooltipTextRef.current("desktop-lyric") ?? `打开${label}`;
+            ? isDesktopModeLyric
+              ? nextVisible
+                ? t("dock.closeDesktopLyric")
+                : t("dock.openDesktopLyric")
+              : nextVisible
+              ? t("dock.closeTaskbarLyric")
+              : t("dock.openTaskbarLyric")
+            : getTooltipTextRef.current("desktop-lyric") ?? fallbackOpen;
         if (!hadTooltip) {
           restoreTooltipWithExplicitText("desktop-lyric", nextText);
         }

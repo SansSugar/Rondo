@@ -108,6 +108,8 @@ export interface SettingsConfig {
   syncBoundMediaToLibrary: boolean;
   gaussianBokehBackground: boolean;
   themeMode: ThemeMode;
+  /** 界面语言配置：`"system"` 表示跟随操作系统，或对应 `src/locales/*.json` 的语言代码 */
+  language: string;
   lyricPreferredMode: LyricMode;
   /** 任务栏歌词字号（px） */
   taskbarLyricFontSize: number;

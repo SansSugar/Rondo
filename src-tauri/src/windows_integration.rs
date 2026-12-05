@@ -350,6 +350,22 @@ mod imp {
             }
         }
 
+        fn resolve_media_texts(&self) -> crate::locale::MediaLocaleTexts {
+            self.app
+                .try_state::<crate::locale::LocaleTextsState>()
+                .map(|s| s.snapshot().media)
+                .unwrap_or_else(|| crate::locale::BackendLocaleTexts::default().media)
+        }
+
+        fn localize_meta_field(raw: &str, sentinels: &[&str], fallback: &str) -> String {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || sentinels.contains(&trimmed) {
+                fallback.to_string()
+            } else {
+                raw.to_string()
+            }
+        }
+
         pub fn on_track_changed(
             &self,
             track: &Track,
@@ -358,10 +374,23 @@ mod imp {
             is_playing: bool,
             custom_cover_path: Option<PathBuf>,
         ) {
+            let media = self.resolve_media_texts();
             self.send_smtc(SmtcCmd::UpdateMetadata {
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-                album: track.album.clone(),
+                title: Self::localize_meta_field(
+                    &track.title,
+                    &["未知歌曲", "Unknown Track"],
+                    &media.unknown_track,
+                ),
+                artist: Self::localize_meta_field(
+                    &track.artist,
+                    &["未知艺术家", "Unknown Artist"],
+                    &media.unknown_artist,
+                ),
+                album: Self::localize_meta_field(
+                    &track.album,
+                    &["未知专辑", "Unknown Album"],
+                    &media.unknown_album,
+                ),
                 file_path: Some(PathBuf::from(&track.file_path)),
                 custom_cover_path,
             });
@@ -381,15 +410,16 @@ mod imp {
             duration_ms: u32,
             is_playing: bool,
         ) {
+            let media = self.resolve_media_texts();
             let title = Path::new(file_path)
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .unwrap_or("未知歌曲")
+                .unwrap_or(&media.unknown_track)
                 .to_string();
             self.send_smtc(SmtcCmd::UpdateMetadata {
                 title,
-                artist: "未知艺术家".to_string(),
-                album: "未知专辑".to_string(),
+                artist: media.unknown_artist,
+                album: media.unknown_album,
                 file_path: Some(PathBuf::from(file_path)),
                 custom_cover_path: None,
             });
@@ -403,10 +433,23 @@ mod imp {
         }
 
         pub fn on_cover_updated(&self, track: &Track, custom_cover_path: Option<PathBuf>) {
+            let media = self.resolve_media_texts();
             self.send_smtc(SmtcCmd::UpdateMetadata {
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-                album: track.album.clone(),
+                title: Self::localize_meta_field(
+                    &track.title,
+                    &["未知歌曲", "Unknown Track"],
+                    &media.unknown_track,
+                ),
+                artist: Self::localize_meta_field(
+                    &track.artist,
+                    &["未知艺术家", "Unknown Artist"],
+                    &media.unknown_artist,
+                ),
+                album: Self::localize_meta_field(
+                    &track.album,
+                    &["未知专辑", "Unknown Album"],
+                    &media.unknown_album,
+                ),
                 file_path: Some(PathBuf::from(&track.file_path)),
                 custom_cover_path,
             });

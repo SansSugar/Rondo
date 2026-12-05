@@ -17,7 +17,12 @@ import { MonitoredFolder } from "../../types/library";
 import { UnifiedStageModal, QuartzSwitch, QuartzSlider, useModalEntered } from "./UnifiedStageModal";
 import { toast } from "../../stores/useToastStore";
 import { QuartzTooltip } from "../common/QuartzTooltip";
+import { QuartzSelect, QuartzSelectOption } from "../common/QuartzSelect";
 import { useResolvedTheme } from "../../utils/theme";
+import {
+  TranslationKey,
+  useTranslation,
+} from "../../i18n";
 import {
   formatKeyboardEventToCombo,
   formatLiveModifiers,
@@ -100,23 +105,23 @@ const OnlineCoverThumb: React.FC<{ url: string | null }> = ({ url }) => {
   );
 };
 
-const HOTKEY_LIST: Array<{ key: keyof HotkeyConfig; label: string }> = [
-  { key: "playPause", label: "播放 / 暂停" },
-  { key: "previous", label: "上一曲" },
-  { key: "next", label: "下一曲" },
-  { key: "volumeUp", label: "音量增加" },
-  { key: "volumeDown", label: "音量减少" },
-  { key: "abRepeat", label: "区间循环" },
-  { key: "toggleLibrary", label: "打开 / 关闭音乐库" },
-  { key: "toggleEq", label: "打开 / 关闭均衡器" },
+const HOTKEY_LIST: Array<{ key: keyof HotkeyConfig; labelKey: TranslationKey }> = [
+  { key: "playPause", labelKey: "settings.ui.hotkeys.playPause" },
+  { key: "previous", labelKey: "settings.ui.hotkeys.previous" },
+  { key: "next", labelKey: "settings.ui.hotkeys.next" },
+  { key: "volumeUp", labelKey: "settings.ui.hotkeys.volumeUp" },
+  { key: "volumeDown", labelKey: "settings.ui.hotkeys.volumeDown" },
+  { key: "abRepeat", labelKey: "settings.ui.hotkeys.abRepeat" },
+  { key: "toggleLibrary", labelKey: "settings.ui.hotkeys.toggleLibrary" },
+  { key: "toggleEq", labelKey: "settings.ui.hotkeys.toggleEq" },
 ];
 
-const GLOBAL_HOTKEY_LIST: Array<{ key: keyof GlobalHotkeyConfig; label: string }> = [
-  { key: "playPause", label: "播放 / 暂停" },
-  { key: "previous", label: "上一曲" },
-  { key: "next", label: "下一曲" },
-  { key: "volumeUp", label: "音量增加" },
-  { key: "volumeDown", label: "音量减少" },
+const GLOBAL_HOTKEY_LIST: Array<{ key: keyof GlobalHotkeyConfig; labelKey: TranslationKey }> = [
+  { key: "playPause", labelKey: "settings.ui.hotkeys.playPause" },
+  { key: "previous", labelKey: "settings.ui.hotkeys.previous" },
+  { key: "next", labelKey: "settings.ui.hotkeys.next" },
+  { key: "volumeUp", labelKey: "settings.ui.hotkeys.volumeUp" },
+  { key: "volumeDown", labelKey: "settings.ui.hotkeys.volumeDown" },
 ];
 
 type RecordingHotkeyTarget =
@@ -173,10 +178,14 @@ function renderKeyCap(keyName: string) {
 
 type SettingsTabId = "library" | "lyrics" | "audio" | "ui" | "about";
 
-const THEME_MODE_OPTIONS: Array<{ id: ThemeMode; label: string }> = [
-  { id: "system", label: "跟随系统" },
-  { id: "light", label: "浅色" },
-  { id: "dark", label: "深色" },
+// 仅在软件运行期内存保留设置导航栏位置，软件彻底重启后恢复默认第一个标签
+let sessionActiveSettingsTab: SettingsTabId = "library";
+let lastHandledLaunchSeq = -1;
+
+const THEME_MODE_OPTIONS: Array<{ id: ThemeMode; labelKey: TranslationKey }> = [
+  { id: "system", labelKey: "settings.ui.themeSystem" },
+  { id: "light", labelKey: "settings.ui.themeLight" },
+  { id: "dark", labelKey: "settings.ui.themeDark" },
 ];
 
 // 仿 Windows 11 设置页（EntranceNavigationTransitionInfo）实测参数：
@@ -185,10 +194,10 @@ const WINUI_ENTRANCE_EASE: [number, number, number, number] = [0.1, 0.9, 0.2, 1]
 const WINUI_EXIT_EASE: [number, number, number, number] = [0.4, 0, 1, 1];
 const WINUI_PAGE_ENTER_OFFSET_Y = 112;
 
-const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: React.ReactNode }> = [
+const SETTINGS_TABS: Array<{ id: SettingsTabId; labelKey: TranslationKey; icon: React.ReactNode }> = [
   {
     id: "library",
-    label: "曲库源管理",
+    labelKey: "settings.tabs.library",
     icon: (
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
@@ -197,7 +206,7 @@ const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: React.React
   },
   {
     id: "lyrics",
-    label: "歌词与封面",
+    labelKey: "settings.tabs.lyrics",
     icon: (
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <rect x="3" y="3" width="18" height="18" rx="4" />
@@ -211,7 +220,7 @@ const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: React.React
   },
   {
     id: "audio",
-    label: "音频与输出",
+    labelKey: "settings.tabs.audio",
     icon: (
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -222,7 +231,7 @@ const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: React.React
   },
   {
     id: "ui",
-    label: "界面与快捷键",
+    labelKey: "settings.tabs.ui",
     icon: (
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
@@ -233,7 +242,7 @@ const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string; icon: React.React
   },
   {
     id: "about",
-    label: "关于 Rondo",
+    labelKey: "settings.tabs.about",
     icon: (
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
         <circle cx="12" cy="12" r="10" />
@@ -250,6 +259,7 @@ const SettingsTabNav: React.FC<{
   onReset: () => void;
 }> = React.memo(({ activeTab, onSelectTab, onReset }) => {
   const isModalEntered = useModalEntered();
+  const { t } = useTranslation();
   const tabBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const hasMeasuredRef = useRef(false);
   const indicatorY = useMotionValue(0);
@@ -348,7 +358,7 @@ const SettingsTabNav: React.FC<{
                 >
                   {tab.icon}
                 </span>
-                <span className="relative z-10 truncate">{tab.label}</span>
+                <span className="relative z-10 truncate">{t(tab.labelKey)}</span>
               </button>
             );
           })}
@@ -369,7 +379,7 @@ const SettingsTabNav: React.FC<{
                 <path d="M3 3v5h5" />
               </svg>
             </span>
-            <span className="relative z-10 truncate">恢复所有默认设置</span>
+            <span className="relative z-10 truncate">{t("settings.resetAll")}</span>
           </button>
         </div>
       </div>
@@ -396,6 +406,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     syncBoundMediaToLibrary,
     gaussianBokehBackground,
     themeMode,
+    language,
     lyricPreferredMode,
     taskbarAutoHide,
     taskbarLyricFontSize,
@@ -415,6 +426,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     setSyncBoundMediaToLibrary,
     setGaussianBokehBackground,
     setThemeMode,
+    setLanguage,
     setLyricPreferredMode,
     setTaskbarLyricFontSize,
     setDesktopLyricFontSize,
@@ -435,13 +447,33 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const scanFolder = useLibraryStore((s) => s.scanFolder);
   const isModalEntered = useModalEntered();
   const isDark = useResolvedTheme() === "dark";
+  const { t, locales, formatBackendMessage } = useTranslation();
 
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(() => launchIntent?.tab ?? "library");
+  const languageSelectOptions = useMemo<QuartzSelectOption[]>(() => {
+    return [
+      {
+        value: "system",
+        label: t("settings.ui.languageSystem"),
+        dividerAfter: true,
+      },
+      ...locales.map((item) => ({
+        value: item.code,
+        label: item.nativeName,
+      })),
+    ];
+  }, [locales, t]);
+
+  const hasFreshLaunchIntent = Boolean(
+    launchIntent && launchIntent.seq !== lastHandledLaunchSeq
+  );
+
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(() =>
+    hasFreshLaunchIntent && launchIntent ? launchIntent.tab : sessionActiveSettingsTab
+  );
   const activeTabRef = useRef<SettingsTabId>(activeTab);
   const [isOnlineSearchExpanded, setIsOnlineSearchExpanded] = useState<boolean>(() =>
-    Boolean(launchIntent?.expandOnlineSearch)
+    Boolean(hasFreshLaunchIntent && launchIntent?.expandOnlineSearch)
   );
-  const lastLaunchSeqRef = useRef<number>(launchIntent?.seq ?? -1);
 
   const [recordingTarget, setRecordingTarget] = useState<RecordingHotkeyTarget>(null);
   const [recordingFeedback, setRecordingFeedback] = useState<{
@@ -474,15 +506,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       if (!status?.conflict) return [];
       return [
         {
-          ...item,
+          key: item.key,
+          label: t(item.labelKey),
           combo,
-          error: status.error || "该热键已被系统或其他应用占用",
+          error: status.error
+            ? formatBackendMessage(status.error, "settings.ui.conflictDefaultTip")
+            : t("settings.ui.conflictDefaultTip"),
         },
       ];
     });
-  }, [globalHotkeysEnabled, globalHotkeys, globalHotkeyStatuses]);
+  }, [globalHotkeysEnabled, globalHotkeys, globalHotkeyStatuses, t, formatBackendMessage]);
 
   const handleSelectTab = useCallback((nextTab: SettingsTabId) => {
+    sessionActiveSettingsTab = nextTab;
     const prevTab = activeTabRef.current;
     if (prevTab === nextTab) return;
     activeTabRef.current = nextTab;
@@ -493,8 +529,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!launchIntent || launchIntent.seq === lastLaunchSeqRef.current) return;
-    lastLaunchSeqRef.current = launchIntent.seq;
+    if (!launchIntent || launchIntent.seq === lastHandledLaunchSeq) return;
+    lastHandledLaunchSeq = launchIntent.seq;
+    sessionActiveSettingsTab = launchIntent.tab;
     if (launchIntent.tab !== activeTabRef.current) {
       activeTabRef.current = launchIntent.tab;
       setRecordingTarget(null);
@@ -587,11 +624,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         if (target.scope === "global") {
           await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
           await updateGlobalHotkey(target.key, "");
-          toast.info("已清除该全局热键绑定");
+          toast.info(t("settings.ui.toastGlobalCleared"));
         } else {
           const defaultKey = DEFAULT_SETTINGS.hotkeys[target.key];
           updateHotkey(target.key, defaultKey);
-          toast.info("已恢复该项默认快捷键");
+          toast.info(t("settings.ui.toastWindowReset"));
         }
         setRecordingTarget(null);
         return;
@@ -602,7 +639,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         setRecordingFeedback({
           scope: target.scope,
           key: target.key,
-          message: "不支持将 Win 键作为快捷键，请改用 Ctrl / Alt / Shift",
+          message: t("settings.ui.errWinKeyUnsupported"),
         });
         return;
       }
@@ -626,7 +663,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         setRecordingFeedback({
           scope: target.scope,
           key: target.key,
-          message: "不支持该按键，请改用字母、数字、方向键、F1~F12 或媒体键",
+          message: t("settings.ui.errKeyUnsupported"),
         });
         return;
       }
@@ -642,7 +679,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           setRecordingFeedback({
             scope: "window",
             key: target.key,
-            message: `与「${conflictItem.label}」快捷键重复，请换用其他按键`,
+            message: t("settings.ui.errWindowDuplicate", { label: t(conflictItem.labelKey) }),
           });
           return;
         }
@@ -656,7 +693,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         setRecordingFeedback({
           scope: "global",
           key: target.key,
-          message: "全局热键须包含 Ctrl / Alt / Shift 修饰键或功能 / 媒体键",
+          message: t("settings.ui.errGlobalNeedModifier"),
         });
         return;
       }
@@ -681,7 +718,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         setRecordingFeedback({
           scope: "global",
           key: target.key,
-          message: `软件内冲突：该热键已绑定到「${conflictGlobal.label}」`,
+          message: t("settings.ui.errGlobalDuplicate", { label: t(conflictGlobal.labelKey) }),
         });
         return;
       }
@@ -699,7 +736,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           setRecordingFeedback({
             scope: "global",
             key: target.key,
-            message: probe.reason || `「${combo}」已被系统或其他应用占用，请换用其他组合`,
+            message: probe.reason
+              ? formatBackendMessage(probe.reason)
+              : t("settings.ui.errGlobalOccupied", { combo }),
           });
           return;
         }
@@ -712,7 +751,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       const statuses = await updateGlobalHotkey(target.key, combo);
       const entryStatus = statuses.find((s) => s.action === target.key);
       if (entryStatus?.conflict) {
-        toast.error(entryStatus.error || "该热键注册存在冲突");
+        toast.error(
+          entryStatus.error
+            ? formatBackendMessage(entryStatus.error, "settings.ui.errGlobalConflictFallback")
+            : t("settings.ui.errGlobalConflictFallback")
+        );
       }
       setRecordingTarget(null);
     };
@@ -735,7 +778,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       window.removeEventListener("blur", handleWindowBlur);
       setHotkeyRecordingActive(false);
     };
-  }, [isRecordingWindow, isRecordingGlobal, updateHotkey, updateGlobalHotkey, applyGlobalHotkeyStatuses]);
+  }, [isRecordingWindow, isRecordingGlobal, updateHotkey, updateGlobalHotkey, applyGlobalHotkeyStatuses, t, formatBackendMessage]);
 
   const handleRecheckGlobalHotkeys = async () => {
     if (isRecheckingHotkeys) return;
@@ -748,9 +791,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         return Boolean(combo && st?.conflict);
       });
       if (remaining.length === 0) {
-        toast.success("全部全局热键检测通过，当前无冲突");
+        toast.success(t("settings.ui.toastRecheckOk"));
       } else {
-        toast.error(`仍有 ${remaining.length} 项全局热键存在冲突，请重新录制`);
+        toast.error(t("settings.ui.toastRecheckConflicts", { count: remaining.length }));
       }
     } finally {
       setIsRecheckingHotkeys(false);
@@ -763,14 +806,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     try {
       const status = await setAudioBackend(backend);
       if (status?.exclusiveFallback) {
-        toast.error("WASAPI 独占模式初始化失败，已自动回退至 WASAPI 共享模式");
+        toast.error(t("settings.audio.toastExclusiveFallback"));
       } else if (status?.deviceFallback) {
-        toast.info(`已切换至 ${label}，原设备不可用已回退系统默认设备`);
+        toast.info(t("settings.audio.toastBackendDeviceFallback", { label }));
       } else {
-        toast.success(`已切换至 ${label}`);
+        toast.success(t("settings.audio.toastBackendSwitched", { label }));
       }
     } catch {
-      toast.error("切换音频驱动失败");
+      toast.error(t("settings.audio.toastBackendFailed"));
     } finally {
       setIsSwitchingAudioOutput(false);
     }
@@ -782,16 +825,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     try {
       const status = await setAudioDevice(deviceId);
       if (status?.deviceFallback) {
-        toast.error("所选播放设备不可用，已自动回退至系统默认设备");
+        toast.error(t("settings.audio.toastDeviceFallback"));
       } else if (status?.exclusiveFallback) {
-        toast.info("已切换播放设备，WASAPI 独占受限已回退共享模式");
+        toast.info(t("settings.audio.toastDeviceExclusiveFallback"));
       } else {
         toast.success(
-          deviceId ? `已切换输出设备：${label}` : "已切换为跟随系统默认设备"
+          deviceId
+            ? t("settings.audio.toastDeviceSwitched", { label })
+            : t("settings.audio.toastDeviceFollowSystem")
         );
       }
     } catch {
-      toast.error("切换播放输出设备失败");
+      toast.error(t("settings.audio.toastDeviceFailed"));
     } finally {
       setIsSwitchingAudioOutput(false);
     }
@@ -800,7 +845,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const handleRefreshAudioDevices = async () => {
     const list = await fetchAudioDevices();
     toast.info(
-      list.length > 0 ? `已刷新，共检测到 ${list.length} 个播放设备` : "未检测到可用播放设备"
+      list.length > 0
+        ? t("settings.audio.toastDevicesRefreshed", { count: list.length })
+        : t("settings.audio.toastNoDevices")
     );
   };
 
@@ -819,7 +866,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       setFileAssocStatus(next);
       await invoke("open_windows_default_apps");
     } catch (err) {
-      toast.error(typeof err === "string" ? err : "无法打开系统默认应用设置");
+      toast.error(formatBackendMessage(err, "settings.library.toastOpenDefaultFailed"));
     } finally {
       setIsSettingDefaultApp(false);
     }
@@ -861,32 +908,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
   }, [currentTrack]);
 
-  const handlePickAndAddFolder = async () => {
-    try {
-      const selected = await invoke<string | null>("pick_folder");
-      if (selected) {
-        const toastId = toast.loading("正在读取目录...");
-        const count = await scanFolder(selected);
-        await fetchFolders();
-        await useLibraryStore.getState().fetchTracks();
-        toast.update(toastId, `已读取 ${count} 首歌曲`, "success");
-      }
-    } catch (err) {
-      console.error("添加歌曲文件夹失败:", err);
-      toast.error("文件夹选择失败");
-    }
-  };
-
   const handleRescanFolder = async (folderPath: string) => {
-    const toastId = toast.loading("正在刷新...");
+    const toastId = toast.loading(t("settings.library.toastRefreshing"));
     try {
       setRescanningFolder(folderPath);
       const count = await scanFolder(folderPath);
       await fetchFolders();
       await useLibraryStore.getState().fetchTracks();
-      toast.update(toastId, `已刷新，共 ${count} 首歌曲`, "success");
+      toast.update(toastId, t("settings.library.toastRefreshed", { count }), "success");
     } catch {
-      toast.update(toastId, "刷新失败", "error");
+      toast.update(toastId, t("settings.library.toastRefreshFailed"), "error");
     } finally {
       setRescanningFolder(null);
     }
@@ -898,22 +929,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       await invoke("remove_monitored_folder", { id });
       await fetchFolders();
       await useLibraryStore.getState().fetchTracks();
-      toast.success("已移除目录与歌曲");
+      toast.success(t("settings.library.toastRemovedFolder"));
     } catch (err) {
       console.error("移除目录失败:", err);
-      toast.error("移除失败");
+      toast.error(t("settings.library.toastRemoveFailed"));
     }
   };
 
   const handleCleanInvalid = async () => {
-    const toastId = toast.loading("正在清理失效歌曲...");
+    const toastId = toast.loading(t("settings.library.toastCleaning"));
     try {
       const count = await invoke<number>("clean_missing_tracks");
       await useLibraryStore.getState().fetchTracks();
-      toast.update(toastId, `已清理 ${count} 首歌曲`, "success");
+      toast.update(toastId, t("settings.library.toastCleaned", { count }), "success");
     } catch (err) {
       console.error(err);
-      toast.update(toastId, "清理失败", "error");
+      toast.update(toastId, t("settings.library.toastCleanFailed"), "error");
     }
   };
 
@@ -924,10 +955,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       const res = await invoke<OnlineCandidate[]>("search_online_metadata", { keyword: kw.trim() });
       setCandidates(res);
       if (res.length === 0) {
-        toast.info("未找到匹配歌曲");
+        toast.info(t("settings.lyrics.toastNoMatch"));
       }
     } catch (err) {
-      toast.error("网络搜索失败");
+      toast.error(formatBackendMessage(err, "settings.lyrics.toastSearchFailed"));
     } finally {
       setIsSearching(false);
     }
@@ -940,36 +971,44 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const handleApplyLyric = async (candidateId: number) => {
     if (!currentTrack) {
-      toast.info("当前未播放歌曲");
+      toast.info(t("settings.lyrics.toastNoCurrentTrack"));
       return;
     }
-    const toastId = toast.loading("正在下载歌词...");
+    const toastId = toast.loading(t("settings.lyrics.toastDownloadingLyric"));
     try {
       await invoke("fetch_and_apply_online_lyric", {
         trackId: currentTrack.id,
         onlineSongId: candidateId,
       });
-      toast.update(toastId, "歌词已保存并关联", "success");
+      toast.update(toastId, t("settings.lyrics.toastLyricApplied"), "success");
     } catch (err) {
-      toast.update(toastId, "歌词关联失败", "error");
+      toast.update(
+        toastId,
+        formatBackendMessage(err, "settings.lyrics.toastLyricApplyFailed"),
+        "error"
+      );
     }
   };
 
   const handleApplyCover = async (coverUrl: string | null) => {
     if (!coverUrl) return;
     if (!currentTrack) {
-      toast.info("当前未播放歌曲");
+      toast.info(t("settings.lyrics.toastNoCurrentTrack"));
       return;
     }
-    const toastId = toast.loading("正在下载封面...");
+    const toastId = toast.loading(t("settings.lyrics.toastDownloadingCover"));
     try {
       await invoke("fetch_and_apply_online_cover", {
         trackId: currentTrack.id,
         coverUrl,
       });
-      toast.update(toastId, "封面已保存", "success");
+      toast.update(toastId, t("settings.lyrics.toastCoverApplied"), "success");
     } catch (err) {
-      toast.update(toastId, "封面关联失败", "error");
+      toast.update(
+        toastId,
+        formatBackendMessage(err, "settings.lyrics.toastCoverApplyFailed"),
+        "error"
+      );
     }
   };
 
@@ -1008,23 +1047,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 {activeTab === "library" && (
                   <div className="flex flex-col gap-5 pb-4">
               <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-4">
-                  <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                    本地歌曲目录
-                  </h4>
-
-                  <button
-                    type="button"
-                    onClick={handlePickAndAddFolder}
-                    className="quartz-btn quartz-btn-primary w-[148px]"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-slate-700 dark:text-[#F8FAFC]">
-                      <line x1="12" y1="5" x2="12" y2="19" />
-                      <line x1="5" y1="12" x2="19" y2="12" />
-                    </svg>
-                    <span>添加歌曲文件夹</span>
-                  </button>
-                </div>
+                <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9] min-w-0 truncate">
+                  {t("settings.library.foldersHeading")}
+                </h4>
 
                 <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
                   {folders.length === 0 ? (
@@ -1035,8 +1060,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         </svg>
                       </div>
                       <div className="flex flex-col items-center gap-0.5">
-                        <span className="text-xs font-semibold text-slate-700 dark:text-[#E2E8F0]">暂未添加歌曲文件夹</span>
-                        <span className="text-[11px] text-slate-400 dark:text-[#64748B]">点击右上角添加歌曲文件夹</span>
+                        <span className="text-xs font-semibold text-slate-700 dark:text-[#E2E8F0]">
+                          {t("settings.library.emptyFolders")}
+                        </span>
+                        <span className="text-[11px] text-slate-400 dark:text-[#64748B]">
+                          {t("settings.library.emptyFoldersHint")}
+                        </span>
                       </div>
                     </div>
                   ) : (
@@ -1048,9 +1077,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       return (
                         <div
                           key={f.id}
-                          className="quartz-hover-surface px-3.5 py-2.5 flex items-center justify-between text-xs"
+                          className="quartz-hover-surface px-3.5 py-2.5 flex items-center justify-between text-xs gap-2"
                         >
-                          <div className="relative z-10 flex items-center gap-3 min-w-0 pr-3">
+                          <div className="relative z-10 flex items-center gap-3 min-w-0 pr-2">
                             <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 bg-slate-900/[0.035] dark:bg-white/[0.06] border border-slate-900/[0.09] dark:border-white/[0.10] text-slate-500 dark:text-[#94A3B8]">
                               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                                 <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
@@ -1061,17 +1090,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                 {f.path}
                               </span>
                               <span className="text-[10.5px] text-slate-500 dark:text-[#94A3B8] font-sans tabular-nums mt-0.5 leading-tight">
-                                已读取 {folderTrackCount} 首歌曲
+                                {t("settings.library.folderTrackCount", { count: folderTrackCount })}
                               </span>
                             </div>
                           </div>
 
-                          <div className="relative z-10 grid grid-cols-2 gap-2 shrink-0 w-[133px]">
+                          <div className="relative z-10 flex items-center gap-2 shrink-0 min-w-[133px] justify-end">
                             <button
                               type="button"
                               onClick={() => handleRescanFolder(f.path)}
                               disabled={isCurrentRescanning}
-                              className="group quartz-btn quartz-btn-sm quartz-btn-secondary w-full px-2"
+                              className="group quartz-btn quartz-btn-sm quartz-btn-secondary min-w-[62px] px-2.5 whitespace-nowrap"
                             >
                               <svg
                                 width="12"
@@ -1085,8 +1114,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                 style={isCurrentRescanning ? { color: "var(--ambient-accent, #D97706)" } : undefined}
                                 className={
                                   isCurrentRescanning
-                                    ? "animate-spin"
-                                    : "text-slate-400 dark:text-[#94A3B8] group-hover:text-slate-700 dark:group-hover:text-[#F1F5F9] transition-colors"
+                                    ? "animate-spin shrink-0"
+                                    : "text-slate-400 dark:text-[#94A3B8] group-hover:text-slate-700 dark:group-hover:text-[#F1F5F9] transition-colors shrink-0"
                                 }
                               >
                                 <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
@@ -1094,19 +1123,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                 <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
                                 <path d="M16 21h5v-5" />
                               </svg>
-                              <span>刷新</span>
+                              <span>{t("settings.library.refresh")}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleRemoveFolder(f.id)}
-                              className="group quartz-btn quartz-btn-sm quartz-btn-danger-subtle w-full px-2"
+                              className="group quartz-btn quartz-btn-sm quartz-btn-danger-subtle min-w-[62px] px-2.5 whitespace-nowrap"
                             >
-                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 dark:text-[#94A3B8] group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 dark:text-[#94A3B8] group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors shrink-0">
                                 <path d="M3 6h18" />
                                 <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
                                 <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
                               </svg>
-                              <span>移除</span>
+                              <span>{t("settings.library.remove")}</span>
                             </button>
                           </div>
                         </div>
@@ -1118,7 +1147,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
               <div className="flex flex-col gap-2">
                 <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                  词封绑定整理
+                  {t("settings.library.mediaSyncHeading")}
                 </h4>
                 <div className="quartz-card p-3.5 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3 min-w-0">
@@ -1132,26 +1161,28 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     </div>
                     <div className="flex flex-col min-w-0">
                       <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
-                        自动归档歌词与封面
+                        {t("settings.library.autoArchive")}
                       </span>
                       <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5 leading-tight">
-                        手动绑定时，复制到歌曲所在目录并按歌曲文件名重命名。
+                        {t("settings.library.autoArchiveDesc")}
                       </p>
                     </div>
                   </div>
-                  <QuartzSwitch
-                    checked={syncBoundMediaToLibrary}
-                    onChange={setSyncBoundMediaToLibrary}
-                  />
+                  <div className="shrink-0">
+                    <QuartzSwitch
+                      checked={syncBoundMediaToLibrary}
+                      onChange={setSyncBoundMediaToLibrary}
+                    />
+                  </div>
                 </div>
               </div>
 
               <div className="flex flex-col gap-2">
                 <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                  曲库维护
+                  {t("settings.library.maintenanceHeading")}
                 </h4>
                 <div className="quartz-card p-3.5 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3 min-w-0 pr-3">
+                  <div className="flex items-center gap-3 min-w-0 pr-2">
                     <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 bg-slate-900/[0.035] dark:bg-white/[0.06] border border-slate-900/[0.09] dark:border-white/[0.10] text-slate-500 dark:text-[#94A3B8]">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
@@ -1161,16 +1192,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       </svg>
                     </div>
                     <div className="flex flex-col min-w-0">
-                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">清理失效歌曲</span>
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
+                        {t("settings.library.cleanMissingTitle")}
+                      </span>
                       <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5 leading-tight">
-                        从曲库移除原文件已移动或删除的曲目记录。
+                        {t("settings.library.cleanMissingDesc")}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={handleCleanInvalid}
-                    className="group quartz-btn quartz-btn-secondary w-[133px]"
+                    className="group quartz-btn quartz-btn-secondary min-w-[133px] max-w-[196px] px-3.5 shrink-0"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round" className="text-slate-500 dark:text-[#94A3B8] group-hover:text-slate-800 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors">
                       <path d="M3 6h18" />
@@ -1179,14 +1212,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       <line x1="10" y1="11" x2="10" y2="17" />
                       <line x1="14" y1="11" x2="14" y2="17" />
                     </svg>
-                    <span>清理失效歌曲</span>
+                    <span className="truncate">{t("settings.library.cleanMissingBtn")}</span>
                   </button>
                 </div>
               </div>
 
               <div className="flex flex-col gap-2">
                 <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                  音频文件关联
+                  {t("settings.library.fileAssocHeading")}
                 </h4>
 
                 <div className="quartz-card p-3.5 flex items-center justify-between gap-4">
@@ -1199,12 +1232,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     </div>
                     <div className="flex flex-col min-w-0">
                       <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
-                        关联本地音频文件
+                        {t("settings.library.fileAssocTitle")}
                       </span>
                       <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5 leading-tight">
                         {isAllFormatsDefault
-                          ? "FLAC、WAV、MP3、OGG 与 CUE 均已设为默认由 Rondo 打开。"
-                          : "支持 FLAC、WAV、MP3、OGG 与 CUE，前往系统设置设为默认即可双击打开。"}
+                          ? t("settings.library.fileAssocAllDefault")
+                          : t("settings.library.fileAssocHint")}
                       </p>
                     </div>
                   </div>
@@ -1212,14 +1245,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     type="button"
                     onClick={handleSetDefaultApp}
                     disabled={isSettingDefaultApp || (fileAssocStatus !== null && !fileAssocStatus.supported)}
-                    className="group quartz-btn quartz-btn-secondary w-[133px]"
+                    className="group quartz-btn quartz-btn-secondary min-w-[133px] max-w-[196px] px-3.5 shrink-0"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round" className="text-slate-500 dark:text-[#94A3B8] group-hover:text-slate-800 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors">
                       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
                       <polyline points="15 3 21 3 21 9" />
                       <line x1="10" y1="14" x2="21" y2="3" />
                     </svg>
-                    <span>{isSettingDefaultApp ? "正在打开..." : "设为默认应用"}</span>
+                    <span className="truncate">
+                      {isSettingDefaultApp
+                        ? t("settings.library.openingDefault")
+                        : t("settings.library.setDefaultBtn")}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1241,8 +1278,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           <line x1="21" y1="21" x2="16.65" y2="16.65" />
                         </svg>
                       </div>
-                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
-                        在线搜索歌词与封面
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] leading-snug truncate">
+                        {t("settings.lyrics.onlineSearchTitle")}
                       </span>
                     </div>
 
@@ -1304,7 +1341,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                 </svg>
                                 <input
                                   type="text"
-                                  placeholder="输入歌曲名或歌手名搜索..."
+                                  placeholder={t("settings.lyrics.searchPlaceholder")}
                                   value={searchKw}
                                   onChange={(e) => setSearchKw(e.target.value)}
                                   onKeyDown={(e) => {
@@ -1319,7 +1356,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                     type="button"
                                     onClick={() => setSearchKw("")}
                                     className="quartz-hover-surface quartz-hover-subtle absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center text-slate-400 dark:text-[#64748B] hover:text-slate-700 dark:hover:text-[#F1F5F9] transition-colors"
-                                    title="清空搜索"
+                                    title={t("common.clearSearch")}
                                   >
                                     <svg
                                       width="10"
@@ -1341,13 +1378,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               <button
                                 type="submit"
                                 disabled={isSearching}
-                                className="quartz-btn quartz-btn-primary px-3.5"
+                                className="quartz-btn quartz-btn-primary px-3.5 shrink-0 whitespace-nowrap"
                               >
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round" className="text-slate-700 dark:text-[#F8FAFC] shrink-0">
                                   <circle cx="11" cy="11" r="8" />
                                   <line x1="21" y1="21" x2="16.65" y2="16.65" />
                                 </svg>
-                                <span>{isSearching ? "搜索中..." : "在线搜索"}</span>
+                                <span>
+                                  {isSearching
+                                    ? t("settings.lyrics.searchingBtn")
+                                    : t("settings.lyrics.searchBtn")}
+                                </span>
                               </button>
                             </form>
 
@@ -1367,7 +1408,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                   </svg>
                                 </div>
                                 <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] max-w-md leading-relaxed">
-                                  输入歌名或歌手搜索，可将结果应用到当前播放歌曲。
+                                  {t("settings.lyrics.emptySearchHint")}
                                 </p>
                                 {currentTrack && (
                                   <button
@@ -1377,14 +1418,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                       setSearchKw(kw);
                                       doSearchOnline(kw);
                                     }}
-                                    className="group quartz-btn quartz-btn-secondary px-3.5 mt-1"
+                                    className="group quartz-btn quartz-btn-secondary px-3.5 mt-1 max-w-full"
                                   >
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round" className="text-slate-500 dark:text-[#94A3B8] group-hover:text-slate-800 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors">
                                       <path d="M9 18V5l12-2v13" />
                                       <circle cx="6" cy="18" r="3" />
                                       <circle cx="18" cy="16" r="3" />
                                     </svg>
-                                    <span className="text-[11px] text-slate-400 dark:text-[#94A3B8] font-normal">搜索当前歌曲:</span>
+                                    <span className="text-[11px] text-slate-400 dark:text-[#94A3B8] font-normal shrink-0">
+                                      {t("settings.lyrics.searchCurrentTrack")}
+                                    </span>
                                     <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate max-w-[200px]">{currentTrack.title}</span>
                                   </button>
                                 )}
@@ -1415,7 +1458,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => handleApplyLyric(c.id)}
-                                        className="group quartz-btn quartz-btn-sm quartz-btn-secondary"
+                                        className="group quartz-btn quartz-btn-sm quartz-btn-secondary whitespace-nowrap"
                                       >
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 dark:text-[#94A3B8] group-hover:text-slate-700 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors">
                                           <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
@@ -1423,20 +1466,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                           <line x1="16" y1="13" x2="8" y2="13" />
                                           <line x1="16" y1="17" x2="8" y2="17" />
                                         </svg>
-                                        <span>应用歌词</span>
+                                        <span>{t("settings.lyrics.applyLyric")}</span>
                                       </button>
                                       {c.cover_url && (
                                         <button
                                           type="button"
                                           onClick={() => handleApplyCover(c.cover_url)}
-                                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary"
+                                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary whitespace-nowrap"
                                         >
                                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 dark:text-[#94A3B8] group-hover:text-slate-700 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors">
                                             <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
                                             <circle cx="9" cy="9" r="2" />
                                             <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
                                           </svg>
-                                          <span>应用封面</span>
+                                          <span>{t("settings.lyrics.applyCover")}</span>
                                         </button>
                                       )}
                                     </div>
@@ -1452,19 +1495,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
                 <div className="flex flex-col gap-2">
                   <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                    任务栏与桌面歌词
+                    {t("settings.lyrics.floatingHeading")}
                   </h4>
 
                   <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
                     <div className="p-3.5 flex items-center justify-between gap-4">
-                      <div>
+                      <div className="min-w-0">
                         <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                          歌词首选展示形态
+                          {t("settings.lyrics.preferredModeTitle")}
                         </span>
                         <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5">
                           {taskbarAutoHide
-                            ? "系统已开启「自动隐藏任务栏」，当前仅使用桌面悬浮模式。"
-                            : "任务栏可用空间不足时，自动切换为桌面悬浮歌词。"}
+                            ? t("settings.lyrics.preferredModeAutoHide")
+                            : t("settings.lyrics.preferredModeDesc")}
                         </p>
                       </div>
                       <div className="quartz-segmented-track inline-flex items-center p-0.5 rounded-[10px] shrink-0">
@@ -1472,7 +1515,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           type="button"
                           disabled={taskbarAutoHide}
                           onClick={() => setLyricPreferredMode("taskbar")}
-                          className={`relative px-2.5 h-[24px] rounded-lg text-[11px] flex items-center justify-center transition-colors select-none ${
+                          className={`relative px-2.5 h-[24px] rounded-lg text-[11px] flex items-center justify-center transition-colors select-none whitespace-nowrap ${
                             taskbarAutoHide
                               ? "text-slate-400 dark:text-[#64748B] opacity-60 cursor-default"
                               : lyricPreferredMode === "taskbar"
@@ -1488,12 +1531,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               transition={{ type: "spring", stiffness: 460, damping: 32, mass: 0.8 }}
                             />
                           )}
-                          <span className="relative z-10">任务栏内嵌</span>
+                          <span className="relative z-10">{t("settings.lyrics.modeTaskbar")}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setLyricPreferredMode("desktop")}
-                          className={`relative px-2.5 h-[24px] rounded-lg text-[11px] flex items-center justify-center transition-colors select-none ${
+                          className={`relative px-2.5 h-[24px] rounded-lg text-[11px] flex items-center justify-center transition-colors select-none whitespace-nowrap ${
                             taskbarAutoHide || lyricPreferredMode === "desktop"
                               ? "text-[#0F172A] dark:text-[#F1F5F9] font-semibold"
                               : "text-slate-600 dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] font-medium"
@@ -1507,18 +1550,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               transition={{ type: "spring", stiffness: 460, damping: 32, mass: 0.8 }}
                             />
                           )}
-                          <span className="relative z-10">桌面悬浮</span>
+                          <span className="relative z-10">{t("settings.lyrics.modeDesktop")}</span>
                         </button>
                       </div>
                     </div>
 
                     <div className="p-3.5 flex flex-col gap-2.5">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                            任务栏歌词字号
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
+                            {t("settings.lyrics.taskbarFontSize")}
                           </span>
-                          <span className="quartz-badge px-2 py-0.5 text-[11px] font-sans font-semibold text-slate-700 dark:text-[#E2E8F0]">
+                          <span className="quartz-badge px-2 py-0.5 text-[11px] font-sans font-semibold text-slate-700 dark:text-[#E2E8F0] shrink-0">
                             {taskbarLyricFontSize} px
                           </span>
                         </div>
@@ -1526,9 +1569,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           type="button"
                           onClick={() => {
                             setTaskbarLyricFontSize(DEFAULT_SETTINGS.taskbarLyricFontSize);
-                            toast.success("已恢复任务栏默认字号");
+                            toast.success(t("settings.lyrics.toastTaskbarFontReset"));
                           }}
-                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary"
+                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
                         >
                           <svg
                             width="12"
@@ -1544,7 +1587,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                             <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                             <path d="M3 3v5h5" />
                           </svg>
-                          <span>恢复默认</span>
+                          <span>{t("common.resetDefault")}</span>
                         </button>
                       </div>
 
@@ -1561,12 +1604,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     </div>
 
                     <div className="p-3.5 flex flex-col gap-2.5">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                            桌面悬浮歌词字号
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
+                            {t("settings.lyrics.desktopFontSize")}
                           </span>
-                          <span className="quartz-badge px-2 py-0.5 text-[11px] font-sans font-semibold text-slate-700 dark:text-[#E2E8F0]">
+                          <span className="quartz-badge px-2 py-0.5 text-[11px] font-sans font-semibold text-slate-700 dark:text-[#E2E8F0] shrink-0">
                             {desktopLyricFontSize} px
                           </span>
                         </div>
@@ -1574,9 +1617,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           type="button"
                           onClick={() => {
                             setDesktopLyricFontSize(DEFAULT_SETTINGS.desktopLyricFontSize);
-                            toast.success("已恢复桌面歌词默认字号");
+                            toast.success(t("settings.lyrics.toastDesktopFontReset"));
                           }}
-                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary"
+                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
                         >
                           <svg
                             width="12"
@@ -1592,7 +1635,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                             <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                             <path d="M3 3v5h5" />
                           </svg>
-                          <span>恢复默认</span>
+                          <span>{t("common.resetDefault")}</span>
                         </button>
                       </div>
 
@@ -1608,36 +1651,42 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       </div>
                     </div>
 
-                    <div className="p-3.5 flex items-center justify-between">
-                      <div>
+                    <div className="p-3.5 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
                         <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                          锁定歌词（鼠标穿透）
+                          {t("settings.lyrics.lockTitle")}
                         </span>
                         <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                          悬停歌词顶部可点击解锁。
+                          {t("settings.lyrics.lockDesc")}
                         </p>
                       </div>
-                      <QuartzSwitch checked={lyricLocked} onChange={setLyricLocked} />
+                      <div className="shrink-0">
+                        <QuartzSwitch checked={lyricLocked} onChange={setLyricLocked} />
+                      </div>
                     </div>
 
-                    <div className="p-3.5 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        全屏应用运行时自动隐藏
+                    <div className="p-3.5 flex items-center justify-between gap-4">
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] min-w-0">
+                        {t("settings.lyrics.autoHideFullscreen")}
                       </span>
-                      <QuartzSwitch
-                        checked={lyricAutoHideOnFullscreen}
-                        onChange={setLyricAutoHideOnFullscreen}
-                      />
+                      <div className="shrink-0">
+                        <QuartzSwitch
+                          checked={lyricAutoHideOnFullscreen}
+                          onChange={setLyricAutoHideOnFullscreen}
+                        />
+                      </div>
                     </div>
 
-                    <div className="p-3.5 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        桌面歌词窗口始终置顶
+                    <div className="p-3.5 flex items-center justify-between gap-4">
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] min-w-0">
+                        {t("settings.lyrics.alwaysOnTop")}
                       </span>
-                      <QuartzSwitch
-                        checked={desktopLyricAlwaysOnTop}
-                        onChange={setDesktopLyricAlwaysOnTop}
-                      />
+                      <div className="shrink-0">
+                        <QuartzSwitch
+                          checked={desktopLyricAlwaysOnTop}
+                          onChange={setDesktopLyricAlwaysOnTop}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1649,13 +1698,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-4">
                     <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                      播放输出设备
+                      {t("settings.audio.deviceHeading")}
                     </h4>
                     <button
                       type="button"
                       onClick={handleRefreshAudioDevices}
                       disabled={isLoadingAudioDevices || isSwitchingAudioOutput}
-                      className="group quartz-btn quartz-btn-sm quartz-btn-secondary"
+                      className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
                     >
                       <svg
                         width="12"
@@ -1678,7 +1727,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
                         <path d="M16 21h5v-5" />
                       </svg>
-                      <span>刷新设备</span>
+                      <span>{t("settings.audio.refreshDevices")}</span>
                     </button>
                   </div>
 
@@ -1691,7 +1740,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       type="button"
                       disabled={isSwitchingAudioOutput}
                       data-hover-disabled={audioDeviceId === null ? "true" : undefined}
-                      onClick={() => handleSelectAudioDevice(null, "跟随系统默认设备")}
+                      onClick={() => handleSelectAudioDevice(null, t("settings.audio.followSystemDevice"))}
                       className="quartz-hover-surface w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-left focus:outline-none disabled:opacity-60"
                     >
                       <div className="relative z-10 flex items-center gap-3 min-w-0">
@@ -1725,11 +1774,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                 : "text-slate-800 dark:text-[#E2E8F0] font-medium"
                             }`}
                           >
-                            跟随系统默认设备
+                            {t("settings.audio.followSystemDevice")}
                           </span>
                           {defaultAudioDevice && (
                             <span className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5 truncate leading-tight">
-                              当前默认：{defaultAudioDevice.name}
+                              {t("settings.audio.currentDefaultDevice", { name: defaultAudioDevice.name })}
                             </span>
                           )}
                         </div>
@@ -1804,7 +1853,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               </span>
                               {dev.isDefault && (
                                 <span className="quartz-badge px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:text-[#94A3B8] shrink-0 leading-none">
-                                  系统默认
+                                  {t("settings.audio.systemDefaultBadge")}
                                 </span>
                               )}
                             </div>
@@ -1837,16 +1886,34 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
                 <div className="flex flex-col gap-2">
                   <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                    音频输出驱动
+                    {t("settings.audio.driverHeading")}
                   </h4>
 
                   <div className="grid grid-cols-2 gap-2.5">
-                    {[
-                      { id: "WASAPI_Shared", label: "WASAPI 共享模式", desc: "系统混音 · 低延迟共享" },
-                      { id: "WASAPI_Exclusive", label: "WASAPI 独占模式", desc: "独占声卡 · 源码直出" },
-                      { id: "DirectSound", label: "DirectSound", desc: "传统 Windows 混音输出" },
-                      { id: "WinMM", label: "WinMM", desc: "高兼容性传统音频输出" },
-                    ].map((backend) => {
+                    {(
+                      [
+                        {
+                          id: "WASAPI_Shared",
+                          label: t("settings.audio.drivers.WASAPI_Shared.label"),
+                          desc: t("settings.audio.drivers.WASAPI_Shared.desc"),
+                        },
+                        {
+                          id: "WASAPI_Exclusive",
+                          label: t("settings.audio.drivers.WASAPI_Exclusive.label"),
+                          desc: t("settings.audio.drivers.WASAPI_Exclusive.desc"),
+                        },
+                        {
+                          id: "DirectSound",
+                          label: t("settings.audio.drivers.DirectSound.label"),
+                          desc: t("settings.audio.drivers.DirectSound.desc"),
+                        },
+                        {
+                          id: "WinMM",
+                          label: t("settings.audio.drivers.WinMM.label"),
+                          desc: t("settings.audio.drivers.WinMM.desc"),
+                        },
+                      ] as const
+                    ).map((backend) => {
                       const isSelected = audioBackend === backend.id;
                       return (
                         <label
@@ -1915,14 +1982,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">播放与缓冲控制</h4>
+                  <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                    {t("settings.audio.playbackHeading")}
+                  </h4>
 
                   <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
                     <div className="p-3.5 flex flex-col gap-2.5">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">输出缓冲区</span>
-                          <span className="quartz-badge px-2 py-0.5 text-[11px] font-sans font-semibold text-slate-700 dark:text-[#E2E8F0]">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
+                            {t("settings.audio.bufferTitle")}
+                          </span>
+                          <span className="quartz-badge px-2 py-0.5 text-[11px] font-sans font-semibold text-slate-700 dark:text-[#E2E8F0] shrink-0">
                             {bufferLatencyMs} ms
                           </span>
                         </div>
@@ -1930,9 +2001,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           type="button"
                           onClick={() => {
                             setBufferLatency(50);
-                            toast.success("已恢复默认延迟");
+                            toast.success(t("settings.audio.toastBufferReset"));
                           }}
-                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary"
+                          className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
                         >
                           <svg
                             width="12"
@@ -1948,7 +2019,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                             <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                             <path d="M3 3v5h5" />
                           </svg>
-                          <span>恢复默认</span>
+                          <span>{t("common.resetDefault")}</span>
                         </button>
                       </div>
 
@@ -1963,21 +2034,25 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         />
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] leading-tight">
-                        若播放出现爆音或卡顿，可适当调大缓冲数值。
+                        {t("settings.audio.bufferDesc")}
                       </p>
                     </div>
 
-                    <div className="p-3.5 flex items-center justify-between">
-                      <div>
-                        <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">无缝切换</span>
+                    <div className="p-3.5 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                          {t("settings.audio.gaplessTitle")}
+                        </span>
                         <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                          消除歌曲切换时的静音停顿，实现连贯过渡。
+                          {t("settings.audio.gaplessDesc")}
                         </p>
                       </div>
-                      <QuartzSwitch
-                        checked={gaplessPlayback}
-                        onChange={setGaplessPlayback}
-                      />
+                      <div className="shrink-0">
+                        <QuartzSwitch
+                          checked={gaplessPlayback}
+                          onChange={setGaplessPlayback}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1988,13 +2063,26 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               <div key="tab-ui" className="flex flex-col gap-5 pb-4">
                 <div className="flex flex-col gap-2">
                   <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                    外观与视觉
+                    {t("settings.ui.appearanceHeading")}
                   </h4>
 
                   <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
                     <div className="p-3.5 flex items-center justify-between gap-4">
-                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        外观主题
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] min-w-0 truncate">
+                        {t("settings.ui.languageTitle")}
+                      </span>
+                      <QuartzSelect
+                        value={language}
+                        options={languageSelectOptions}
+                        onChange={setLanguage}
+                        ariaLabel={t("settings.ui.languageTitle")}
+                        className="shrink-0"
+                      />
+                    </div>
+
+                    <div className="p-3.5 flex items-center justify-between gap-4">
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] min-w-0 truncate">
+                        {t("settings.ui.themeTitle")}
                       </span>
                       <div className="quartz-segmented-track inline-flex items-center p-0.5 rounded-[10px] shrink-0">
                         {THEME_MODE_OPTIONS.map((option) => {
@@ -2004,7 +2092,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               key={option.id}
                               type="button"
                               onClick={() => setThemeMode(option.id)}
-                              className={`relative px-2.5 h-[24px] rounded-lg text-[11px] flex items-center justify-center transition-colors select-none ${
+                              className={`relative px-2.5 h-[24px] rounded-lg text-[11px] flex items-center justify-center transition-colors select-none whitespace-nowrap ${
                                 isActive
                                   ? "text-[#0F172A] dark:text-[#F1F5F9] font-semibold"
                                   : "text-slate-600 dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] font-medium"
@@ -2018,35 +2106,39 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                   transition={{ type: "spring", stiffness: 460, damping: 32, mass: 0.8 }}
                                 />
                               )}
-                              <span className="relative z-10">{option.label}</span>
+                              <span className="relative z-10">{t(option.labelKey)}</span>
                             </button>
                           );
                         })}
                       </div>
                     </div>
 
-                    <div className="p-3.5 flex items-center justify-between">
-                      <div>
+                    <div className="p-3.5 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
                         <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                          封面高斯散景背景
+                          {t("settings.ui.bokehTitle")}
                         </span>
                         <p className="text-[11px] text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                          主窗口将根据当前专辑封面呈现动态模糊背景。
+                          {t("settings.ui.bokehDesc")}
                         </p>
                       </div>
-                      <QuartzSwitch
-                        checked={gaussianBokehBackground}
-                        onChange={setGaussianBokehBackground}
-                      />
+                      <div className="shrink-0">
+                        <QuartzSwitch
+                          checked={gaussianBokehBackground}
+                          onChange={setGaussianBokehBackground}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
 
                 <div className="flex flex-col gap-2">
                   <div>
-                    <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">窗口内快捷键</h4>
+                    <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                      {t("settings.ui.windowHotkeysHeading")}
+                    </h4>
                     <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                      主窗口激活时生效，点击条目可修改快捷键。
+                      {t("settings.ui.windowHotkeysDesc")}
                     </p>
                   </div>
                   <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
@@ -2075,22 +2167,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           }}
                           className="quartz-hover-surface w-full min-h-[40px] px-4 py-2 flex flex-col justify-center text-xs text-left focus:outline-none"
                         >
-                          <div className="relative z-10 w-full flex items-center justify-between gap-2">
-                            <span className="text-slate-700 dark:text-[#E2E8F0] font-medium select-none">
-                              {item.label}
+                          <div className="relative z-10 w-full flex items-center justify-between gap-3">
+                            <span className="text-slate-700 dark:text-[#E2E8F0] font-medium select-none min-w-0 truncate">
+                              {t(item.labelKey)}
                             </span>
 
-                            <div className="flex items-center gap-1.5 shrink-0 select-none">
+                            <div className="flex items-center gap-1.5 shrink-0 max-w-[65%] select-none">
                               {isRecording ? (
                                 <span
                                   style={rowFeedback ? undefined : { color: "var(--ambient-accent, #D97706)" }}
-                                  className={`text-[11px] font-medium ${
+                                  className={`text-[11px] font-medium truncate ${
                                     rowFeedback ? "text-red-600 dark:text-red-400" : ""
                                   }`}
                                 >
                                   {liveModPreview
                                     ? `${liveModPreview} + ...`
-                                    : "按下快捷键 · Esc 取消 · Backspace 重置"}
+                                    : t("settings.ui.recordWindowHint")}
                                 </span>
                               ) : (
                                 parts.map((p, idx) => (
@@ -2120,10 +2212,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">系统全局热键</h4>
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                        {t("settings.ui.globalHotkeysHeading")}
+                      </h4>
                       <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                        后台运行或最小化到托盘时仍可控制播放，点击条目可修改。
+                        {t("settings.ui.globalHotkeysDesc")}
                       </p>
                     </div>
                     {globalHotkeysEnabled && (
@@ -2131,7 +2225,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         type="button"
                         onClick={handleRecheckGlobalHotkeys}
                         disabled={isRecheckingHotkeys}
-                        className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0"
+                        className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
                       >
                         <svg
                           width="12"
@@ -2154,41 +2248,46 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
                           <path d="M16 21h5v-5" />
                         </svg>
-                        <span>重新检测</span>
+                        <span>{t("settings.ui.recheckBtn")}</span>
                       </button>
                     )}
                   </div>
 
                   <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
-                    <div className="p-3.5 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        启用系统全局热键
+                    <div className="p-3.5 flex items-center justify-between gap-4">
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] min-w-0 truncate">
+                        {t("settings.ui.enableGlobalHotkeys")}
                       </span>
-                      <QuartzSwitch
-                        checked={globalHotkeysEnabled}
-                        onChange={async (next) => {
-                          setRecordingTarget(null);
-                          setRecordingFeedback(null);
-                          setLiveModPreview("");
-                          const statuses = await setGlobalHotkeysEnabled(next);
-                          if (next) {
-                            const conflicts = GLOBAL_HOTKEY_LIST.filter((item) => {
-                              const combo = (globalHotkeys[item.key] || "").trim();
-                              const st = statuses.find((s) => s.action === item.key);
-                              return Boolean(combo && st?.conflict);
-                            });
-                            if (conflicts.length > 0) {
-                              toast.error(
-                                `全局热键已启用，但有 ${conflicts.length} 项存在冲突：${conflicts
-                                  .map((c) => c.label)
-                                  .join("、")}`
-                              );
-                            } else {
-                              toast.success("已启用系统全局热键");
+                      <div className="shrink-0">
+                        <QuartzSwitch
+                          checked={globalHotkeysEnabled}
+                          onChange={async (next) => {
+                            setRecordingTarget(null);
+                            setRecordingFeedback(null);
+                            setLiveModPreview("");
+                            const statuses = await setGlobalHotkeysEnabled(next);
+                            if (next) {
+                              const conflicts = GLOBAL_HOTKEY_LIST.filter((item) => {
+                                const combo = (globalHotkeys[item.key] || "").trim();
+                                const st = statuses.find((s) => s.action === item.key);
+                                return Boolean(combo && st?.conflict);
+                              });
+                              if (conflicts.length > 0) {
+                                toast.error(
+                                  t("settings.ui.toastGlobalEnabledWithConflicts", {
+                                    count: conflicts.length,
+                                    labels: conflicts
+                                      .map((c) => t(c.labelKey))
+                                      .join(t("settings.ui.listSeparator")),
+                                  })
+                                );
+                              } else {
+                                toast.success(t("settings.ui.toastGlobalEnabled"));
+                              }
                             }
-                          }
-                        }}
-                      />
+                          }}
+                        />
+                      </div>
                     </div>
 
                     <AnimatePresence initial={false}>
@@ -2220,7 +2319,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               </svg>
                               <div className="flex flex-col min-w-0">
                                 <span className="font-semibold text-red-700 dark:text-red-300 leading-snug">
-                                  检测到 {conflictEntries.length} 项全局热键冲突
+                                  {t("settings.ui.conflictBannerTitle", { count: conflictEntries.length })}
                                 </span>
                                 <span className="text-[11px] text-red-600/90 dark:text-red-300/85 truncate leading-tight mt-0.5">
                                   {conflictEntries.map((c) => `${c.label} (${c.combo})`).join(" · ")}
@@ -2231,9 +2330,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               type="button"
                               onClick={handleRecheckGlobalHotkeys}
                               disabled={isRecheckingHotkeys}
-                              className="quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0"
+                              className="quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
                             >
-                              <span>{isRecheckingHotkeys ? "检测中..." : "重新检测"}</span>
+                              <span>
+                                {isRecheckingHotkeys
+                                  ? t("settings.ui.recheckingBtn")
+                                  : t("settings.ui.recheckBtn")}
+                              </span>
                             </button>
                           </div>
                         </motion.div>
@@ -2256,10 +2359,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       );
                       const hasConflict =
                         globalHotkeysEnabled && Boolean(rawKey) && Boolean(entryStatus?.conflict);
+                      const localizedEntryError = entryStatus?.error
+                        ? formatBackendMessage(entryStatus.error, "settings.ui.conflictDefaultTip")
+                        : t("settings.ui.conflictDefaultTip");
                       const conflictBadgeText =
-                        entryStatus?.error?.includes("软件") || entryStatus?.error?.includes("重复")
-                          ? "软件内重复"
-                          : "系统占用";
+                        entryStatus?.error?.startsWith("i18n:hotkeyDuplicate") ||
+                        entryStatus?.error?.includes("软件") ||
+                        entryStatus?.error?.includes("重复")
+                          ? t("settings.ui.conflictBadgeDuplicate")
+                          : t("settings.ui.conflictBadgeSystem");
 
                       return (
                         <button
@@ -2276,18 +2384,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                             globalHotkeysEnabled ? "" : "opacity-60"
                           }`}
                         >
-                          <div className="relative z-10 w-full flex items-center justify-between gap-2">
-                            <span className="text-slate-700 dark:text-[#E2E8F0] font-medium select-none">
-                              {item.label}
+                          <div className="relative z-10 w-full flex items-center justify-between gap-3">
+                            <span className="text-slate-700 dark:text-[#E2E8F0] font-medium select-none min-w-0 truncate">
+                              {t(item.labelKey)}
                             </span>
 
-                            <div className="flex items-center gap-2 shrink-0 select-none">
+                            <div className="flex items-center gap-2 shrink-0 max-w-[68%] select-none">
                               {hasConflict && !isRecording && (
                                 <QuartzTooltip
-                                  content={entryStatus?.error || "该热键已被系统或其他应用占用，请点击重新录制"}
+                                  content={localizedEntryError}
                                   placement="top"
                                 >
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-semibold bg-red-500/10 dark:bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/20 dark:border-red-500/25">
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-semibold bg-red-500/10 dark:bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/20 dark:border-red-500/25 whitespace-nowrap">
                                     <svg
                                       width="10.5"
                                       height="10.5"
@@ -2309,17 +2417,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                               {isRecording ? (
                                 <span
                                   style={rowFeedback ? undefined : { color: "var(--ambient-accent, #D97706)" }}
-                                  className={`text-[11px] font-medium ${
+                                  className={`text-[11px] font-medium truncate ${
                                     rowFeedback ? "text-red-600 dark:text-red-400" : ""
                                   }`}
                                 >
                                   {liveModPreview
                                     ? `${liveModPreview} + ...`
-                                    : "按下组合键 · Esc 取消 · Backspace 禁用"}
+                                    : t("settings.ui.recordGlobalHint")}
                                 </span>
                               ) : parts.length === 0 ? (
                                 <span className="text-[11px] text-slate-400 dark:text-[#64748B] font-normal">
-                                  未绑定
+                                  {t("settings.ui.unbound")}
                                 </span>
                               ) : (
                                 <div className="flex items-center gap-1.5">
@@ -2345,7 +2453,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           )}
                           {!rowFeedback && hasConflict && !isRecording && entryStatus?.error && (
                             <div className="relative z-10 mt-1 text-[11px] text-red-600/90 dark:text-red-400/90 leading-tight">
-                              {entryStatus.error}
+                              {localizedEntryError}
                             </div>
                           )}
                         </button>
@@ -2371,7 +2479,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   return (
     <UnifiedStageModal
       id="settings"
-      title="设置"
+      title={t("settings.title")}
       icon={
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
           <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />

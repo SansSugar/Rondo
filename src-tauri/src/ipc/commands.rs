@@ -20,6 +20,7 @@ use crate::ipc::stream::{RealtimeFrame, StreamManager};
 use crate::ipc::taskbar_lyric::LyricWindowManager;
 use crate::library::db::LibraryDatabase;
 use crate::library::models::Track;
+use crate::locale::{BackendLocaleTexts, LocaleTextsState};
 use crate::windows_integration::WindowsIntegrationManager;
 
 /// Tauri 托管的全局音频与曲库共享状态。
@@ -642,4 +643,16 @@ pub fn clear_file_associations() -> Result<FileAssociationStatus, String> {
 #[tauri::command]
 pub fn open_windows_default_apps() -> Result<(), String> {
     file_associations::open_windows_default_apps()
+}
+
+/// 接收前端同步的当前语言托盘菜单、原生文件对话框与媒体占位词表，并立即刷新系统托盘。
+#[tauri::command]
+pub fn sync_locale_texts(
+    app: tauri::AppHandle,
+    locale_state: State<'_, LocaleTextsState>,
+    lyric_mgr: State<'_, LyricWindowManager>,
+    texts: BackendLocaleTexts,
+) {
+    locale_state.update(texts);
+    lyric_mgr.refresh_tray_labels(&app);
 }

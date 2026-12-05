@@ -47,6 +47,10 @@ fn default_theme_mode() -> String {
     "system".to_string()
 }
 
+fn default_language() -> String {
+    "system".to_string()
+}
+
 fn default_taskbar_lyric_font_size() -> u32 {
     18
 }
@@ -265,6 +269,8 @@ pub struct SettingsConfig {
     pub gaussian_bokeh_background: bool,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_lyric_preferred_mode")]
     pub lyric_preferred_mode: String,
     #[serde(default = "default_taskbar_lyric_font_size")]
@@ -295,6 +301,7 @@ impl Default for SettingsConfig {
             sync_bound_media_to_library: true,
             gaussian_bokeh_background: true,
             theme_mode: default_theme_mode(),
+            language: default_language(),
             lyric_preferred_mode: default_lyric_preferred_mode(),
             taskbar_lyric_font_size: default_taskbar_lyric_font_size(),
             desktop_lyric_font_size: default_desktop_lyric_font_size(),
@@ -324,6 +331,17 @@ impl SettingsConfig {
         match self.theme_mode.as_str() {
             "system" | "light" | "dark" => {}
             _ => self.theme_mode = default_theme_mode(),
+        }
+        let trimmed_lang = self.language.trim();
+        let valid_lang = !trimmed_lang.is_empty()
+            && trimmed_lang.len() <= 32
+            && trimmed_lang
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if valid_lang {
+            self.language = trimmed_lang.to_string();
+        } else {
+            self.language = default_language();
         }
         match self.lyric_preferred_mode.as_str() {
             "taskbar" | "desktop" => {}
@@ -1094,6 +1112,24 @@ mod tests {
         cfg.eq.active_preset = "Acoustic".to_string();
         cfg.sanitize();
         assert_eq!(cfg.eq.active_preset, "Electronic");
+    }
+
+    #[test]
+    fn test_language_config_sanitization() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.settings.language, "system");
+
+        cfg.settings.language = " ja-JP ".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.settings.language, "ja-JP");
+
+        cfg.settings.language = "invalid/path;drop".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.settings.language, "system");
+
+        cfg.settings.language = "   ".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.settings.language, "system");
     }
 
     #[test]

@@ -1,3 +1,5 @@
+import { translate } from "../i18n";
+
 let recordingActive = false;
 
 /** 设置或查询当前是否处于快捷键录制状态，用于暂停窗口内快捷键分发。 */
@@ -154,7 +156,7 @@ export function formatLiveModifiers(e: KeyboardEvent): string {
   return mods.join(" + ");
 }
 
-/** 检查组合键是否命中 Windows 系统常见保留键位，返回中文风险说明。 */
+/** 检查组合键是否命中 Windows 系统常见保留键位，返回本地化风险说明。 */
 export function getReservedGlobalHotkeyWarning(combo: string): string | null {
   const parts = combo
     .split("+")
@@ -176,13 +178,13 @@ export function getReservedGlobalHotkeyWarning(combo: string): string | null {
   }
 
   if (!hasCtrl && hasAlt && !hasShift && mainKey === "f4") {
-    return "Alt + F4 为系统关闭窗口快捷键，请换用其他组合";
+    return translate("settings.ui.errReservedAltF4");
   }
   if (!hasCtrl && hasAlt && !hasShift && mainKey === "space") {
-    return "Alt + Space 为系统窗口菜单快捷键，请换用其他组合";
+    return translate("settings.ui.errReservedAltSpace");
   }
   if (!hasCtrl && !hasAlt && !hasShift && mainKey === "f12") {
-    return "单独的 F12 受 Windows 系统调试热键保留，请搭配修饰键或换用其他按键";
+    return translate("settings.ui.errReservedF12");
   }
   return null;
 }

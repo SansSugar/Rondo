@@ -7,10 +7,22 @@ import {
   LibraryVisualSortRule,
 } from "../types/settings";
 
-const zhCollator = new Intl.Collator("zh-CN", {
-  numeric: true,
-  sensitivity: "base",
-});
+import { getActiveLocaleBcp47, translate } from "../i18n";
+
+const collatorCache = new Map<string, Intl.Collator>();
+
+function getLocaleCollator(): Intl.Collator {
+  const bcp47 = getActiveLocaleBcp47();
+  let cached = collatorCache.get(bcp47);
+  if (!cached) {
+    cached = new Intl.Collator(bcp47, {
+      numeric: true,
+      sensitivity: "base",
+    });
+    collatorCache.set(bcp47, cached);
+  }
+  return cached;
+}
 
 export const DEFAULT_VIEW_SORT_STATE: LibraryViewSortState = {
   baseOrder: "added",
@@ -23,10 +35,13 @@ export const DEFAULT_LIBRARY_SORT_CONFIG: LibrarySortConfig = {
   playlists: {},
 };
 
-export const BASE_ORDER_LABELS: Record<LibraryBaseOrder, string> = {
-  added: "按添加时间",
-  track_number: "按音轨序号",
-};
+export function getBaseOrderLabel(order: LibraryBaseOrder, localeOverride?: string): string {
+  return translate(
+    order === "track_number" ? "library.baseOrder.track_number" : "library.baseOrder.added",
+    undefined,
+    localeOverride
+  );
+}
 
 const VALID_VISUAL_FIELDS = new Set<LibraryVisualSortField>([
   "title",
@@ -98,7 +113,7 @@ function compareNullableTrackNumberAsc(a: Track, b: Track): number {
 }
 
 function compareStableTail(a: Track, b: Track): number {
-  const titleCmp = zhCollator.compare(a.title, b.title);
+  const titleCmp = getLocaleCollator().compare(a.title, b.title);
   if (titleCmp !== 0) return titleCmp;
   return a.id - b.id;
 }
@@ -139,10 +154,11 @@ export function sortTracksByBaseOrder<T extends Track>(
   }
 
   // track_number：有效正整数升序，缺失或 <= 0 统一置底；平局按专辑 -> 歌名 -> id 稳定排序
+  const collator = getLocaleCollator();
   copy.sort((a, b) => {
     const trkCmp = compareNullableTrackNumberAsc(a, b);
     if (trkCmp !== 0) return trkCmp;
-    const albumCmp = zhCollator.compare(a.album, b.album);
+    const albumCmp = collator.compare(a.album, b.album);
     if (albumCmp !== 0) return albumCmp;
     return compareStableTail(a, b);
   });
@@ -168,15 +184,16 @@ export function sortTracksForView<T extends Track>(
   }
 
   const dirFactor = visual.direction === "desc" ? -1 : 1;
+  const collator = getLocaleCollator();
 
   baseSorted.sort((a, b) => {
     switch (visual.field) {
       case "title": {
-        const cmp = zhCollator.compare(a.title, b.title) * dirFactor;
+        const cmp = collator.compare(a.title, b.title) * dirFactor;
         if (cmp !== 0) return cmp;
-        const artistCmp = zhCollator.compare(a.artist, b.artist);
+        const artistCmp = collator.compare(a.artist, b.artist);
         if (artistCmp !== 0) return artistCmp;
-        const albumCmp = zhCollator.compare(a.album, b.album);
+        const albumCmp = collator.compare(a.album, b.album);
         if (albumCmp !== 0) return albumCmp;
         const trkCmp = compareNullableTrackNumberAsc(a, b);
         if (trkCmp !== 0) return trkCmp;
@@ -184,7 +201,7 @@ export function sortTracksForView<T extends Track>(
       }
 
       case "album": {
-        const albumCmp = zhCollator.compare(a.album, b.album) * dirFactor;
+        const albumCmp = collator.compare(a.album, b.album) * dirFactor;
         if (albumCmp !== 0) return albumCmp;
         const trkCmp = compareNullableTrackNumberAsc(a, b);
         if (trkCmp !== 0) return trkCmp;
@@ -192,9 +209,9 @@ export function sortTracksForView<T extends Track>(
       }
 
       case "artist": {
-        const artistCmp = zhCollator.compare(a.artist, b.artist) * dirFactor;
+        const artistCmp = collator.compare(a.artist, b.artist) * dirFactor;
         if (artistCmp !== 0) return artistCmp;
-        const albumCmp = zhCollator.compare(a.album, b.album);
+        const albumCmp = collator.compare(a.album, b.album);
         if (albumCmp !== 0) return albumCmp;
         const trkCmp = compareNullableTrackNumberAsc(a, b);
         if (trkCmp !== 0) return trkCmp;

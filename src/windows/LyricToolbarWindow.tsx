@@ -15,6 +15,7 @@ import {
   extractPaletteFromImage,
 } from "../utils/colorExtractor";
 import { useResolvedTheme } from "../utils/theme";
+import { useTranslation } from "../i18n";
 
 const COLLAPSE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const ENTER_EASE: [number, number, number, number] = [0.2, 0.9, 0.3, 1];
@@ -153,6 +154,7 @@ export const LyricToolbarWindow: React.FC = () => {
   const [hoveredBtn, setHoveredBtn] = useState<string | null>(null);
   const resolvedTheme = useResolvedTheme();
   const isDarkTheme = resolvedTheme === "dark";
+  const { t } = useTranslation();
 
   // 仅监听低频跨窗口事件，不订阅 60fps 音频流
   useEffect(() => {
@@ -683,7 +685,7 @@ export const LyricToolbarWindow: React.FC = () => {
                           tabIndex={isLocked ? -1 : 0}
                           onClick={handlePrev}
                           {...getBtnHoverProps("prev")}
-                          aria-label="上一曲"
+                          aria-label={t("lyricToolbar.previous")}
                           className="w-[22px] h-[22px] rounded-full flex items-center justify-center quartz-hover-surface outline-none shrink-0 transition-transform duration-100 active:scale-[0.94]"
                           style={getIconBtnStyle("prev", "normal")}
                         >
@@ -703,7 +705,7 @@ export const LyricToolbarWindow: React.FC = () => {
                           tabIndex={isLocked ? -1 : 0}
                           onClick={handleTogglePlay}
                           {...getBtnHoverProps("play")}
-                          aria-label={isPlaying ? "暂停" : "播放"}
+                          aria-label={isPlaying ? t("lyricToolbar.pause") : t("lyricToolbar.play")}
                           className="w-[22px] h-[22px] rounded-full flex items-center justify-center outline-none shrink-0 transition-transform duration-100 active:scale-[0.93]"
                           style={playDiscStyle}
                         >
@@ -736,7 +738,7 @@ export const LyricToolbarWindow: React.FC = () => {
                           tabIndex={isLocked ? -1 : 0}
                           onClick={handleNext}
                           {...getBtnHoverProps("next")}
-                          aria-label="下一曲"
+                          aria-label={t("lyricToolbar.next")}
                           className="w-[22px] h-[22px] rounded-full flex items-center justify-center quartz-hover-surface outline-none shrink-0 transition-transform duration-100 active:scale-[0.94]"
                           style={getIconBtnStyle("next", "normal")}
                         >
@@ -807,10 +809,10 @@ export const LyricToolbarWindow: React.FC = () => {
                           {...getBtnHoverProps("mode")}
                           aria-label={
                             winState.taskbarAutoHide
-                              ? "系统已启用自动隐藏任务栏，当前强制使用桌面悬浮歌词"
+                              ? t("lyricToolbar.taskbarAutoHideForced")
                               : isTaskbar
-                              ? "切换为桌面悬浮歌词"
-                              : "嵌入任务栏歌词"
+                              ? t("lyricToolbar.switchToDesktop")
+                              : t("lyricToolbar.switchToTaskbar")
                           }
                           className="w-[24px] h-[24px] rounded-full flex items-center justify-center quartz-hover-surface outline-none shrink-0 transition-transform duration-100 active:scale-[0.94] disabled:opacity-35"
                           style={getIconBtnStyle("mode", "normal")}
@@ -856,7 +858,7 @@ export const LyricToolbarWindow: React.FC = () => {
                           disabled={!hasTrack}
                           onClick={handleToggleFavorite}
                           {...getBtnHoverProps("favorite")}
-                          aria-label={isFavorite ? "取消喜欢" : "喜欢当前歌曲"}
+                          aria-label={isFavorite ? t("lyricToolbar.unfavorite") : t("lyricToolbar.favorite")}
                           className="w-[24px] h-[24px] rounded-full flex items-center justify-center quartz-hover-surface outline-none shrink-0 transition-transform duration-100 active:scale-[0.94] disabled:opacity-35"
                           style={getIconBtnStyle("favorite", "favorite")}
                         >
@@ -880,7 +882,7 @@ export const LyricToolbarWindow: React.FC = () => {
                           tabIndex={isLocked ? -1 : 0}
                           onClick={handleClose}
                           {...getBtnHoverProps("close")}
-                          aria-label="关闭歌词"
+                          aria-label={t("lyricToolbar.close")}
                           className="w-[24px] h-[24px] rounded-full flex items-center justify-center quartz-hover-surface outline-none shrink-0 transition-transform duration-100 active:scale-[0.94]"
                           style={getIconBtnStyle("close", "close")}
                         >
@@ -912,7 +914,7 @@ export const LyricToolbarWindow: React.FC = () => {
                   onClick={handleToggleLock}
                   {...getBtnHoverProps("lock")}
                   data-testid="lyric-toolbar-lock-btn"
-                  aria-label={isLocked ? "解锁歌词（恢复鼠标交互）" : "锁定歌词（鼠标穿透）"}
+                  aria-label={isLocked ? t("lyricToolbar.unlock") : t("lyricToolbar.lock")}
                   className="relative w-[24px] h-[24px] rounded-full flex items-center justify-center quartz-hover-surface outline-none transition-transform duration-100 active:scale-[0.94]"
                   style={getIconBtnStyle("lock", "lock")}
                 >

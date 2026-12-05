@@ -1,4 +1,5 @@
 import { Component, ErrorInfo, ReactNode } from "react";
+import { translate } from "../../i18n";
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -53,12 +54,20 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   handleCopy = async () => {
     const { error, errorInfo } = this.state;
     const errorDetails = [
-      `【Rondo 错误诊断报告】`,
-      `组件: ${this.props.title || "未知组件"}`,
-      `时间: ${new Date().toLocaleString()}`,
-      `错误信息: ${error?.message || "未知错误"}`,
-      `堆栈:\n${error?.stack || "无堆栈信息"}`,
-      `组件树:\n${errorInfo?.componentStack || "无组件树"}`,
+      translate("errorBoundary.reportHeader"),
+      translate("errorBoundary.reportComponent", {
+        name: this.props.title || translate("errorBoundary.reportUnknownComponent"),
+      }),
+      translate("errorBoundary.reportTime", { time: new Date().toLocaleString() }),
+      translate("errorBoundary.reportMessage", {
+        message: error?.message || translate("errorBoundary.reportUnknownError"),
+      }),
+      translate("errorBoundary.reportStack", {
+        stack: error?.stack || translate("errorBoundary.reportNoStack"),
+      }),
+      translate("errorBoundary.reportTree", {
+        tree: errorInfo?.componentStack || translate("errorBoundary.reportNoTree"),
+      }),
     ].join("\n\n");
 
     try {
@@ -76,7 +85,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         return this.props.fallback;
       }
 
-      const { title = "组件运行异常", isGlobal = false } = this.props;
+      const {
+        title = translate(
+          this.props.isGlobal ? "errorBoundary.globalTitle" : "errorBoundary.defaultTitle"
+        ),
+        isGlobal = false,
+      } = this.props;
       const { error, copied } = this.state;
 
       return (
@@ -105,14 +119,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               {title}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 px-2 line-clamp-2">
-              {error?.message || "检测到未预期的 JavaScript 运行时异常，已安全隔离此区域。"}
+              {error?.message || translate("errorBoundary.defaultMessage")}
             </p>
 
             {error?.stack && (
               <div className="w-full mb-4 text-left">
                 <details className="text-[10px] text-slate-500 dark:text-slate-400 group">
                   <summary className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors list-none flex items-center justify-center gap-1 py-1">
-                    <span>查看技术堆栈详情</span>
+                    <span>{translate("errorBoundary.viewStack")}</span>
                     <span className="transition-transform group-open:rotate-180">▾</span>
                   </summary>
                   <pre className="mt-2 p-2.5 rounded-xl bg-slate-100/90 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 font-mono text-[9.5px] max-h-32 overflow-y-auto leading-relaxed whitespace-pre-wrap break-all border border-slate-200/60 dark:border-white/10 select-text">
@@ -122,13 +136,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               </div>
             )}
 
-            <div className="flex items-center gap-2 w-full justify-center pt-1">
+            <div className="flex items-center gap-2 w-full justify-center pt-1 flex-wrap">
               <button
                 type="button"
                 onClick={this.handleCopy}
                 className="quartz-btn quartz-btn-secondary quartz-btn-capsule px-3.5"
               >
-                {copied ? "已复制日志 ✓" : "复制错误日志"}
+                {copied ? translate("errorBoundary.copiedLog") : translate("errorBoundary.copyLog")}
               </button>
 
               <button
@@ -136,7 +150,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 onClick={this.handleReset}
                 className="quartz-btn quartz-btn-primary quartz-btn-capsule px-4 shrink-0"
               >
-                重试恢复
+                {translate("errorBoundary.retry")}
               </button>
 
               {isGlobal && (
@@ -145,7 +159,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   onClick={this.handleReload}
                   className="quartz-btn quartz-btn-secondary quartz-btn-capsule px-3.5"
                 >
-                  刷新页面
+                  {translate("errorBoundary.reload")}
                 </button>
               )}
             </div>

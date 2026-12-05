@@ -6,6 +6,7 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 
 use crate::library::playlist::replace_file_safely;
+use crate::locale::{format_i18n, format_i18n_param};
 
 const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
 const MAX_COVER_REDIRECTS: usize = 3;
@@ -132,9 +133,9 @@ fn check_netease_response_code(json: &serde_json::Value) -> Result<(), String> {
     if let Some(code) = json.get("code").and_then(|v| v.as_i64()) {
         if code != 200 {
             if matches!(code, -460 | 405 | 406) {
-                return Err("在线匹配触发平台风控或频率限制，请稍后重试".to_string());
+                return Err(format_i18n("onlineRateLimited"));
             }
-            return Err(format!("在线匹配接口返回异常状态码: {code}"));
+            return Err(format_i18n_param("onlineHttpError", "detail", &code.to_string()));
         }
     }
     Ok(())
@@ -210,7 +211,7 @@ pub(crate) fn parse_lyric_response_json(
     if json.get("nolyric").and_then(|v| v.as_bool()) == Some(true)
         || json.get("uncollected").and_then(|v| v.as_bool()) == Some(true)
     {
-        return Err("该歌曲暂无可用在线歌词".to_string());
+        return Err(format_i18n("onlineNoLyric"));
     }
 
     let lrc = json
@@ -305,9 +306,9 @@ pub async fn search_online_candidates(keyword: &str) -> Result<Vec<OnlineMatchCa
         .header("Referer", "https://music.163.com")
         .send()
         .await
-        .map_err(|e| format!("网络请求失败: {e}"))?
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?
         .error_for_status()
-        .map_err(|e| format!("在线搜索响应异常: {e}"))?;
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?;
 
     let json: serde_json::Value = res.json().await.map_err(|e| format!("解析 JSON 失败: {e}"))?;
     let mut candidates = parse_search_candidates_json(&json)?;
@@ -346,9 +347,9 @@ pub async fn fetch_online_lyrics(song_id: i64) -> Result<OnlineLyricResult, Stri
         .header("Referer", "https://music.163.com")
         .send()
         .await
-        .map_err(|e| format!("网络请求失败: {e}"))?
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?
         .error_for_status()
-        .map_err(|e| format!("获取在线歌词响应异常: {e}"))?;
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?;
 
     let json: serde_json::Value = res.json().await.map_err(|e| format!("解析 JSON 失败: {e}"))?;
     parse_lyric_response_json(&json)
@@ -364,28 +365,28 @@ pub async fn download_cover_to_file(cover_url: &str, target_path: &Path) -> Resu
         .header("Referer", "https://music.163.com")
         .send()
         .await
-        .map_err(|e| format!("下载封面失败: {e}"))?
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?
         .error_for_status()
-        .map_err(|e| format!("封面响应异常: {e}"))?;
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?;
 
     if res.content_length().is_some_and(|len| len > MAX_COVER_BYTES as u64) {
-        return Err("远程封面体积超过 10 MiB 上限".to_string());
+        return Err(format_i18n("onlineCoverTooLarge"));
     }
 
     let mut bytes = Vec::new();
     while let Some(chunk) = res
         .chunk()
         .await
-        .map_err(|e| format!("读取图片数据失败: {e}"))?
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?
     {
         if bytes.len().saturating_add(chunk.len()) > MAX_COVER_BYTES {
-            return Err("远程封面体积超过 10 MiB 上限".to_string());
+            return Err(format_i18n("onlineCoverTooLarge"));
         }
         bytes.extend_from_slice(&chunk);
     }
 
     if bytes.is_empty() || !is_valid_image_magic(&bytes) {
-        return Err("远程响应不是有效的图片文件".to_string());
+        return Err(format_i18n("onlineInvalidImage"));
     }
 
     if let Some(parent) = target_path.parent() {
@@ -468,7 +469,7 @@ mod tests {
     fn test_netease_risk_control_and_multi_artists() {
         let risk_json = serde_json::json!({ "code": -460, "msg": "Cheating" });
         let err = parse_search_candidates_json(&risk_json).unwrap_err();
-        assert!(err.contains("风控"));
+        assert_eq!(err, "i18n:onlineRateLimited");
 
         let ok_json = serde_json::json!({
             "code": 200,
