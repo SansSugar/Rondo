@@ -44,6 +44,7 @@ let lastSeekTimestamp = 0;
 let lastSeekTargetMs = 0;
 let lastVolumeActionTimestamp = 0;
 let lastMuteActionTimestamp = 0;
+let lastPlayStateActionTimestamp = 0;
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   isPlaying: false,
@@ -69,6 +70,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     isSwitchingTrack = true;
     lastSeekTimestamp = 0;
     lastSeekTargetMs = 0;
+    lastPlayStateActionTimestamp = 0;
     set({
       positionMs: 0,
       durationMs: expectedDurationMs,
@@ -119,11 +121,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           nowMs - lastVolumeActionTimestamp < 150 ? get().volume : frame.volume;
         const effectiveMuted =
           nowMs - lastMuteActionTimestamp < 150 ? get().isMuted : frame.is_muted;
+        const effectiveIsPlaying =
+          nowMs - lastPlayStateActionTimestamp < 150 ? get().isPlaying : frame.is_playing;
 
         set({
           positionMs: effectivePos,
           durationMs: frame.duration_ms,
-          isPlaying: frame.is_playing,
+          isPlaying: effectiveIsPlaying,
           volume: effectiveVolume,
           isMuted: effectiveMuted,
           abState: frame.ab_state,
@@ -170,16 +174,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   togglePlay: async () => {
-    const { isPlaying } = get();
+    const prevPlaying = get().isPlaying;
+    const nextPlaying = !prevPlaying;
+    // 乐观切换播放态并短时屏蔽在途旧推流帧，避免等待后端 IPC 与系统媒体状态同步导致按钮反馈迟滞
+    lastPlayStateActionTimestamp = performance.now();
+    set({ isPlaying: nextPlaying });
     try {
-      if (isPlaying) {
+      if (prevPlaying) {
         await invoke("pause_track");
-        set({ isPlaying: false });
       } else {
         await invoke("resume_track");
-        set({ isPlaying: true });
       }
     } catch (err) {
+      lastPlayStateActionTimestamp = 0;
+      set({ isPlaying: prevPlaying });
       console.error("Failed to toggle play:", err);
     }
   },
