@@ -297,10 +297,10 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
   const wheelAccumRef = useRef<number>(0);
   const lastWheelTimeRef = useRef<number>(0);
+  const lastWheelDeltaAbsRef = useRef<number>(0);
   const pendingWheelStepsRef = useRef<number>(0);
   const wheelRafRef = useRef<number | null>(null);
   const isPointerInsideRef = useRef<boolean>(false);
-  const scrubIdleTimerRef = useRef<number | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
 
   const stopSnapBackAnimation = () => {
@@ -455,6 +455,9 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     return internalLyricIndex;
   }, [externalLyricIndex, lyrics, interludeState, lyricStructure, internalLyricIndex]);
 
+  const activeLyricIndexRef = useRef<number>(activeLyricIndex);
+  activeLyricIndexRef.current = activeLyricIndex;
+
   const lockedIndex = seekLockTargetRef.current ? seekLockTargetRef.current.index : null;
   const viewCenterIndex = isScrubbing
     ? scrubIndex
@@ -485,6 +488,16 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
   }
 
   useEffect(() => {
+    clearAllScrubTimers();
+    stopSnapBackAnimation();
+    if (wheelRafRef.current !== null) {
+      cancelAnimationFrame(wheelRafRef.current);
+      wheelRafRef.current = null;
+    }
+    if (seekTimeoutRef.current !== null) {
+      clearTimeout(seekTimeoutRef.current);
+      seekTimeoutRef.current = null;
+    }
     epochRef.current = 0;
     prevCenterIndexRef.current = 0;
     jumpDirRef.current = 1;
@@ -493,15 +506,12 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     outroSilenceStartRef.current = null;
     pendingWheelStepsRef.current = 0;
     wheelAccumRef.current = 0;
+    lastWheelDeltaAbsRef.current = 0;
     setIsScrubbing(false);
     setScrubIndex(0);
   }, [currentTrack?.id]);
 
   const clearAllScrubTimers = () => {
-    if (scrubIdleTimerRef.current !== null) {
-      clearTimeout(scrubIdleTimerRef.current);
-      scrubIdleTimerRef.current = null;
-    }
     if (leaveTimerRef.current !== null) {
       clearTimeout(leaveTimerRef.current);
       leaveTimerRef.current = null;
@@ -511,21 +521,9 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
   // 交由统一弹簧动画归位，避免每帧 rAF 手动驱动 React 状态重渲染
   const triggerSnapBack = () => {
     stopSnapBackAnimation();
-    if (isScrubbing) {
-      setIsScrubbing(false);
-      setScrubIndex(activeLyricIndex);
-      stepDeltaRef.current = 0;
-    }
-  };
-
-  const resetScrubIdleTimer = () => {
-    clearAllScrubTimers();
-    scrubIdleTimerRef.current = window.setTimeout(() => {
-      if (!seekLockTargetRef.current) {
-        triggerSnapBack();
-      }
-      scrubIdleTimerRef.current = null;
-    }, 2500);
+    setIsScrubbing(false);
+    setScrubIndex(activeLyricIndexRef.current);
+    stepDeltaRef.current = 0;
   };
 
   const startLeaveTimer = () => {
@@ -533,7 +531,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
       clearTimeout(leaveTimerRef.current);
     }
     leaveTimerRef.current = window.setTimeout(() => {
-      if (!seekLockTargetRef.current) {
+      if (!seekLockTargetRef.current && !isPointerInsideRef.current) {
         triggerSnapBack();
       }
       leaveTimerRef.current = null;
@@ -542,13 +540,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
   const handlePointerEnter = () => {
     isPointerInsideRef.current = true;
-    if (leaveTimerRef.current !== null) {
-      clearTimeout(leaveTimerRef.current);
-      leaveTimerRef.current = null;
-    }
-    if (isScrubbing && !isSnappingBack && !seekLockTargetRef.current) {
-      resetScrubIdleTimer();
-    }
+    clearAllScrubTimers();
   };
 
   const handlePointerLeave = () => {
@@ -560,41 +552,62 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
   const handleWheel = (e: React.WheelEvent) => {
     if (!lyrics || lyrics.length === 0) return;
+    if (e.deltaY === 0) return;
 
     stopSnapBackAnimation();
 
+    // 能触发容器滚轮事件时指针必然位于歌词区域内，先取消移出回正，避免窗口刚聚焦未触发 pointerenter 时误回正
+    isPointerInsideRef.current = true;
+    clearAllScrubTimers();
+
     const now = performance.now();
-    if (now - lastWheelTimeRef.current > 260) {
+    const dt = now - lastWheelTimeRef.current;
+    if (dt > 260) {
       wheelAccumRef.current = 0;
+      lastWheelDeltaAbsRef.current = 0;
     }
     lastWheelTimeRef.current = now;
 
-    // 统一行/页模式滚轮到像素尺度，避免按行滚轮驱动下灵敏度骤降
-    const normalizedDeltaY =
-      e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 320 : e.deltaY;
+    const absDeltaY = Math.abs(e.deltaY);
+    const prevAbsDeltaY = lastWheelDeltaAbsRef.current;
+    lastWheelDeltaAbsRef.current = absDeltaY;
 
-    // 方向反转时立刻清空反向余量，消除来回微调时的响应滞后
-    if (
-      wheelAccumRef.current !== 0 &&
-      Math.sign(normalizedDeltaY) !== Math.sign(wheelAccumRef.current)
-    ) {
-      wheelAccumRef.current = normalizedDeltaY;
+    // Windows 鼠标滚轮单格像素值常见为 100~150px，若直接除以小阈值会导致每拨一格隔行跳 2 行；
+    // 通过离散刻度特征与触控板连续惯性滑动分流，确保鼠标逐格精确选行且触控板仍可高速多步推进
+    const isDiscreteWheelNotch =
+      e.deltaMode !== 0 ||
+      (e.deltaX === 0 &&
+        absDeltaY >= 80 &&
+        (dt > 35 || (prevAbsDeltaY > 0 && Math.abs(absDeltaY - prevAbsDeltaY) < 2)));
+
+    let clampedSteps = 0;
+    if (isDiscreteWheelNotch) {
+      wheelAccumRef.current = 0;
+      clampedSteps = Math.sign(e.deltaY);
     } else {
-      wheelAccumRef.current += normalizedDeltaY;
+      // 方向反转时立刻清空反向余量，消除触控板来回微调时的响应滞后
+      if (
+        wheelAccumRef.current !== 0 &&
+        Math.sign(e.deltaY) !== Math.sign(wheelAccumRef.current)
+      ) {
+        wheelAccumRef.current = e.deltaY;
+      } else {
+        wheelAccumRef.current += e.deltaY;
+      }
+
+      const TOUCHPAD_THRESHOLD = 55;
+      if (Math.abs(wheelAccumRef.current) < TOUCHPAD_THRESHOLD) return;
+
+      const rawSteps = Math.trunc(wheelAccumRef.current / TOUCHPAD_THRESHOLD);
+      wheelAccumRef.current %= TOUCHPAD_THRESHOLD;
+      clampedSteps = Math.max(-3, Math.min(3, rawSteps));
     }
 
-    const THRESHOLD = 65;
-    if (Math.abs(wheelAccumRef.current) < THRESHOLD) return;
-
-    // 保留余量并允许单帧多步推进，防止触控板快滑或猛滚时动能被截断丢弃
-    const rawSteps = Math.trunc(wheelAccumRef.current / THRESHOLD);
-    wheelAccumRef.current %= THRESHOLD;
-    const clampedSteps = Math.max(-3, Math.min(3, rawSteps));
     if (clampedSteps === 0) return;
 
     pendingWheelStepsRef.current += clampedSteps;
 
-    // 按屏幕刷新率合批高频滚轮事件，避免 120Hz+ 触控板在单帧内反复触发 React diff
+    // 按屏幕刷新率合批高频滚轮事件，避免 120Hz+ 触控板或高速连滚在单帧内反复触发 React diff
     if (wheelRafRef.current === null) {
       wheelRafRef.current = requestAnimationFrame(() => {
         wheelRafRef.current = null;
@@ -613,8 +626,6 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
         if (!isPointerInsideRef.current) {
           startLeaveTimer();
-        } else {
-          resetScrubIdleTimer();
         }
       });
     }
