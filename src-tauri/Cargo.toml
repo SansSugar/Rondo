@@ -3,7 +3,7 @@ name = "rondo"
 version = "3.0.0"
 description = "Rondo - Pure Local Lossless Music Player powered by miniaudio"
 authors = ["SansSugar"]
-license = "GPL-3.0"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/SansSugar/Rondo"
 edition = "2021"
 
