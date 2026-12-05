@@ -64,8 +64,12 @@ const GROOVE_COLLAPSE_TRANSITION = {
  * 支持悬停展开 64 柱音频波形包络、歌词/时间戳预览浮标、A-B 区间高亮及拖拽寻道。
  */
 export const ProgressBar: React.FC = () => {
-  const { positionMs, durationMs, seek, abState } = usePlayerStore();
-  const { currentLyrics, currentTrack } = useLibraryStore();
+  const positionMs = usePlayerStore((s) => s.positionMs);
+  const durationMs = usePlayerStore((s) => s.durationMs);
+  const seek = usePlayerStore((s) => s.seek);
+  const abState = usePlayerStore((s) => s.abState);
+  const currentLyrics = useLibraryStore((s) => s.currentLyrics);
+  const currentTrack = useLibraryStore((s) => s.currentTrack);
   const resolvedTheme = useResolvedTheme();
   const isDark = resolvedTheme === "dark";
 

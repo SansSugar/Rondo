@@ -16,9 +16,12 @@ interface PlayerState {
   /** 128 柱归一化频谱数据 */
   spectrum: number[];
   isStreamInitialized: boolean;
+  /** 主窗口最小化或隐藏至托盘期间置 true，暂停前景动画但保持 DOM/Canvas 缓冲区不销毁 */
+  isWindowSuspended: boolean;
   onTrackEnded: (() => void) | null;
 
   setOnTrackEnded: (callback: (() => void) | null) => void;
+  setWindowSuspended: (suspended: boolean) => void;
   /** 初始化 60fps 实时推流通道并并发拉取一次状态快照；重复调用直接跳过 */
   initStream: () => Promise<void>;
   /** 在切歌前重置进度并开启 300ms 过渡锁，屏蔽旧音频流残留帧 */
@@ -52,9 +55,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   abState: "Idle",
   spectrum: new Array(128).fill(0),
   isStreamInitialized: false,
+  isWindowSuspended: false,
   onTrackEnded: null,
 
   setOnTrackEnded: (callback) => set({ onTrackEnded: callback }),
+  setWindowSuspended: (suspended) => {
+    if (get().isWindowSuspended !== suspended) {
+      set({ isWindowSuspended: suspended });
+    }
+  },
 
   prepareTrackSwitch: (expectedDurationMs: number) => {
     isSwitchingTrack = true;
@@ -118,7 +127,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           volume: effectiveVolume,
           isMuted: effectiveMuted,
           abState: frame.ab_state,
-          spectrum: frame.spectrum,
+          spectrum: frame.spectrum.length > 0 ? frame.spectrum : get().spectrum,
         });
 
         // 曲目自然结束判定：优先采用底层 is_ended，兜底检查 position_ms >= duration_ms，并以 1500ms 节流防重复触发

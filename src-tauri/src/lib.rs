@@ -54,6 +54,9 @@ use windows_integration::WindowsIntegrationManager;
 #[tauri::command]
 fn app_minimize(window: tauri::Window) {
     let _ = window.minimize();
+    if let Some(st) = window.app_handle().try_state::<AppAudioState>() {
+        st.stream_mgr.wake();
+    }
 }
 
 #[tauri::command]
@@ -71,6 +74,9 @@ fn app_toggle_maximize(window: tauri::Window) {
 fn app_close(window: tauri::Window) {
     // 关闭按钮仅隐藏至系统托盘以保持后台播放
     let _ = window.hide();
+    if let Some(st) = window.app_handle().try_state::<AppAudioState>() {
+        st.stream_mgr.wake();
+    }
 }
 
 static EXIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
@@ -364,10 +370,90 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
     if let Some(st) = app.try_state::<AppAudioState>() {
         st.win_integration.resync_taskbar();
+        st.stream_mgr.wake();
     }
 }
 
 static PANIC_LOG_PATH: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn apply_native_window_icon_raw(raw_hwnd: isize) {
+    if raw_hwnd == 0 {
+        return;
+    }
+
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+        SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SYSTEM_METRICS_INDEX, WM_SETICON,
+    };
+
+    const APP_ICON_RES_ID: usize = 32512;
+
+    let hwnd = HWND(raw_hwnd as *mut std::ffi::c_void);
+    let Ok(hmodule) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinst = HINSTANCE(hmodule.0);
+
+    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+        0 => 96,
+        d => d,
+    };
+
+    let metric = |index: SYSTEM_METRICS_INDEX, fallback: i32| -> i32 {
+        let v = unsafe { GetSystemMetricsForDpi(index, dpi) };
+        if v > 0 {
+            return v;
+        }
+        let sys = unsafe { GetSystemMetrics(index) };
+        if sys > 0 {
+            sys
+        } else {
+            fallback
+        }
+    };
+
+    // 覆盖 tao 通过 CreateIcon(8-bpp AND mask) 生成的破损窗口图标，改用 PE 内嵌原生图标资源
+    let icon_targets = [
+        (
+            ICON_SMALL,
+            metric(SM_CXSMICON, 16),
+            metric(SM_CYSMICON, 16),
+        ),
+        (ICON_BIG, metric(SM_CXICON, 32), metric(SM_CYICON, 32)),
+    ];
+
+    for (icon_slot, cx, cy) in icon_targets {
+        if let Ok(handle) = unsafe {
+            LoadImageW(
+                hinst,
+                PCWSTR(APP_ICON_RES_ID as *const u16),
+                IMAGE_ICON,
+                cx,
+                cy,
+                LR_SHARED,
+            )
+        } {
+            if !handle.is_invalid() {
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        WM_SETICON,
+                        WPARAM(icon_slot as usize),
+                        LPARAM(handle.0 as isize),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_native_window_icon_raw(_raw_hwnd: isize) {}
 
 fn build_app_windows(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()> {
     let webview_dir = &app_paths.webview_dir;
@@ -385,8 +471,9 @@ fn build_app_windows(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()
         .data_directory(webview_dir.clone())
         .build()?;
     let _ = main_window.set_shadow(false);
+    apply_native_window_icon_raw(main_window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
 
-    let _desktop_lyric = WebviewWindowBuilder::new(app, "desktop-lyric", WebviewUrl::default())
+    let desktop_lyric = WebviewWindowBuilder::new(app, "desktop-lyric", WebviewUrl::default())
         .title("Rondo 桌面/任务栏歌词")
         .inner_size(440.0, 48.0)
         .resizable(false)
@@ -400,8 +487,9 @@ fn build_app_windows(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()
         .visible(false)
         .data_directory(webview_dir.clone())
         .build()?;
+    apply_native_window_icon_raw(desktop_lyric.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
 
-    let _lyric_toolbar = WebviewWindowBuilder::new(app, "lyric-toolbar", WebviewUrl::default())
+    let lyric_toolbar = WebviewWindowBuilder::new(app, "lyric-toolbar", WebviewUrl::default())
         .title("Rondo 歌词悬浮控制栏")
         .inner_size(236.0, 44.0)
         .resizable(false)
@@ -415,6 +503,7 @@ fn build_app_windows(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()
         .visible(false)
         .data_directory(webview_dir.clone())
         .build()?;
+    apply_native_window_icon_raw(lyric_toolbar.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
 
     Ok(())
 }
@@ -842,13 +931,30 @@ pub fn run() {
                         // 拦截 Alt+F4 与任务栏“关闭窗口”操作，统一隐藏至托盘而非销毁主窗口
                         api.prevent_close();
                         let _ = window.hide();
+                        if let Some(st) = window.app_handle().try_state::<AppAudioState>() {
+                            st.stream_mgr.wake();
+                        }
                     }
-                    tauri::WindowEvent::Focused(true) | tauri::WindowEvent::Resized(_) => {
-                        if window.is_visible().unwrap_or(false) {
-                            if let Some(st) = window.app_handle().try_state::<AppAudioState>() {
+                    tauri::WindowEvent::Focused(focused) => {
+                        if let Some(st) = window.app_handle().try_state::<AppAudioState>() {
+                            if *focused && window.is_visible().unwrap_or(false) {
                                 st.win_integration.resync_taskbar_if_dirty();
                             }
+                            st.stream_mgr.wake();
                         }
+                    }
+                    tauri::WindowEvent::Resized(_) => {
+                        if let Some(st) = window.app_handle().try_state::<AppAudioState>() {
+                            if window.is_visible().unwrap_or(false) {
+                                st.win_integration.resync_taskbar_if_dirty();
+                            }
+                            st.stream_mgr.wake();
+                        }
+                    }
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                        apply_native_window_icon_raw(
+                            window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0),
+                        );
                     }
                     _ => {}
                 }

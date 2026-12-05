@@ -1,6 +1,11 @@
 fn main() {
-    // 声明 vendor C 源码依赖监听，防止改动后 Cargo 跳过重编译
+    // 声明 vendor C 源码与图标资源依赖监听，防止改动后 Cargo 跳过重编译
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
+    println!("cargo:rerun-if-changed=icons/128x128.png");
+    println!("cargo:rerun-if-changed=icons/128x128@2x.png");
     println!("cargo:rerun-if-changed=../vendor/miniaudio_impl.c");
     println!("cargo:rerun-if-changed=../vendor/miniaudio.h");
     println!("cargo:rerun-if-changed=../vendor/stb_vorbis.c");

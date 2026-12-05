@@ -19,6 +19,7 @@ export interface TurntableDeckProps {
   track: Track | null;
   coverUrl: string | null;
   isPlaying: boolean;
+  suspended?: boolean;
   positionMs?: number;
   durationMs: number;
   /** 0~1 范围的低频能量；未传时自动读取 CSS 变量 --bass-energy */
@@ -63,6 +64,7 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
   track,
   coverUrl,
   isPlaying,
+  suspended = false,
   positionMs,
   durationMs,
   bassEnergy,
@@ -262,8 +264,28 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
   const velocityRef = useRef<number>(0); // deg/s
   const lastTimeRef = useRef<number>(performance.now());
   const rafIdRef = useRef<number | null>(null);
+  const wasSuspendedRef = useRef<boolean>(suspended);
 
   useEffect(() => {
+    if (suspended) {
+      wasSuspendedRef.current = true;
+      if (!isPlaying) {
+        velocityRef.current = 0;
+      }
+      return;
+    }
+
+    if (wasSuspendedRef.current) {
+      wasSuspendedRef.current = false;
+      if (isPlaying) {
+        velocityRef.current = Math.max(velocityRef.current, 48);
+      }
+    }
+
+    if (!isPlaying && velocityRef.current === 0) {
+      return;
+    }
+
     const loop = (now: number) => {
       const dt = Math.min((now - lastTimeRef.current) / 1000, 0.1);
       lastTimeRef.current = now;
@@ -284,6 +306,11 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
         }
       }
 
+      if (!isPlaying && velocityRef.current === 0) {
+        rafIdRef.current = null;
+        return;
+      }
+
       rafIdRef.current = requestAnimationFrame(loop);
     };
 
@@ -293,9 +320,10 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     return () => {
       if (rafIdRef.current) {
         cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
       }
     };
-  }, [isPlaying]);
+  }, [isPlaying, suspended]);
 
   // 唱臂升降杆抬起状态（true 时放大投影与轻微上浮）
   const [isCueUp, setIsCueUp] = useState<boolean>(!isPlaying);
@@ -442,10 +470,32 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
   }, [isPlaying, overrideAngle, liveRatio]);
 
   const armSpringAngle = useSpring(targetArmAngle, { stiffness: 120, damping: 20 });
+  const prevSuspendedForArmRef = useRef<boolean>(suspended);
 
   useEffect(() => {
+    const justRestored = prevSuspendedForArmRef.current && !suspended;
+    prevSuspendedForArmRef.current = suspended;
+
+    if (justRestored) {
+      const dur = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
+      const pos = usePlayerStore.getState().positionMs;
+      const freshRatio = dur > 0 ? Math.min(Math.max(pos / dur, 0), 1) : 0;
+      if (Math.abs(freshRatio - lastRatioRef.current) >= 0.001) {
+        lastRatioRef.current = freshRatio;
+        setLiveRatio(freshRatio);
+      }
+      const snapAngle =
+        overrideAngle !== null
+          ? overrideAngle
+          : !isPlaying
+          ? TONEARM_PARK_ANGLE
+          : TONEARM_START_ANGLE + freshRatio * TONEARM_SWEEP_SPAN;
+      armSpringAngle.jump(snapAngle);
+      return;
+    }
+
     armSpringAngle.set(targetArmAngle);
-  }, [targetArmAngle, armSpringAngle]);
+  }, [targetArmAngle, armSpringAngle, suspended, durationMs, track?.duration_ms, overrideAngle, isPlaying]);
 
   // 监听根节点明暗主题变化，驱动 4× 金属唱臂贴图同步切换
   const [themeMode, setThemeMode] = useState<TurntableTheme>(() => {

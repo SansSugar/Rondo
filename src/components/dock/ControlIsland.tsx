@@ -1141,6 +1141,8 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   const volumeTrackRef = useRef<HTMLDivElement | null>(null);
   const volumeTrackHitRef = useRef<HTMLDivElement | null>(null);
   const isDraggingVolRef = useRef<boolean>(false);
+  // 记录滚轮调音时的指针坐标：滚轮仅位移滑块而非主动悬停，需屏蔽同坐标合成 pointermove 以免误触发滑块高亮
+  const wheelPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const [isVolTrackHovered, setIsVolTrackHovered] = useState(false);
   const [isVolThumbHovered, setIsVolThumbHovered] = useState(false);
   const [isVolDragging, setIsVolDragging] = useState(false);
@@ -1973,6 +1975,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   );
 
   const handleVolumePointerEnter = (e: React.PointerEvent) => {
+    wheelPointerPosRef.current = null;
     setIsVolTrackHovered(true);
     if (!isDraggingVolRef.current) {
       setIsVolThumbHovered(checkPointerInThumb(e.clientX, e.clientY));
@@ -1980,6 +1983,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   };
 
   const handleVolumePointerLeave = () => {
+    wheelPointerPosRef.current = null;
     if (!isDraggingVolRef.current) {
       setIsVolTrackHovered(false);
       setIsVolThumbHovered(false);
@@ -1988,6 +1992,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
 
   const handleVolumePointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
+    wheelPointerPosRef.current = null;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     isDraggingVolRef.current = true;
     setIsVolDragging(true);
@@ -1999,6 +2004,11 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     if (isDraggingVolRef.current) {
       updateVolumeFromPointer(e.clientX);
     } else {
+      const wheelPos = wheelPointerPosRef.current;
+      if (wheelPos && wheelPos.x === e.clientX && wheelPos.y === e.clientY) {
+        return;
+      }
+      wheelPointerPosRef.current = null;
       setIsVolTrackHovered(true);
       setIsVolThumbHovered(checkPointerInThumb(e.clientX, e.clientY));
     }
@@ -2111,15 +2121,10 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       const direction = e.deltaY < 0 ? 1 : -1;
       const next = Math.max(0, Math.min(1, Math.round((volume + direction * 0.05) * 100) / 100));
       setVolume(next);
-      if (volumeTrackHitRef.current && !isDraggingVolRef.current) {
-        const hitRect = volumeTrackHitRef.current.getBoundingClientRect();
-        const insideHit =
-          e.clientX >= hitRect.left &&
-          e.clientX <= hitRect.right &&
-          e.clientY >= hitRect.top &&
-          e.clientY <= hitRect.bottom;
-        setIsVolTrackHovered(insideHit);
-        setIsVolThumbHovered(insideHit ? checkPointerInThumb(e.clientX, e.clientY, next) : false);
+      // 滚轮只会导致滑块自身位移，不能把滑块“送进静止鼠标下”算作主动悬停；仅当滑块离开鼠标时取消已有悬停态
+      wheelPointerPosRef.current = { x: e.clientX, y: e.clientY };
+      if (!isDraggingVolRef.current && !checkPointerInThumb(e.clientX, e.clientY, next)) {
+        setIsVolThumbHovered(false);
       }
     },
     [volume, setVolume, checkPointerInThumb]
@@ -2147,6 +2152,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
         muteHoverTimerRef.current = null;
       }
       setIsMuteBtnHovered(false);
+      wheelPointerPosRef.current = null;
       isDraggingVolRef.current = false;
       setIsVolDragging(false);
       setIsVolTrackHovered(false);

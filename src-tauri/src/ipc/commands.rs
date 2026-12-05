@@ -301,8 +301,13 @@ pub fn start_realtime_stream(
     state: State<'_, AppAudioState>,
 ) {
     let label = window.label().to_string();
+    #[cfg(target_os = "windows")]
+    let window_hwnd = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(target_os = "windows"))]
+    let window_hwnd = 0isize;
     state.stream_mgr.register_channel(
         label,
+        window_hwnd,
         channel,
         state.engine.clone(),
         state.config_mgr.clone(),

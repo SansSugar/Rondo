@@ -468,9 +468,9 @@
 }
 
 .quartz-volume-thumb[data-state="dragging"] {
-  width: 5px;
-  height: 5px;
-  box-shadow: 0 0 0 4px #FFFFFF, 0 0 0 5px rgba(15, 23, 42, 0.14), 0 1px 3px 4px rgba(15, 23, 42, 0.22);
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 3.5px #FFFFFF, 0 0 0 4.5px rgba(15, 23, 42, 0.14), 0 1px 3px 3.5px rgba(15, 23, 42, 0.22);
 }
 
 /* 内层高度跟随外层形变壳统一锁定 32px 总高 */
@@ -852,7 +852,7 @@
 }
 
 :root[data-theme="dark"] .quartz-volume-thumb[data-state="dragging"] {
-  box-shadow: 0 0 0 4px #FFFFFF, 0 0 0 5px rgba(15, 23, 42, 0.22), 0 1.5px 5px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 3.5px #FFFFFF, 0 0 0 4.5px rgba(15, 23, 42, 0.22), 0 1.5px 5px 3.5px rgba(0, 0, 0, 0.45);
 }
 
 :root[data-theme="dark"] .quartz-sub-btn {
@@ -1616,6 +1616,10 @@
 
 .track-left-icon-stage[data-current="true"][data-playing="true"] .track-eq-bar.is-bar-3 {
   animation: track-eq-bar-3 1s ease-in-out 0.3s infinite;
+}
+
+#main-window-root[data-window-suspended="true"] .track-eq-bar {
+  animation-play-state: paused !important;
 }
 
 /* 面板自定义滚动条：配合 scrollbar-gutter: stable 防止内容横移，不支持 ::-webkit-scrollbar 时回退 W3C 属性 */
