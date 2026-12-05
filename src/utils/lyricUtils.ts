@@ -14,10 +14,46 @@ const CREDIT_ENGLISH_KEY_RE =
 const NON_CREDIT_DIALOGUE_KEY_RE =
   /^(男|女|合|齐|童|众人|旁白|问|答|他说|她说|我说|boy|girl|chorus|note|he\s+said|she\s+said|i\s+said)$/i;
 
-/**
- * 识别 LRC 演职员与元数据行。
- * 仅匹配标准 ID 标签、版权/机构句柄与明确演职员词根的 Key-Value，避免误伤正文中含 studio/records/时间/冒号的唱词。
- */
+const LOOSE_CHINESE_CREDIT_PREFIX_RE =
+  /^(?:作词|填词|谱曲|作曲|编曲|演唱|原唱|翻唱|主唱|和声|和音|伴唱|混音|缩混|母带|录音|制作人?|监制|吉他|贝斯|钢琴|键盘|弦乐|管乐|小提琴|大提琴|萨克斯|策划|企划|统筹|发行|出品|厂牌|版权|鸣谢|录音棚|录音室|混音室|母带室|词|曲|唱|编|混|录)\s+(.+)$/;
+
+const LOOSE_ENGLISH_CREDIT_PREFIX_RE =
+  /^(?:lyrics?(?:\s+by)?|lyricist|words(?:\s+by)?|music(?:\s+by)?|composed\s+by|composer|arranged\s+by|arranger|produced\s+by|executive\s+producer|producer|mixed\s+by|mixing|mastered\s+by|mastering|recorded\s+at|recording|vocals?\s+by|op|sp)\s+(.+)$/i;
+
+// 剥离版本括号与合作歌手尾注，避免音频标签带 "(Live)" 等后缀时无法命中歌词首行歌名
+function normalizeTrackToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s*[\(\[（【][^)\]）】]*(?:live|remaster|ver|version|edit|mix|acoustic|demo|instrumental|伴奏|纯音乐|现场|版)[^)\]）】]*[\)\]）】]\s*$/gi, "")
+    .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// 仅限前导块或尾部块调用，避免在正文区把以“吉他/钢琴”等词开头的正常唱词误判为演职员行
+function isLooseCreditLine(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 44) return false;
+  if (isMetadataLine(t, true)) return true;
+  if (/[。！？!?]/.test(t)) return false;
+
+  const cnMatch = t.match(LOOSE_CHINESE_CREDIT_PREFIX_RE);
+  if (cnMatch) {
+    const val = cnMatch[1].trim();
+    if (val.length > 0 && val.length <= 32) return true;
+  }
+
+  const enMatch = t.match(LOOSE_ENGLISH_CREDIT_PREFIX_RE);
+  if (enMatch) {
+    const val = enMatch[1].trim();
+    if (val.length > 0 && val.length <= 36) return true;
+  }
+
+  return false;
+}
+
+// 严格要求标准标签、明确版权句柄或带冒号的演职员词根，避免误伤正文中含 studio/records/时间/冒号的唱词
 export function isMetadataLine(text: string, _isEarlyPhase: boolean = false): boolean {
   const t = text.trim();
   if (!t) return false;
@@ -26,7 +62,6 @@ export function isMetadataLine(text: string, _isEarlyPhase: boolean = false): bo
     return true;
   }
 
-  // 仅匹配明确句柄与版权声明，避免对正文中的裸词 studio / records 误判
   if (
     /@\s*[\w.-]+/.test(t) ||
     /(?:copyright|\(c\)|\(p\)|©|℗|all\s+rights\s+reserved)/i.test(t)
@@ -39,14 +74,12 @@ export function isMetadataLine(text: string, _isEarlyPhase: boolean = false): bo
     const key = kvMatch[1].trim();
     const val = kvMatch[2].trim();
 
-    // 排除时间点 (10:30 ...) 与 URL (http://...)
     if (/^\d{1,2}$/.test(key) && /^\d{2}\b/.test(val)) {
       return false;
     }
     if (/^(https?|ftp)$/i.test(key)) {
       return false;
     }
-    // 排除正文中的对话与对唱代词
     if (NON_CREDIT_DIALOGUE_KEY_RE.test(key)) {
       return false;
     }
@@ -59,9 +92,6 @@ export function isMetadataLine(text: string, _isEarlyPhase: boolean = false): bo
   return false;
 }
 
-/**
- * 判断某行歌词是否为纯间奏/伴奏/独奏标记行（空行返回 false，由结构分析归类为 empty）
- */
 export function isInstrumentalMarkerLine(text: string): boolean {
   const t = text.trim().replace(/^[\(\[\{（【\s]+|[\)\]\}）】\s]+$/g, "");
   if (!t) return false;
@@ -70,9 +100,6 @@ export function isInstrumentalMarkerLine(text: string): boolean {
   );
 }
 
-/**
- * 确定性判定某行是否为开场前奏阶段的非演唱介绍行（供外部单行调用兼容，内部优先使用 analyzeLyricStructure）
- */
 export function isIntroNonSingingLine(
   line: LyricLine,
   index: number,
@@ -83,14 +110,14 @@ export function isIntroNonSingingLine(
 
   if (isInstrumentalMarkerLine(text)) return true;
 
-  if (isMetadataLine(text, true)) {
+  if (isLooseCreditLine(text)) {
     return true;
   }
 
-  if (index < 5 && line.time_ms <= 20000 && track) {
-    const title = (track.title || "").trim().toLowerCase();
-    const artist = (track.artist || "").trim().toLowerCase();
-    const lowerText = text.toLowerCase();
+  if (index < 8 && line.time_ms <= 25000 && track) {
+    const title = normalizeTrackToken(track.title || "");
+    const artist = normalizeTrackToken(track.artist || "");
+    const lowerText = normalizeTrackToken(text);
     if (title && artist && lowerText.includes(title) && lowerText.includes(artist)) return true;
     if (index < 3 && line.time_ms <= 10000) {
       if (title && lowerText === title) return true;
@@ -101,9 +128,6 @@ export function isIntroNonSingingLine(
   return false;
 }
 
-/**
- * 判断是否包含日文假名（用于设置 lang="ja" 与排版断词）
- */
 export function isJapaneseText(text: string): boolean {
   return /[\u3040-\u309F\u30A0-\u30FF]/.test(text);
 }
@@ -113,9 +137,6 @@ export const KARAOKE_PLAYED_COLOR = "#0F172A";
 export const KARAOKE_DARK_UNPLAYED_COLOR = "rgba(226, 232, 240, 0.36)";
 export const KARAOKE_DARK_PLAYED_COLOR = "#F1F5F9";
 
-/**
- * 为主舞台歌词行设置卡拉 OK 进度渐变样式（prog 范围 [0, 100]）。
- */
 export function applyLineKaraokeStyle(
   el: HTMLSpanElement | null,
   prog: number,
@@ -158,9 +179,6 @@ export function applyLineKaraokeStyle(
 
 export type BackdropTone = "light" | "dark";
 
-/**
- * 为任务栏/桌面歌词设置明暗背景自适应的卡拉 OK 进度渐变样式（prog 为 null 或 >= 100 时渲染为已播态）。
- */
 export function applyAdaptiveKaraokeStyle(
   el: HTMLElement | null,
   prog: number | null,
@@ -204,10 +222,7 @@ export function applyAdaptiveKaraokeStyle(
   el.style.color = "transparent";
 }
 
-/**
- * 为双层重叠歌词的顶层高亮文字设置羽化遮罩进度（prog 范围 [0, 100]，null 或 >= 100 时完全显影）。
- * 使用 `mask-image` 替代 `background-clip: text`，避免底层文字阴影穿透并允许 CSS 颜色平滑过渡。
- */
+// 使用 mask-image 替代 background-clip: text，避免底层文字阴影穿透并允许 CSS 颜色平滑过渡
 export function applyFeatheredMaskProgress(
   el: HTMLElement | null,
   prog: number | null,
@@ -251,6 +266,8 @@ export interface InterludeSpan {
   hideBeforeEndMs: number;
   anchorLineIndex: number;
   placement: "above" | "below" | "in-place";
+  /** 起点是否为字数估算所得；用于决定播放期是否启用实时频谱人声延后保护 */
+  isEstimated?: boolean;
 }
 
 export interface LyricStructure {
@@ -274,6 +291,7 @@ export interface InterludeStateInfo {
   anchorLineIndex?: number;
   spanStartMs?: number;
   spanEndMs?: number;
+  isEstimated?: boolean;
 }
 
 const EMPTY_INTERLUDE_STATE: InterludeStateInfo = {
@@ -285,11 +303,9 @@ const EMPTY_INTERLUDE_STATE: InterludeStateInfo = {
   mode: "",
   placement: "",
   anchorLineIndex: -1,
+  isEstimated: false,
 };
 
-/**
- * 二分查找当前播放毫秒数对应的歌词行索引（返回满足 time_ms <= positionMs 的最大下标，首句之前返回 -1）
- */
 export function findLyricIndexAt(lyrics: LyricLine[], positionMs: number): number {
   if (!lyrics || lyrics.length === 0 || positionMs < lyrics[0].time_ms) {
     return -1;
@@ -309,50 +325,131 @@ export function findLyricIndexAt(lyrics: LyricLine[], positionMs: number): numbe
   return ans;
 }
 
-/**
- * 根据歌词文本长度估算演唱持续时长（ms），钳制在 [2200, 10000]ms，
- * 避免短叹词漏检间奏或超长句提前触发间奏胶囊。
- */
-export function estimateVocalDurationMs(line: LyricLine): number {
-  const text = (line.text || "").trim();
-  if (!text) return 2200;
-  const cjkMatches = text.match(/[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g);
+function computeLyricUnits(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  const cjkMatches = trimmed.match(/[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g);
   const cjkCount = cjkMatches ? cjkMatches.length : 0;
-  const nonCjkText = text.replace(/[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g, " ");
+  const nonCjkText = trimmed.replace(/[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g, " ");
   const latinMatches = nonCjkText.match(/[A-Za-z0-9']+/g);
   const latinWords = latinMatches ? latinMatches.length : 0;
-  const rawEst = 1600 + cjkCount * 300 + latinWords * 360;
-  return Math.min(10000, Math.max(2200, rawEst));
+  // 为拖音拉长符号与多段拟声连接给予额外权重，减少慢歌尾音被低估的概率
+  const sustainMatches = trimmed.match(/(?:~+|～+|ー+|-+(?=[A-Za-z]))/g);
+  const sustainBonus = sustainMatches ? sustainMatches.length * 1.4 : 0;
+  return Math.max(1, cjkCount + latinWords * 1.2 + sustainBonus);
+}
+
+// 钳制在合理区间内，防止短叹词漏检间奏或超长句提前触发胶囊
+export function estimateVocalDurationMs(
+  line: LyricLine,
+  msPerUnit: number = 300
+): number {
+  const text = (line.text || "").trim();
+  if (!text) return 2200;
+  const units = computeLyricUnits(text);
+  const baseLeadMs = msPerUnit > 380 ? 1500 : 1250;
+  const rawEst = baseLeadMs + units * msPerUnit;
+  return Math.min(11500, Math.max(1800, Math.round(rawEst)));
+}
+
+function resolveLineVocalEnd(
+  line: LyricLine,
+  msPerUnit: number
+): { endMs: number; isEstimated: boolean } {
+  // 增强 LRC 最后一个逐字标签通常指向末字起始点，补 350ms 尾音余量避免早退
+  if (
+    typeof line.end_time_ms === "number" &&
+    Number.isFinite(line.end_time_ms) &&
+    line.end_time_ms > line.time_ms
+  ) {
+    return {
+      endMs: Math.max(line.end_time_ms + 350, line.time_ms + 900),
+      isEstimated: false,
+    };
+  }
+  return {
+    endMs: line.time_ms + estimateVocalDurationMs(line, msPerUnit),
+    isEstimated: true,
+  };
+}
+
+function pickQuantile(sortedAsc: number[], q: number): number {
+  if (sortedAsc.length === 0) return 0;
+  const pos = (sortedAsc.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.min(sortedAsc.length - 1, Math.ceil(pos));
+  if (lo === hi) return sortedAsc[lo];
+  const frac = pos - lo;
+  return sortedAsc[lo] + (sortedAsc[hi] - sortedAsc[lo]) * frac;
 }
 
 function isTrackHeaderDashLine(
   text: string,
   index: number,
-  lines: LyricLine[]
+  lines: LyricLine[],
+  normalizedTitle: string,
+  normalizedArtist: string
 ): boolean {
-  if (index !== 0 || lines[0].time_ms > 3000 || text.length > 40) return false;
+  if (index > 1 || lines[index].time_ms > 5000 || text.length > 48) return false;
   const match = text.match(/^(.+?)\s*[-–—/]\s*(.+)$/);
   if (!match) return false;
-  const left = match[1].trim().toLowerCase();
-  const right = match[2].trim().toLowerCase();
+  const left = normalizeTrackToken(match[1]);
+  const right = normalizeTrackToken(match[2]);
   if (!left || !right || left === right) return false;
-  if (/^(la|na|oh|ah|yeah|hey|da|do)$/i.test(left) || /^(la|na|oh|ah|yeah|hey|da|do)$/i.test(right)) {
+  if (
+    /^(la|na|oh|ah|yeah|hey|da|do)$/i.test(left) ||
+    /^(la|na|oh|ah|yeah|hey|da|do)$/i.test(right)
+  ) {
     return false;
   }
-  for (let j = 1; j < Math.min(lines.length, 5); j++) {
-    if (isMetadataLine(lines[j].text || "", false)) {
+
+  if (
+    (normalizedTitle && (left === normalizedTitle || right === normalizedTitle)) ||
+    (normalizedArtist && (left === normalizedArtist || right === normalizedArtist))
+  ) {
+    return true;
+  }
+
+  for (let j = index + 1; j < Math.min(lines.length, index + 5); j++) {
+    if (isLooseCreditLine(lines[j].text || "")) {
       return true;
     }
   }
   return false;
 }
 
-/**
- * 对整份歌词执行一次结构化预分析：
- * 1) 基于连续前导块/尾注块与词根校验精确分类行角色；
- * 2) 锚定有效演唱行并合并中间空行/标记行/尾注行；
- * 3) 生成互不重叠的 intro / marker-line / gap / outro 区间表。
- */
+// 基于 31.25Hz–16kHz 128 桶对数频谱（与后端 spectrum.rs 对齐）采样 300Hz–3.4kHz 人声核心频带
+const VOCAL_BAND_START = 46;
+const VOCAL_BAND_END = 95;
+
+export function computeVocalBandEnergy(spectrum: number[]): {
+  vocalMean: number;
+  overallPeak: number;
+} {
+  if (!spectrum || spectrum.length === 0) {
+    return { vocalMean: 0, overallPeak: 0 };
+  }
+
+  let peak = 0;
+  for (let i = 0; i < spectrum.length; i++) {
+    const v = spectrum[i];
+    if (v > peak) peak = v;
+  }
+
+  const start = Math.min(VOCAL_BAND_START, spectrum.length - 1);
+  const end = Math.min(VOCAL_BAND_END, spectrum.length - 1);
+  if (end < start) {
+    return { vocalMean: 0, overallPeak: peak };
+  }
+
+  let sum = 0;
+  const count = end - start + 1;
+  for (let i = start; i <= end; i++) {
+    sum += spectrum[i];
+  }
+  return { vocalMean: sum / count, overallPeak: peak };
+}
+
 export function analyzeLyricStructure(
   lyrics: LyricLine[],
   currentTrack: Track | null,
@@ -385,30 +482,54 @@ export function analyzeLyricStructure(
     }
   }
 
-  // 仅在连续前导块内执行歌曲标题/歌手识别，遇到首句真正演唱行即停止
-  const trackTitle = (currentTrack?.title || "").trim().toLowerCase();
-  const trackArtist = (currentTrack?.artist || "").trim().toLowerCase();
+  // 仅在连续前导块内放宽演职员与歌名识别，遇首句真正唱词即停，防止误伤正文
+  const trackTitle = normalizeTrackToken(currentTrack?.title || "");
+  const trackArtist = normalizeTrackToken(currentTrack?.artist || "");
   for (let i = 0; i < n; i++) {
     if (roles[i] !== "singing") continue;
     const line = lyrics[i];
     const text = (line.text || "").trim();
-    const lowerText = text.toLowerCase();
+    const lowerText = normalizeTrackToken(text);
 
     let isHeaderTrackInfo = false;
-    if (i < 5 && line.time_ms <= 20000) {
-      if (trackTitle && trackArtist && lowerText.includes(trackTitle) && lowerText.includes(trackArtist)) {
+    if (i < 8 && line.time_ms <= 25000) {
+      if (isLooseCreditLine(text)) {
+        isHeaderTrackInfo = true;
+      } else if (
+        trackTitle &&
+        trackArtist &&
+        lowerText.includes(trackTitle) &&
+        lowerText.includes(trackArtist)
+      ) {
         isHeaderTrackInfo = true;
       } else if (i < 3 && line.time_ms <= 10000) {
         if ((trackTitle && lowerText === trackTitle) || (trackArtist && lowerText === trackArtist)) {
           isHeaderTrackInfo = true;
         }
       }
-      if (!isHeaderTrackInfo && isTrackHeaderDashLine(text, i, lyrics)) {
+      if (
+        !isHeaderTrackInfo &&
+        isTrackHeaderDashLine(text, i, lyrics, trackTitle, trackArtist)
+      ) {
         isHeaderTrackInfo = true;
       }
     }
 
     if (isHeaderTrackInfo) {
+      roles[i] = "metadata";
+    } else {
+      break;
+    }
+  }
+
+  // 从末尾连续向前清理无冒号鸣谢/制作人行，避免尾奏被尾注文本截断
+  let tailChecked = 0;
+  for (let i = n - 1; i >= 0 && tailChecked < 6; i--) {
+    if (roles[i] === "empty" || roles[i] === "marker" || roles[i] === "metadata") {
+      continue;
+    }
+    tailChecked++;
+    if (isLooseCreditLine(lyrics[i].text || "")) {
       roles[i] = "metadata";
     } else {
       break;
@@ -444,9 +565,58 @@ export function analyzeLyricStructure(
     }
   }
 
+  // 用整曲常规相邻句间距的中位数回归专属语速，避免慢歌提前弹胶囊、快歌漏检间奏
+  const paceSamples: number[] = [];
+  const normalGaps: number[] = [];
+  for (let k = 0; k < singingIndices.length - 1; k++) {
+    const a = singingIndices[k];
+    const b = singingIndices[k + 1];
+    const gap = lyrics[b].time_ms - lyrics[a].time_ms;
+    if (gap >= 800 && gap <= 12000) {
+      normalGaps.push(gap);
+      const units = computeLyricUnits(lyrics[a].text || "");
+      if (units >= 2) {
+        paceSamples.push(gap / units);
+      }
+    }
+  }
+
+  let trackMsPerUnit = 300;
+  if (paceSamples.length >= 4) {
+    paceSamples.sort((x, y) => x - y);
+    const medianPace = Math.min(720, Math.max(160, pickQuantile(paceSamples, 0.5)));
+    trackMsPerUnit = Math.round(medianPace * 0.72 + 300 * 0.28);
+  }
+
+  let minGapInstrumentalMs = 9000;
+  if (normalGaps.length >= 4) {
+    normalGaps.sort((x, y) => x - y);
+    const gapP75 = pickQuantile(normalGaps, 0.75);
+    minGapInstrumentalMs = Math.min(10500, Math.max(7200, Math.round(gapP75 * 1.65)));
+  }
+
   const spans: InterludeSpan[] = [];
 
-  // 前奏区间：首句演唱行 >= 3000ms 时生效，提前 450ms 退出给首句留出切换缓冲
+  // 纯音乐 LRC（仅有“纯音乐，请欣赏”等标记行而无唱词）兜底生成全曲伴奏区间，避免主舞台只显示孤立省略点
+  if (singingIndices.length === 0 && durationMs >= 6000) {
+    const firstMarkerIdx = roles.findIndex((r) => r === "marker");
+    if (firstMarkerIdx >= 0) {
+      const startMs = lyrics[firstMarkerIdx].time_ms;
+      if (startMs < durationMs - 1000) {
+        spans.push({
+          kind: "marker-line",
+          startMs,
+          endMs: durationMs,
+          hideBeforeEndMs: durationMs - 500,
+          anchorLineIndex: firstMarkerIdx,
+          placement: "in-place",
+          isEstimated: false,
+        });
+      }
+    }
+  }
+
+  // 提前 450ms 退出给首句歌词留出视觉入场缓冲
   if (firstSingingIdx >= 0) {
     const introEnd = lyrics[firstSingingIdx].time_ms;
     if (introEnd >= 3000 && introEnd > 450) {
@@ -457,11 +627,11 @@ export function analyzeLyricStructure(
         hideBeforeEndMs: introEnd - 450,
         anchorLineIndex: -1,
         placement: "above",
+        isEstimated: false,
       });
     }
   }
 
-  // 句间间奏：以相邻演唱行 a -> b 为锚点，合并中间空行/标记行/元数据行（marker >= 4000ms，纯间隔 >= 9000ms）
   for (let k = 0; k < singingIndices.length - 1; k++) {
     const a = singingIndices[k];
     const b = singingIndices[k + 1];
@@ -487,18 +657,32 @@ export function analyzeLyricStructure(
         hideBeforeEndMs: tB - 450,
         anchorLineIndex: markerIdx,
         placement: "in-place",
+        isEstimated: false,
       });
       continue;
     }
 
-    const estEnd = tA + estimateVocalDurationMs(lyrics[a]);
-    const vocalEndMs =
-      firstEmptyIdx !== -1
-        ? Math.min(Math.max(lyrics[firstEmptyIdx].time_ms, tA + 1200), tA + 12000)
-        : estEnd;
-    const instrumentalMs = tB - vocalEndMs;
+    const resolvedEnd = resolveLineVocalEnd(lyrics[a], trackMsPerUnit);
+    const estVocalDur = resolvedEnd.endMs - tA;
+    let vocalEndMs = resolvedEnd.endMs;
+    let isEstimated = resolvedEnd.isEstimated;
 
-    if (instrumentalMs >= 9000 && vocalEndMs < tB - 450) {
+    // 仅采信落在合理句尾窗口且未紧贴下一句的空行时间戳，避免把“句前占位空行”误当成本句唱完时刻
+    if (firstEmptyIdx !== -1) {
+      const emptyMs = lyrics[firstEmptyIdx].time_ms;
+      const maxReasonableEnd = tA + Math.max(12000, Math.round(estVocalDur * 1.8));
+      const isValidTrailingEmpty =
+        emptyMs >= tA + 1000 && emptyMs <= maxReasonableEnd && tB - emptyMs >= 3000;
+      if (isValidTrailingEmpty) {
+        vocalEndMs = emptyMs;
+        isEstimated = false;
+      }
+    }
+
+    const instrumentalMs = tB - vocalEndMs;
+    const requiredGapMs = isEstimated ? minGapInstrumentalMs : Math.min(minGapInstrumentalMs, 6500);
+
+    if (instrumentalMs >= requiredGapMs && vocalEndMs < tB - 450) {
       spans.push({
         kind: "gap",
         startMs: vocalEndMs,
@@ -506,11 +690,11 @@ export function analyzeLyricStructure(
         hideBeforeEndMs: tB - 450,
         anchorLineIndex: a,
         placement: "below",
+        isEstimated,
       });
     }
   }
 
-  // 尾奏区间：以末句演唱行为锚点，覆盖末尾空行/尾奏标记/鸣谢行并提前 500ms 退出
   if (lastSingingIdx >= 0 && durationMs > 0) {
     const tLast = lyrics[lastSingingIdx].time_ms;
     let markerIdx = -1;
@@ -533,14 +717,23 @@ export function analyzeLyricStructure(
           hideBeforeEndMs: durationMs - 500,
           anchorLineIndex: lastSingingIdx,
           placement: "below",
+          isEstimated: false,
         });
       }
     } else {
-      const estEnd = tLast + estimateVocalDurationMs(lyrics[lastSingingIdx]);
-      const outroStart =
-        firstEmptyIdx !== -1
-          ? Math.min(Math.max(lyrics[firstEmptyIdx].time_ms, tLast + 1200), tLast + 12000)
-          : estEnd;
+      const resolvedEnd = resolveLineVocalEnd(lyrics[lastSingingIdx], trackMsPerUnit);
+      const estVocalDur = resolvedEnd.endMs - tLast;
+      let outroStart = resolvedEnd.endMs;
+      let isEstimated = resolvedEnd.isEstimated;
+
+      if (firstEmptyIdx !== -1) {
+        const emptyMs = lyrics[firstEmptyIdx].time_ms;
+        const maxReasonableEnd = tLast + Math.max(12000, Math.round(estVocalDur * 1.8));
+        if (emptyMs >= tLast + 1000 && emptyMs <= maxReasonableEnd && durationMs - emptyMs >= 2000) {
+          outroStart = emptyMs;
+          isEstimated = false;
+        }
+      }
 
       if (
         durationMs - outroStart >= 5000 &&
@@ -554,6 +747,7 @@ export function analyzeLyricStructure(
           hideBeforeEndMs: durationMs - 500,
           anchorLineIndex: lastSingingIdx,
           placement: "below",
+          isEstimated,
         });
       }
     }
@@ -570,9 +764,6 @@ export function analyzeLyricStructure(
   };
 }
 
-/**
- * 基于预计算结构 O(log S) 查询当前毫秒点所处的前奏/间奏/尾奏状态
- */
 export function resolveInterludeStateFromStructure(
   structure: LyricStructure,
   positionMs: number
@@ -620,12 +811,10 @@ export function resolveInterludeStateFromStructure(
     anchorLineIndex: matched.anchorLineIndex,
     spanStartMs: matched.startMs,
     spanEndMs: matched.endMs,
+    isEstimated: matched.isEstimated,
   };
 }
 
-/**
- * 统一计算当前播放时间点是否处于前奏、间奏或尾奏区间（供主歌词舞台与任务栏/桌面歌词共用）
- */
 export function resolveInterludeState(
   lyrics: LyricLine[],
   positionMs: number,
@@ -652,7 +841,6 @@ export interface ActiveLyricDisplay {
   nextLineIndex: number;
   startMs: number;
   endMs: number;
-  /** 处于纯空行期间定格保持上一句已唱完歌词（进度固定 100%） */
   isCompletedHold?: boolean;
 }
 
@@ -663,14 +851,10 @@ export interface TaskbarLyricSegment {
   endMs: number;
 }
 
-// 单条最新折行分段缓存，避免 62.5Hz 实时推流期间反复调用 wrapLyricText 与 Intl.Segmenter
+// 缓存单条最新折行分段，避免 62.5Hz 实时推流期间反复调用 wrapLyricText 与 Intl.Segmenter
 let cachedTaskbarWrapKey = "";
 let cachedTaskbarWrapVal: { part0: string; part1: string; midMs: number } | null = null;
 
-/**
- * 任务栏单行超长歌词均衡拆分与两句接力播放解析器
- * 复用主界面 3:2 视觉均衡折行算法，将超长单行拆分为两句虚拟歌词并按音节时长权重分配比例
- */
 export function resolveTaskbarLyricSegment(
   text: string,
   startMs: number,
@@ -750,11 +934,6 @@ function findPrevNonEmptyLineIndex(lyrics: LyricLine[], fromIndex: number): numb
   return -1;
 }
 
-/**
- * 解析当前播放进度下任务栏与桌面歌词应展示的歌词条目
- * - 不渲染前奏/间奏/尾奏胶囊
- * - 不跳过作词、作曲等歌曲元数据行，所有非空行均按时间轴正常顺序切换
- */
 export function resolveActiveLyricDisplay(
   lyrics: LyricLine[],
   positionMs: number,
@@ -789,7 +968,6 @@ export function resolveActiveLyricDisplay(
 
   const curIdx = findLyricIndexAt(lyrics, positionMs);
 
-  // 1. 播放进度早于首句非空歌词时间戳：直接切入首句待唱态（进度 0%）
   if (curIdx < firstValidIdx) {
     const firstLine = lyrics[firstValidIdx];
     const nextRaw = firstValidIdx + 1 < lyrics.length ? lyrics[firstValidIdx + 1] : null;
@@ -819,7 +997,6 @@ export function resolveActiveLyricDisplay(
   const nextValidIdx = findNextNonEmptyLineIndex(lyrics, curIdx + 1);
   const nextValid = nextValidIdx >= 0 ? lyrics[nextValidIdx] : null;
 
-  // 2. 纯空白时间戳行：定格保持上一句非空歌词（进度 100%），副行预告下一句非空歌词
   if ((cur.text || "").trim().length === 0) {
     const prevValidIdx = findPrevNonEmptyLineIndex(lyrics, curIdx - 1);
     if (prevValidIdx >= 0) {
@@ -851,7 +1028,6 @@ export function resolveActiveLyricDisplay(
     };
   }
 
-  // 3. 常规非空歌词行（含作词、作曲等歌曲元数据行）：按时间轴正常切换与推进
   const curTrans = cur.translation?.trim() || "";
   const hasTrans = Boolean(curTrans);
 
