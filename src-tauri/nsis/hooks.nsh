@@ -6,10 +6,13 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ; Clean up HKCU audio file associations only when user checked "deleteAppData" and not updating,
+  ; Clean up Roaming\Rondo data dir and HKCU audio file associations only when user checked "deleteAppData" and not updating,
   ; and only if the registered command belongs to the uninstalled $INSTDIR (to avoid touching portable instances).
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
+    SetShellVarContext current
+    RmDir /r "$APPDATA\${PRODUCTNAME}"
+
     ReadRegStr $R8 HKCU "Software\Classes\Rondo.Audio\shell\open\command" ""
     ${If} $R8 != ""
       ${UnStrLoc} $R9 $R8 "$INSTDIR\" ">"

@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
+const APP_DATA_FOLDER_NAME: &str = "Rondo";
+
 /// 统一的应用路径解析结果（按便携模式 / 安装模式隔离业务数据与 WebView2 缓存）。
 #[derive(Clone, Debug)]
 pub struct AppPaths {
@@ -39,6 +41,18 @@ pub fn should_use_portable_mode(exe_dir: &Path, is_debug: bool) -> bool {
     exe_dir.join(".portable").exists() || exe_dir.join("data").is_dir()
 }
 
+fn resolve_installed_dirs(
+    roaming_data_base: Option<PathBuf>,
+    exe_dir: &Path,
+) -> (PathBuf, PathBuf) {
+    let data_dir = roaming_data_base
+        .map(|base| base.join(APP_DATA_FOLDER_NAME))
+        .unwrap_or_else(|| exe_dir.join("data"));
+    // 统一收口到 Roaming\Rondo\webview，避免与 NSIS 仅当前用户默认安装目录 (%LOCALAPPDATA%\Rondo) 重叠
+    let webview_dir = data_dir.join("webview");
+    (data_dir, webview_dir)
+}
+
 /// 解析应用运行期数据目录与 WebView2 缓存目录。
 pub fn resolve_app_paths(app: &tauri::AppHandle) -> AppPaths {
     let exe_dir = std::env::current_exe()
@@ -57,15 +71,7 @@ pub fn resolve_app_paths(app: &tauri::AppHandle) -> AppPaths {
         };
     }
 
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| exe_dir.join("data"));
-    let webview_dir = app
-        .path()
-        .app_local_data_dir()
-        .map(|d| d.join("webview"))
-        .unwrap_or_else(|_| data_dir.join("webview"));
+    let (data_dir, webview_dir) = resolve_installed_dirs(app.path().data_dir().ok(), &exe_dir);
 
     AppPaths {
         is_portable: false,
@@ -127,5 +133,24 @@ mod tests {
         assert_eq!(paths.db_path(), PathBuf::from("D:/Rondo/data/library.db"));
         assert_eq!(paths.playlists_dir(), PathBuf::from("D:/Rondo/data/playlists"));
         assert_eq!(paths.panic_log_path(), PathBuf::from("D:/Rondo/data/panic.log"));
+    }
+
+    #[test]
+    fn test_resolve_installed_dirs() {
+        let exe_dir = PathBuf::from("C:/Program Files/Rondo");
+        let (data_dir, webview_dir) =
+            resolve_installed_dirs(Some(PathBuf::from("C:/Users/Test/AppData/Roaming")), &exe_dir);
+        assert_eq!(data_dir, PathBuf::from("C:/Users/Test/AppData/Roaming/Rondo"));
+        assert_eq!(
+            webview_dir,
+            PathBuf::from("C:/Users/Test/AppData/Roaming/Rondo/webview")
+        );
+
+        let (fallback_data, fallback_webview) = resolve_installed_dirs(None, &exe_dir);
+        assert_eq!(fallback_data, PathBuf::from("C:/Program Files/Rondo/data"));
+        assert_eq!(
+            fallback_webview,
+            PathBuf::from("C:/Program Files/Rondo/data/webview")
+        );
     }
 }
