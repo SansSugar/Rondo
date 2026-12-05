@@ -30,6 +30,7 @@ export interface LyricsStageProps {
   lyrics: LyricLine[];
   durationMs: number;
   isPlaying: boolean;
+  suspended?: boolean;
   accentColor: string;
   isDark?: boolean;
   idlePoetry: PoetryQuote;
@@ -234,6 +235,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
   lyrics,
   durationMs,
   isPlaying,
+  suspended = false,
   accentColor,
   isDark = false,
   idlePoetry,
@@ -767,7 +769,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
       label={interludeState.label}
       progress={interludeState.progress}
       remainSec={interludeState.remainSec}
-      isPlaying={isPlaying}
+      isPlaying={isPlaying && !suspended}
       accentColor={accentColor}
       tone={isDark ? "dark" : "light"}
       className="z-20"

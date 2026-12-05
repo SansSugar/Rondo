@@ -1,5 +1,10 @@
 ; Rondo custom NSIS installer/uninstaller hooks (ASCII-only for clean makensis inclusion)
 
+!macro NSIS_HOOK_POSTINSTALL
+  ; Notify Windows Shell to refresh shortcut/executable icons after install or upgrade
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, p 0, p 0)'
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ; Clean up HKCU audio file associations only when user checked "deleteAppData" and not updating,
   ; and only if the registered command belongs to the uninstalled $INSTDIR (to avoid touching portable instances).

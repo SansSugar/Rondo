@@ -13,6 +13,7 @@ let cachedEqCanvasDims = { width: 718, height: 263 };
 interface EqPanelProps {
   isOpen?: boolean;
   headless?: boolean;
+  suspended?: boolean;
   onClose: (collapseTarget?: "dock" | "cover") => void;
   openedFromTooltip?: boolean;
   shouldRestoreHoverOnDockExit?: () => boolean;
@@ -83,6 +84,7 @@ const EqPresetBar: React.FC<{
 /** 10 段均衡器与 ReplayGain 响度均衡配置面板。 */
 export const EqPanel: React.FC<EqPanelProps> = ({
   headless = false,
+  suspended = false,
   onClose,
   openedFromTooltip,
   shouldRestoreHoverOnDockExit,
@@ -191,6 +193,8 @@ export const EqPanel: React.FC<EqPanelProps> = ({
   );
 
   useEffect(() => {
+    if (suspended) return;
+
     let animId: number;
     lastFrameTimeRef.current = performance.now();
 
@@ -469,7 +473,7 @@ export const EqPanel: React.FC<EqPanelProps> = ({
 
     animId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(animId);
-  }, [bands, enabled, hoveredBand, isDragging, getGeometry, getX, getY]);
+  }, [bands, enabled, hoveredBand, isDragging, getGeometry, getX, getY, suspended]);
 
   const findNearestBand = useCallback(
     (x: number, y: number, maxRadius: number): number => {

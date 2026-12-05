@@ -31,6 +31,7 @@ function traceBezierPoints(
 interface SpectrumCanvasProps {
   accentColor?: string;
   isPlaying?: boolean;
+  suspended?: boolean;
   isDark?: boolean;
   className?: string;
 }
@@ -39,6 +40,7 @@ interface SpectrumCanvasProps {
 export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({
   accentColor = "hsl(38, 78%, 42%)",
   isPlaying: propIsPlaying,
+  suspended = false,
   isDark = false,
   className = "",
 }) => {
@@ -85,6 +87,9 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({
   }, []);
 
   useEffect(() => {
+    // 窗口最小化/隐藏时仅停止 rAF 循环并保留上一帧画布内容，避免恢复时瞬时黑屏
+    if (suspended) return;
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -342,7 +347,7 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({
         cancelAnimationFrame(rafIdRef.current);
       }
     };
-  }, [mode]);
+  }, [mode, suspended]);
 
   return (
     <div

@@ -1476,6 +1476,9 @@ impl LyricWindowManager {
                     let _ = lyric_win.show();
                 }
                 next_lyric_vis = Some(true);
+                if let Some(st) = app.try_state::<crate::ipc::AppAudioState>() {
+                    st.stream_mgr.wake();
+                }
             }
 
             #[cfg(target_os = "windows")]

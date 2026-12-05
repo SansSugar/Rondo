@@ -98,6 +98,8 @@ export const MainWindow: React.FC = () => {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const seek = usePlayerStore((s) => s.seek);
   const initStream = usePlayerStore((s) => s.initStream);
+  const isWindowSuspended = usePlayerStore((s) => s.isWindowSuspended);
+  const setWindowSuspended = usePlayerStore((s) => s.setWindowSuspended);
 
   const currentTrack = useLibraryStore((s) => s.currentTrack);
   const currentCoverUrl = useLibraryStore((s) => s.currentCoverUrl);
@@ -256,9 +258,34 @@ export const MainWindow: React.FC = () => {
   const lastEnergyStrRef = useRef<string>("0.000");
 
   useEffect(() => {
+    let active = true;
+    let unlistenVis: (() => void) | undefined;
+
+    listen<boolean>("window://visibility-active", (event) => {
+      if (active) {
+        setWindowSuspended(!event.payload);
+      }
+    }).then((fn) => {
+      if (active) unlistenVis = fn;
+      else fn();
+    });
+
+    const handleVisibilityChange = () => {
+      setWindowSuspended(document.hidden);
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      active = false;
+      unlistenVis?.();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [setWindowSuspended]);
+
+  useEffect(() => {
     const unsubscribe = usePlayerStore.subscribe((state) => {
-      // 二级面板打开时暂停写入，减少主舞台离屏重绘开销
-      if (activePanel) return;
+      // 二级面板打开或窗口最小化/托盘隐藏时暂停写入，减少主舞台离屏重绘开销
+      if (activePanel || isWindowSuspended) return;
 
       const spectrum = state.spectrum;
       const playing = state.isPlaying;
@@ -283,7 +310,7 @@ export const MainWindow: React.FC = () => {
       }
     });
     return unsubscribe;
-  }, [activePanel]);
+  }, [activePanel, isWindowSuspended]);
 
   const handleClosePanel = useCallback(
     (collapseTarget: "dock" | "cover" = "dock") => {
@@ -687,6 +714,7 @@ export const MainWindow: React.FC = () => {
   return (
     <div
       id="main-window-root"
+      data-window-suspended={isWindowSuspended ? "true" : undefined}
       style={
         {
           "--ambient-hue": palette.primaryHue,
@@ -802,6 +830,7 @@ export const MainWindow: React.FC = () => {
             track={currentTrack}
             coverUrl={currentCoverUrl}
             isPlaying={isPlaying}
+            suspended={isWindowSuspended}
             durationMs={currentTrack?.duration_ms ?? 0}
             accentColor={effectiveAccentColor}
             accentGlow={effectiveAccentGlow}
@@ -867,6 +896,7 @@ export const MainWindow: React.FC = () => {
             <SpectrumCanvas
               accentColor={effectiveAccentColor}
               isPlaying={isPlaying}
+              suspended={isWindowSuspended}
               isDark={isDark}
             />
           </div>
@@ -879,6 +909,7 @@ export const MainWindow: React.FC = () => {
               lyrics={currentLyrics}
               durationMs={currentTrack?.duration_ms ?? 0}
               isPlaying={isPlaying}
+              suspended={isWindowSuspended}
               accentColor={effectiveAccentColor}
               isDark={isDark}
               idlePoetry={idlePoetry}
@@ -925,7 +956,7 @@ export const MainWindow: React.FC = () => {
               <LibraryPanel headless onClose={handleClosePanel} />
             )}
             {activePanel === "eq" && (
-              <EqPanel headless onClose={handleClosePanel} />
+              <EqPanel headless suspended={isWindowSuspended} onClose={handleClosePanel} />
             )}
             {activePanel === "settings" && (
               <SettingsPanel

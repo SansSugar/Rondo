@@ -17,6 +17,29 @@ const PLAYBACK_POSITION_PERSIST_INTERVAL: Duration = Duration::from_secs(10);
 const RECENT_PLAY_THRESHOLD_MS: u64 = 30_000;
 const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const ENDED_NOTIFY_THROTTLE: Duration = Duration::from_millis(1500);
+
+#[cfg(target_os = "windows")]
+fn is_hwnd_actively_visible(raw_hwnd: isize) -> bool {
+    if raw_hwnd == 0 {
+        return true;
+    }
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let hwnd = HWND(raw_hwnd as *mut std::ffi::c_void);
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_hwnd_actively_visible(_raw_hwnd: isize) -> bool {
+    true
+}
+
+struct RegisteredChannel {
+    id: u64,
+    hwnd: isize,
+    channel: Channel<RealtimeFrame>,
+}
 
 struct RecentPlayTracker {
     session_id: u64,
@@ -64,7 +87,7 @@ pub struct RealtimeFrame {
 
 /// 多窗口高频实时推流管理器，按窗口标签维护 IPC 通道并以单一 60fps 后台线程广播进度与频谱帧。
 pub struct StreamManager {
-    channels: Arc<Mutex<HashMap<String, (u64, Channel<RealtimeFrame>)>>>,
+    channels: Arc<Mutex<HashMap<String, RegisteredChannel>>>,
     next_channel_id: Arc<AtomicU64>,
     active_generation: Arc<AtomicU64>,
     next_generation: AtomicU64,
@@ -91,10 +114,16 @@ impl StreamManager {
         cvar.notify_all();
     }
 
+    /// 窗口显隐/最小化状态切换时立即唤醒推流线程，消除 200ms 空闲轮询延迟。
+    pub fn wake(&self) {
+        self.notify_worker();
+    }
+
     /// 注册或覆盖窗口的实时推流通道；首次注册时按需启动全局 60fps 推流线程，发送失败的通道自动移除。
     pub fn register_channel(
         &self,
         window_label: String,
+        window_hwnd: isize,
         channel: Channel<RealtimeFrame>,
         engine: Arc<Mutex<AudioEngine>>,
         config_mgr: Arc<ConfigManager>,
@@ -105,7 +134,14 @@ impl StreamManager {
         let chan_id = self.next_channel_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut chans = self.channels.lock();
-            chans.insert(window_label, (chan_id, channel));
+            chans.insert(
+                window_label,
+                RegisteredChannel {
+                    id: chan_id,
+                    hwnd: window_hwnd,
+                    channel,
+                },
+            );
         }
         self.notify_worker();
 
@@ -124,18 +160,38 @@ impl StreamManager {
                     let mut sp = SpectrumProcessor::new();
                     let mut last_position_persist_at = Instant::now();
                     let mut recent_tracker = RecentPlayTracker::new(Instant::now());
+                    let mut last_ended_notify: Option<(u64, Option<i64>, Instant)> = None;
+                    let mut last_main_active: Option<bool> = None;
 
                     while active_generation.load(Ordering::Acquire) == my_gen {
                         let start_time = Instant::now();
 
-                        let channel_snapshot: Vec<(String, u64, Channel<RealtimeFrame>)> = {
+                        let channel_snapshot: Vec<(String, u64, bool, Channel<RealtimeFrame>)> = {
                             let chans = channels.lock();
                             chans
                                 .iter()
-                                .map(|(label, (cid, ch))| (label.clone(), *cid, ch.clone()))
+                                .map(|(label, entry)| {
+                                    (
+                                        label.clone(),
+                                        entry.id,
+                                        is_hwnd_actively_visible(entry.hwnd),
+                                        entry.channel.clone(),
+                                    )
+                                })
                                 .collect()
                         };
                         let has_channels = !channel_snapshot.is_empty();
+                        let has_main_channel = channel_snapshot
+                            .iter()
+                            .any(|(label, ..)| label == "main");
+                        let main_active = channel_snapshot
+                            .iter()
+                            .any(|(label, _, active, _)| label == "main" && *active);
+                        let any_active_channel = channel_snapshot
+                            .iter()
+                            .any(|(_, _, active, _)| *active);
+                        // 仅主窗口渲染频谱；桌面歌词与最小化/托盘隐藏期间跳过 1024 点 FFT
+                        let need_fft = main_active;
 
                         let (
                             gapless_new_track_id,
@@ -160,7 +216,7 @@ impl StreamManager {
                             let sr = eng.sample_rate();
 
                             let payload = if has_channels {
-                                let samples = if is_playing {
+                                let samples = if need_fft && is_playing {
                                     eng.get_fft_samples()
                                 } else {
                                     [0.0f32; FFT_SIZE]
@@ -263,41 +319,112 @@ impl StreamManager {
                             }
                         }
 
-                        if let Some((volume, is_muted, ab_state, samples)) = channel_payload {
-                            let spectrum = sp.compute_spectrum(&samples, sample_rate);
-                            let frame = RealtimeFrame {
-                                position_ms,
-                                duration_ms,
-                                is_playing,
-                                is_ended,
-                                track_id,
-                                volume,
-                                is_muted,
-                                ab_state,
-                                spectrum: spectrum.to_vec(),
-                            };
-
-                            let mut dead_channels: Vec<(String, u64)> = Vec::new();
-                            for (label, cid, ch) in &channel_snapshot {
-                                if ch.send(frame.clone()).is_err() {
-                                    dead_channels.push((label.clone(), *cid));
+                        let track_ended_now =
+                            is_ended || (duration_ms > 0 && position_ms >= duration_ms);
+                        let should_notify_main_ended = if !main_active
+                            && has_main_channel
+                            && track_ended_now
+                        {
+                            let due = match last_ended_notify {
+                                None => true,
+                                Some((prev_sid, prev_tid, prev_at)) => {
+                                    prev_sid != play_session_id
+                                        || prev_tid != track_id
+                                        || start_time.duration_since(prev_at)
+                                            >= ENDED_NOTIFY_THROTTLE
                                 }
+                            };
+                            if due {
+                                last_ended_notify =
+                                    Some((play_session_id, track_id, start_time));
                             }
-                            if !dead_channels.is_empty() {
-                                let mut chans = channels.lock();
-                                for (label, cid) in dead_channels {
-                                    if chans.get(&label).map(|(id, _)| *id) == Some(cid) {
-                                        chans.remove(&label);
+                            due
+                        } else {
+                            if !track_ended_now {
+                                last_ended_notify = None;
+                            }
+                            false
+                        };
+
+                        if let Some((volume, is_muted, ab_state, samples)) = channel_payload {
+                            if any_active_channel || should_notify_main_ended {
+                                let main_spectrum = if need_fft {
+                                    sp.compute_spectrum(&samples, sample_rate).to_vec()
+                                } else {
+                                    Vec::new()
+                                };
+                                let lite_frame = RealtimeFrame {
+                                    position_ms,
+                                    duration_ms,
+                                    is_playing,
+                                    is_ended,
+                                    track_id,
+                                    volume,
+                                    is_muted,
+                                    ab_state: ab_state.clone(),
+                                    spectrum: Vec::new(),
+                                };
+                                let main_frame = if main_active {
+                                    Some(RealtimeFrame {
+                                        position_ms,
+                                        duration_ms,
+                                        is_playing,
+                                        is_ended,
+                                        track_id,
+                                        volume,
+                                        is_muted,
+                                        ab_state,
+                                        spectrum: main_spectrum,
+                                    })
+                                } else {
+                                    None
+                                };
+
+                                let mut dead_channels: Vec<(String, u64)> = Vec::new();
+                                for (label, cid, active, ch) in &channel_snapshot {
+                                    let send_res = if label == "main" {
+                                        if let Some(ref frame) = main_frame {
+                                            Some(ch.send(frame.clone()))
+                                        } else if should_notify_main_ended {
+                                            Some(ch.send(lite_frame.clone()))
+                                        } else {
+                                            None
+                                        }
+                                    } else if *active {
+                                        Some(ch.send(lite_frame.clone()))
+                                    } else {
+                                        None
+                                    };
+                                    if matches!(send_res, Some(Err(_))) {
+                                        dead_channels.push((label.clone(), *cid));
+                                    }
+                                }
+                                if !dead_channels.is_empty() {
+                                    let mut chans = channels.lock();
+                                    for (label, cid) in dead_channels {
+                                        if chans.get(&label).map(|entry| entry.id) == Some(cid) {
+                                            chans.remove(&label);
+                                        }
                                     }
                                 }
                             }
+                        }
+
+                        // 恢复可见时先推送完首帧最新进度与频谱，再通知前端恢复动效，避免首帧旧值跳变
+                        if has_main_channel {
+                            if last_main_active != Some(main_active) {
+                                last_main_active = Some(main_active);
+                                let _ = app.emit_to("main", "window://visibility-active", main_active);
+                            }
+                        } else {
+                            last_main_active = None;
                         }
 
                         if active_generation.load(Ordering::Acquire) != my_gen {
                             break;
                         }
 
-                        let target_interval = if has_channels {
+                        let target_interval = if any_active_channel {
                             ACTIVE_FRAME_INTERVAL
                         } else {
                             IDLE_POLL_INTERVAL
