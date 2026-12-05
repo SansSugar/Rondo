@@ -19,13 +19,13 @@ Built with **Rust · Tauri v2 · React · miniaudio**, combining an audiophile-g
 
 > [!NOTE]
 > **Hero Screenshot (Placeholder)**  
-> Add a high-resolution overview screenshot of the Rondo main window here (e.g., light/dark showcase at 16:9). Save it to `docs/screenshots/hero.png` and replace this note with:  
-> `![Rondo Main Window](./docs/screenshots/hero.png)`
+> Add a high-resolution overview screenshot of the Rondo main window here (e.g., light/dark showcase at 16:9). Save it to `assets/screenshots/hero.png` and replace this note with:  
+> `![Rondo Main Window](./assets/screenshots/hero.png)`
 
 <!-- Uncomment after adding your hero screenshot and remove the NOTE block above -->
 <!--
 <div align="center">
-  <img src="./docs/screenshots/hero.png" alt="Rondo Main Window" width="920" />
+  <img src="./assets/screenshots/hero.png" alt="Rondo Main Window" width="920" />
 </div>
 -->
 
@@ -61,14 +61,14 @@ Built with **Rust · Tauri v2 · React · miniaudio**, combining an audiophile-g
 
 > [!NOTE]
 > **Screenshot Placeholders (To Be Added)**  
-> Place your screenshots or GIFs (PNG / WebP / GIF) under `docs/screenshots/` and replace the placeholders below.
+> Place your screenshots or GIFs (PNG / WebP / GIF) under `assets/screenshots/` and replace the placeholders below.
 
 | View | Description | Preview |
 | :--- | :--- | :--- |
-| **Main Stage & Turntable** | Sleeve/vinyl deck, 60fps spectrum, and scrolling lyrics | *Pending: `docs/screenshots/stage.png`* |
-| **Taskbar & Desktop Lyrics** | Taskbar-docked lyrics and floating 7-button toolbar capsule | *Pending: `docs/screenshots/lyric.png`* |
-| **Library & 10-Band EQ** | Local library search, playlists, and acoustic EQ panel | *Pending: `docs/screenshots/library-eq.png`* |
-| **Settings & Dark Mode** | Five-tab settings center, audio backends, and dark theme | *Pending: `docs/screenshots/settings-dark.png`* |
+| **Main Stage & Turntable** | Sleeve/vinyl deck, 60fps spectrum, and scrolling lyrics | *Pending: `assets/screenshots/stage.png`* |
+| **Taskbar & Desktop Lyrics** | Taskbar-docked lyrics and floating 7-button toolbar capsule | *Pending: `assets/screenshots/lyric.png`* |
+| **Library & 10-Band EQ** | Local library search, playlists, and acoustic EQ panel | *Pending: `assets/screenshots/library-eq.png`* |
+| **Settings & Dark Mode** | Five-tab settings center, audio backends, and dark theme | *Pending: `assets/screenshots/settings-dark.png`* |
 
 ## 📦 Download & Installation
 
