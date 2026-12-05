@@ -952,17 +952,21 @@ impl LyricWindowManager {
                 let new_w = (desk_w * mon_scale).round() as i32;
                 let new_h = (desk_h * mon_scale).round() as i32;
                 if !rt.is_dragging && !rt.state.snap_docking {
-                    if let (Some((dx, dy)), Some((_, _, pw, ph))) = (rt.desktop_pos, rt.last_lyric_rect) {
-                        if (pw != new_w || ph != new_h) && pw > 0 && ph > 0 {
-                            let next_x = dx + (pw - new_w) / 2;
-                            let next_y = dy + (ph - new_h) / 2;
-                            #[cfg(target_os = "windows")]
-                            let clamped = win32_impl::clamp_rect_to_nearest_monitor(
-                                (next_x, next_y, new_w, new_h),
-                                mon_scale,
-                            );
-                            #[cfg(not(target_os = "windows"))]
-                            let clamped = (next_x, next_y);
+                    if let Some((dx, dy)) = rt.desktop_pos {
+                        let (next_x, next_y) = match rt.last_lyric_rect {
+                            Some((_, _, pw, ph)) if (pw != new_w || ph != new_h) && pw > 0 && ph > 0 => {
+                                (dx + (pw - new_w) / 2, dy + (ph - new_h) / 2)
+                            }
+                            _ => (dx, dy),
+                        };
+                        #[cfg(target_os = "windows")]
+                        let clamped = win32_impl::clamp_rect_to_nearest_monitor(
+                            (next_x, next_y, new_w, new_h),
+                            mon_scale,
+                        );
+                        #[cfg(not(target_os = "windows"))]
+                        let clamped = (next_x, next_y);
+                        if clamped != (dx, dy) {
                             rt.desktop_pos = Some(clamped);
                             reclamped_desktop_pos = Some(clamped);
                         }
@@ -1402,6 +1406,12 @@ impl LyricWindowManager {
                 force_resync || desired_lyric_owner != prev_lyric_owner || desired_lyric_owner != actual_lyric_owner;
             #[cfg(target_os = "windows")]
             if owner_changed {
+                // 跨进程变更 GWLP_HWNDPARENT 前先隐藏，避免 DWM 残留任务栏属主 Z 序导致桌面模式不可见
+                if actual_lyric_owner != desired_lyric_owner
+                    && win32_impl::is_window_visible_raw(&lyric_win)
+                {
+                    win32_impl::hide_window_raw(&lyric_win);
+                }
                 win32_impl::set_window_owner_raw(&lyric_win, desired_lyric_owner);
                 next_lyric_owner = desired_lyric_owner;
             }
@@ -1409,7 +1419,8 @@ impl LyricWindowManager {
             let insert_lyric_topmost = !suppress_for_taskbar_popup
                 && (state_snapshot.effective_mode == "taskbar"
                     || is_dragging
-                    || state_snapshot.snap_docking);
+                    || state_snapshot.snap_docking
+                    || state_snapshot.always_on_top);
             let mut lyric_zorder_updated = false;
 
             if !state_snapshot.slot_transitioning {
@@ -1668,6 +1679,10 @@ impl LyricWindowManager {
                 rt.hover_enter_at = None;
                 rt.hover_leave_at = None;
                 rt.cursor_in_toolbar_unlock_zone = false;
+                rt.state.preferred_mode = normalized.to_string();
+                if normalized == "taskbar" {
+                    rt.state.auto_fallback = false;
+                }
                 rt.state.mode_switching = true;
                 rt.mode_switch_pending = Some((
                     normalized.to_string(),

@@ -53,6 +53,8 @@ export const AnimatedRefreshText: React.FC<AnimatedRefreshTextProps> = ({
           {chars.map((char, idx) => (
             <motion.span
               key={`${idx}-${char}`}
+              style={{ willChange: "transform, opacity" }}
+              transformTemplate={({ y }) => `translateY(${y ?? "0%"})`}
               variants={{
                 initial: { y: "105%", opacity: 0.15 },
                 animate: {

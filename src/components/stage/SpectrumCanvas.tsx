@@ -152,17 +152,21 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({
       const decayFactor = 1 - Math.exp(-22 * dt);
 
       for (let i = 0; i < BAND_COUNT; i++) {
+        const distNorm = Math.abs(i - (BAND_COUNT - 1) / 2) / (BAND_COUNT / 2);
+        const edgeTaper =
+          distNorm <= 0.76
+            ? 1
+            : 0.34 + 0.66 * Math.pow(Math.cos(((distNorm - 0.76) / 0.24) * (Math.PI / 2)), 1.35);
         let target = 0;
         if (hasLiveBands) {
           const halfIdx = Math.min(
             HALF_BAND_COUNT - 1,
             Math.floor(Math.abs(i - (BAND_COUNT - 1) / 2))
           );
-          target = halfShaped[halfIdx];
+          target = halfShaped[halfIdx] * edgeTaper;
         } else {
           // 暂停态维持微弱中心弧形基线
-          const distNorm = Math.abs(i - (BAND_COUNT - 1) / 2) / (BAND_COUNT / 2);
-          target = Math.max(0, 0.02 * (1 - distNorm * 0.7));
+          target = Math.max(0, 0.02 * (1 - distNorm * 0.7)) * edgeTaper;
         }
 
         const factor = target > smoothVals[i] ? attackFactor : decayFactor;
@@ -186,27 +190,35 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({
       }
 
       const centerY = logicalHeight / 2;
+      let maskLeft = 0;
+      let maskRight = logicalWidth;
 
       if (mode === "pillars") {
         const barWidth = 2.6;
         const barGap = 2.4;
         const totalBarWidth = BAND_COUNT * barWidth + (BAND_COUNT - 1) * barGap;
         const startX = Math.max(0, (logicalWidth - totalBarWidth) / 2);
+        maskLeft = startX;
+        maskRight = startX + totalBarWidth;
 
         for (let i = 0; i < BAND_COUNT; i++) {
           const val = Math.min(Math.max(smoothVals[i] * morph, 0), 1);
           const peakVal = Math.min(Math.max(peakVals[i] * morph, 0), 1);
           const x = startX + i * (barWidth + barGap);
           const distNorm = Math.abs(i - (BAND_COUNT - 1) / 2) / (BAND_COUNT / 2);
+          const centerBlend = Math.max(0, Math.min(1, 1 - (distNorm - 0.22) / 0.50));
+          const upBaseAlpha = darkNow
+            ? 0.20 + 0.16 * centerBlend
+            : 0.25 + 0.20 * centerBlend;
+          const downBaseAlpha = darkNow
+            ? 0.14 + 0.14 * centerBlend
+            : 0.18 + 0.17 * centerBlend;
 
           const upH = Math.max(0.8, val * (centerY - 3.5));
           const upY = centerY - upH;
           const upGrad = ctx.createLinearGradient(x, upY, x, centerY);
           upGrad.addColorStop(0, activeColor);
-          upGrad.addColorStop(
-            1,
-            distNorm < 0.4 ? `rgba(${baseRgb}, ${darkNow ? 0.36 : 0.45})` : `rgba(${baseRgb}, ${darkNow ? 0.20 : 0.25})`
-          );
+          upGrad.addColorStop(1, `rgba(${baseRgb}, ${upBaseAlpha.toFixed(3)})`);
           ctx.fillStyle = upGrad;
           ctx.beginPath();
           ctx.roundRect(x, upY, barWidth, upH + 0.2, [1.3, 1.3, 0.2, 0.2]);
@@ -214,10 +226,7 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({
 
           const downH = Math.max(0.8, val * (centerY - 4.5) * 0.84);
           const downGrad = ctx.createLinearGradient(x, centerY, x, centerY + downH);
-          downGrad.addColorStop(
-            0,
-            distNorm < 0.4 ? `rgba(${baseRgb}, ${darkNow ? 0.28 : 0.35})` : `rgba(${baseRgb}, ${darkNow ? 0.14 : 0.18})`
-          );
+          downGrad.addColorStop(0, `rgba(${baseRgb}, ${downBaseAlpha.toFixed(3)})`);
           downGrad.addColorStop(1, `rgba(${baseRgb}, ${darkNow ? 0.03 : 0.05})`);
           ctx.fillStyle = downGrad;
           ctx.beginPath();
@@ -318,22 +327,25 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({
         ctx.lineWidth = 0.9;
         ctx.stroke();
 
-        // 水平 S 形柔边羽化遮罩：消除两侧填充与中轴线在画布边界处的生硬垂直截断
-        ctx.save();
-        ctx.globalCompositeOperation = "destination-in";
-        const edgeMask = ctx.createLinearGradient(0, 0, logicalWidth, 0);
-        edgeMask.addColorStop(0, "rgba(0, 0, 0, 0)");
-        edgeMask.addColorStop(0.04, "rgba(0, 0, 0, 0.35)");
-        edgeMask.addColorStop(0.09, "rgba(0, 0, 0, 0.85)");
-        edgeMask.addColorStop(0.13, "rgba(0, 0, 0, 1)");
-        edgeMask.addColorStop(0.87, "rgba(0, 0, 0, 1)");
-        edgeMask.addColorStop(0.91, "rgba(0, 0, 0, 0.85)");
-        edgeMask.addColorStop(0.96, "rgba(0, 0, 0, 0.35)");
-        edgeMask.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = edgeMask;
-        ctx.fillRect(0, 0, logicalWidth, logicalHeight);
-        ctx.restore();
       }
+
+      // 柱状与丝带共用两端羽化遮罩，消除外侧边界处的生硬截断
+      ctx.save();
+      ctx.globalCompositeOperation = "destination-in";
+      const edgeMask = ctx.createLinearGradient(maskLeft, 0, maskRight, 0);
+      edgeMask.addColorStop(0, "rgba(0, 0, 0, 0)");
+      edgeMask.addColorStop(0.04, "rgba(0, 0, 0, 0.14)");
+      edgeMask.addColorStop(0.09, "rgba(0, 0, 0, 0.46)");
+      edgeMask.addColorStop(0.14, "rgba(0, 0, 0, 0.80)");
+      edgeMask.addColorStop(0.19, "rgba(0, 0, 0, 1)");
+      edgeMask.addColorStop(0.81, "rgba(0, 0, 0, 1)");
+      edgeMask.addColorStop(0.86, "rgba(0, 0, 0, 0.80)");
+      edgeMask.addColorStop(0.91, "rgba(0, 0, 0, 0.46)");
+      edgeMask.addColorStop(0.96, "rgba(0, 0, 0, 0.14)");
+      edgeMask.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = edgeMask;
+      ctx.fillRect(0, 0, logicalWidth, logicalHeight);
+      ctx.restore();
 
       ctx.restore();
       rafIdRef.current = requestAnimationFrame(renderLoop);

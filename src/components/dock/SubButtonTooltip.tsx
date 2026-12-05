@@ -39,7 +39,8 @@ export const SubButtonTooltip: React.FC<SubButtonTooltipProps> = ({
     if (measureRef.current) {
       const w = measureRef.current.getBoundingClientRect().width;
       if (w > 0) {
-        const targetW = Math.ceil(w);
+        // 向上取偶，避免外层 translateX(-50%) 落到 0.5px 造成文本亚像素抖动
+        const targetW = Math.ceil(w / 2) * 2;
         widthCtrlRef.current?.stop();
         if (!animateWidth) {
           widthMv.set(targetW);
