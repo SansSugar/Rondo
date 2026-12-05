@@ -1128,7 +1128,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                         ? targetY + Math.sign(entryDelta) * 44
                         : targetY;
 
-                    // 寻轨态跳过 filter 模糊插值并提高弹簧刚度，确保快滚时走纯合成层且紧致跟手
+                    // 寻轨态跳过 filter 模糊插值并显式归零弹簧初速度，防止 Framer Motion 继承残余负速度尖峰导致反转滚动时首帧反向瞬移
                     const initialFilter = isScrubbing ? "none" : "blur(2px)";
                     const animateFilter = targetBlur > 0 ? `blur(${targetBlur}px)` : "none";
                     const lineTransition = isScrubbing
@@ -1137,6 +1137,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                           stiffness: 520,
                           damping: 42,
                           mass: 0.6,
+                          velocity: 0,
                           delay: 0,
                         }
                       : {
@@ -1144,6 +1145,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                           stiffness: 380,
                           damping: 36,
                           mass: 0.8,
+                          velocity: 0,
                           delay: cascadeDelay,
                         };
 
