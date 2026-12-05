@@ -80,10 +80,8 @@ Var OldMainBinaryName
 Var PortableMode
 Var AllUsersMode
 Var ElevatedRelaunch
-Var CurrentUserRadio
-Var AllUsersRadio
+Var StandardRadio
 Var PortableRadio
-Var CurrentUserInstDir
 Var PortableInstDir
 
 Name "${PRODUCTNAME}"
@@ -121,7 +119,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !endif
 
 !if "${INSTALLMODE}" == "both"
-  ; 默认普通权限启动以实现便携版/当前用户版零 UAC，仅在选择“为所有用户安装”时按需 runas 提权
+  ; 默认普通权限启动以实现便携版零 UAC，仅在选择“标准安装”时按需 runas 提权
   RequestExecutionLevel user
 !endif
 
@@ -180,7 +178,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !endif
 
-; 3. Choose CurrentUser / AllUsers / Portable installation mode
+; 3. Choose Standard vs Portable installation mode
 Page custom PageInstallType PageLeaveInstallType
 Function PageInstallType
   ${If} $PassiveMode = 1
@@ -195,33 +193,25 @@ Function PageInstallType
   Pop $R4
   ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
 
-  ${NSD_CreateLabel} 0 0 100% 14u "$(installTypePrompt)"
+  ${NSD_CreateLabel} 0 0 100% 18u "$(installTypePrompt)"
   Pop $R0
 
-  ${NSD_CreateRadioButton} 12u 18u -12u 11u "$(installTypeCurrentUser)"
-  Pop $CurrentUserRadio
-  ${NSD_CreateLabel} 24u 30u -12u 18u "$(installTypeCurrentUserDesc)"
+  ${NSD_CreateRadioButton} 16u 26u -16u 12u "$(installTypeStandard)"
+  Pop $StandardRadio
+  ${NSD_CreateLabel} 28u 40u -16u 22u "$(installTypeStandardDesc)"
   Pop $R0
 
-  ${NSD_CreateRadioButton} 12u 52u -12u 11u "$(installTypeAllUsers)"
-  Pop $AllUsersRadio
-  ${NSD_CreateLabel} 24u 64u -12u 18u "$(installTypeAllUsersDesc)"
-  Pop $R0
-
-  ${NSD_CreateRadioButton} 12u 86u -12u 11u "$(installTypePortable)"
+  ${NSD_CreateRadioButton} 16u 70u -16u 12u "$(installTypePortable)"
   Pop $PortableRadio
-  ${NSD_CreateLabel} 24u 98u -12u 18u "$(installTypePortableDesc)"
+  ${NSD_CreateLabel} 28u 84u -16u 22u "$(installTypePortableDesc)"
   Pop $R0
 
   ${If} $PortableMode = 1
     SendMessage $PortableRadio ${BM_SETCHECK} ${BST_CHECKED} 0
     ${NSD_SetFocus} $PortableRadio
-  ${ElseIf} $AllUsersMode = 1
-    SendMessage $AllUsersRadio ${BM_SETCHECK} ${BST_CHECKED} 0
-    ${NSD_SetFocus} $AllUsersRadio
   ${Else}
-    SendMessage $CurrentUserRadio ${BM_SETCHECK} ${BST_CHECKED} 0
-    ${NSD_SetFocus} $CurrentUserRadio
+    SendMessage $StandardRadio ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${NSD_SetFocus} $StandardRadio
   ${EndIf}
 
   nsDialogs::Show
@@ -230,9 +220,6 @@ FunctionEnd
 Function PageLeaveInstallType
   ${NSD_GetState} $PortableRadio $R0
   ${If} $R0 == ${BST_CHECKED}
-    ${If} $PortableMode <> 1
-      StrCpy $CurrentUserInstDir $INSTDIR
-    ${EndIf}
     StrCpy $PortableMode 1
     StrCpy $AllUsersMode 0
     SetShellVarContext current
@@ -245,39 +232,26 @@ Function PageLeaveInstallType
     Return
   ${EndIf}
 
-  ${NSD_GetState} $AllUsersRadio $R0
-  ${If} $R0 == ${BST_CHECKED}
-    UserInfo::GetAccountType
-    Pop $R1
-    ${If} $R1 != "Admin"
-      ; Windows 不支持进程原地提权，选“为所有用户安装”时按需通过 runas 重启自身
-      System::Call 'shell32::ShellExecuteW(p $HWNDPARENT, w "runas", w "$EXEPATH", w "/ALLUSERS /ELEVATED", w "", i 1) i .R2'
-      ${If} $R2 > 32
-        Quit
-      ${EndIf}
-      Abort
-    ${EndIf}
-
-    StrCpy $PortableMode 0
-    StrCpy $AllUsersMode 1
-    SetShellVarContext all
-    Call SetDefaultAllUsersInstDir
-    Call RestorePreviousInstallLocation
-    Return
-  ${EndIf}
-
   ${If} $PortableMode = 1
     StrCpy $PortableInstDir $INSTDIR
   ${EndIf}
-  StrCpy $PortableMode 0
-  StrCpy $AllUsersMode 0
-  SetShellVarContext current
-  ${If} $CurrentUserInstDir != ""
-    StrCpy $INSTDIR $CurrentUserInstDir
-  ${Else}
-    StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
-    Call RestorePreviousInstallLocation
+
+  UserInfo::GetAccountType
+  Pop $R1
+  ${If} $R1 != "Admin"
+    ; Windows 不支持进程原地提权，选“标准安装”时按需通过 runas 重启自身
+    System::Call 'shell32::ShellExecuteW(p $HWNDPARENT, w "runas", w "$EXEPATH", w "/ALLUSERS /ELEVATED", w "", i 1) i .R2'
+    ${If} $R2 > 32
+      Quit
+    ${EndIf}
+    Abort
   ${EndIf}
+
+  StrCpy $PortableMode 0
+  StrCpy $AllUsersMode 1
+  SetShellVarContext all
+  Call SetDefaultAllUsersInstDir
+  Call RestorePreviousInstallLocation
 FunctionEnd
 
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
