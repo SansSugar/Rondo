@@ -19,13 +19,13 @@
 
 > [!NOTE]
 > **主界面展示图（待补充）**  
-> 建议在此处放置一张 Rondo 主播放窗口的高清全景截图（如 16:9 亮色/暗色主题效果图），例如保存至 `docs/screenshots/hero.png` 后替换为：  
-> `![Rondo Main Window](./docs/screenshots/hero.png)`
+> 建议在此处放置一张 Rondo 主播放窗口的高清全景截图（如 16:9 亮色/暗色主题效果图），例如保存至 `assets/screenshots/hero.png` 后替换为：  
+> `![Rondo Main Window](./assets/screenshots/hero.png)`
 
 <!-- 后续补图后可取消下方注释并移除上方 NOTE 提示块 -->
 <!--
 <div align="center">
-  <img src="./docs/screenshots/hero.png" alt="Rondo 主界面" width="920" />
+  <img src="./assets/screenshots/hero.png" alt="Rondo 主界面" width="920" />
 </div>
 -->
 
@@ -61,14 +61,14 @@
 
 > [!NOTE]
 > **功能截图占位（待补充）**  
-> 以下展示位已预留，后续可将对应截图或动图（PNG / WebP / GIF）放入 `docs/screenshots/` 目录并替换对应注释。
+> 以下展示位已预留，后续可将对应截图或动图（PNG / WebP / GIF）放入 `assets/screenshots/` 目录并替换对应路径。
 
 | 场景 | 说明 | 预览图 |
 | :--- | :--- | :--- |
-| **主舞台与黑胶唱机** | 封套 / 裸盘切换、频谱台与滚动歌词舞台 | *待补充：`docs/screenshots/stage.png`* |
-| **任务栏 / 桌面双栖歌词** | 任务栏磁吸歌词与独立悬浮工具栏胶囊 | *待补充：`docs/screenshots/lyric.png`* |
-| **音乐馆与 10 段均衡器** | 本地曲库检索、歌单管理与声学塑形面板 | *待补充：`docs/screenshots/library-eq.png`* |
-| **设置中心与暗色主题** | 五维设置中心、音频后端与深色模式效果 | *待补充：`docs/screenshots/settings-dark.png`* |
+| **主舞台与黑胶唱机** | 封套 / 裸盘切换、频谱台与滚动歌词舞台 | *待补充：`assets/screenshots/stage.png`* |
+| **任务栏 / 桌面双栖歌词** | 任务栏磁吸歌词与独立悬浮工具栏胶囊 | *待补充：`assets/screenshots/lyric.png`* |
+| **音乐馆与 10 段均衡器** | 本地曲库检索、歌单管理与声学塑形面板 | *待补充：`assets/screenshots/library-eq.png`* |
+| **设置中心与暗色主题** | 五维设置中心、音频后端与深色模式效果 | *待补充：`assets/screenshots/settings-dark.png`* |
 
 ## 📦 下载与安装
 
