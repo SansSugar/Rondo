@@ -183,7 +183,11 @@ Page custom PageInstallType PageLeaveInstallType
 Function PageInstallType
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
-  ${OrIf} $ElevatedRelaunch = 1
+    Abort
+  ${EndIf}
+  ; 仅在提权重启首次进入时跳过，清零后允许在目录页点击“上一步”返回重选
+  ${If} $ElevatedRelaunch = 1
+    StrCpy $ElevatedRelaunch 0
     Abort
   ${EndIf}
 
