@@ -188,12 +188,9 @@ fn build_download_client(current_version: &str) -> Result<reqwest::Client, Strin
         .map_err(|e| format!("初始化下载客户端失败: {e}"))
 }
 
-fn select_release_asset(assets: &[GitHubAsset], is_portable: bool) -> Option<&GitHubAsset> {
-    let (primary_suffix, fallback_suffix) = if is_portable {
-        ("_x64-portable.zip", "-portable.zip")
-    } else {
-        ("_x64-setup.exe", "-setup.exe")
-    };
+fn select_release_asset(assets: &[GitHubAsset], _is_portable: bool) -> Option<&GitHubAsset> {
+    // 标准版与便携版共用单一二合一安装程序
+    let (primary_suffix, fallback_suffix) = ("_x64-setup.exe", "-setup.exe");
     assets
         .iter()
         .find(|a| a.name.to_ascii_lowercase().ends_with(primary_suffix))
@@ -375,11 +372,8 @@ fn verify_downloaded_package(
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)
         .map_err(|e| format!("读取更新包文件头失败: {e}"))?;
-    if is_portable {
-        if &magic != b"PK\x03\x04" {
-            return Err(format_i18n("updaterInvalidZip"));
-        }
-    } else if &magic[..2] != b"MZ" {
+    let _ = is_portable;
+    if &magic[..2] != b"MZ" {
         return Err(format_i18n("updaterInvalidExe"));
     }
 
@@ -403,12 +397,9 @@ fn sanitize_asset_filename(name: &str, is_portable: bool) -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         .collect();
+    let _ = is_portable;
     if cleaned.is_empty() {
-        if is_portable {
-            "Rondo-portable.zip".to_string()
-        } else {
-            "Rondo-setup.exe".to_string()
-        }
+        "Rondo-setup.exe".to_string()
     } else {
         cleaned
     }
@@ -448,45 +439,13 @@ try {
 } catch {}
 Start-Sleep -Milliseconds 350
 
-if ($Mode -eq 'installer') {
+if ($Mode -eq 'portable') {
+  # NSIS requires /D= to be the final unquoted argument even when the path contains spaces
+  Start-Process -FilePath $PackagePath -ArgumentList ("/P /UPDATE /PORTABLE /R /D=" + $TargetDir)
+} else {
   Start-Process -FilePath $PackagePath -ArgumentList '/P', '/UPDATE', '/R'
-  exit 0
 }
-
-$extractDir = Join-Path (Split-Path -Parent $PackagePath) ('extract_' + [guid]::NewGuid().ToString('N'))
-try {
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  [System.IO.Compression.ZipFile]::ExtractToDirectory($PackagePath, $extractDir)
-
-  $exeName = Split-Path -Leaf $ExePath
-  $srcRoot = $extractDir
-  $nestedDir = Join-Path $extractDir 'Rondo'
-  if (Test-Path -LiteralPath (Join-Path $nestedDir $exeName) -PathType Leaf) {
-    $srcRoot = $nestedDir
-  } elseif (-not (Test-Path -LiteralPath (Join-Path $srcRoot $exeName) -PathType Leaf)) {
-    $foundExe = Get-ChildItem -Path $extractDir -Filter '*.exe' -Recurse -File | Select-Object -First 1
-    if ($null -eq $foundExe) {
-      throw 'No executable found inside portable update archive.'
-    }
-    $srcRoot = $foundExe.DirectoryName
-  }
-
-  Get-ChildItem -Path $srcRoot -Force | ForEach-Object {
-    if ($_.Name -ieq 'data') { return }
-    $dest = Join-Path $TargetDir $_.Name
-    Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force
-  }
-
-  if (Test-Path -LiteralPath $ExePath -PathType Leaf) {
-    Start-Process -FilePath $ExePath -WorkingDirectory $TargetDir
-  }
-} finally {
-  if (Test-Path -LiteralPath $extractDir) {
-    Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
-  }
-  Remove-Item -LiteralPath $PackagePath -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
-}
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 "#;
 
     std::fs::write(&script_path, script_body)
@@ -894,7 +853,7 @@ mod tests {
         );
         assert_eq!(
             select_release_asset(&assets, true).map(|a| a.name.as_str()),
-            Some("Rondo_3.1.0_x64-portable.zip")
+            Some("Rondo_3.1.0_x64-setup.exe")
         );
     }
 
