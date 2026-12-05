@@ -147,7 +147,7 @@ typedef struct rondo_audio_engine {
     ma_atomic_float eq_target_gains_db[RONDO_EQ_BAND_COUNT];
     ma_atomic_bool32 eq_enabled_atomic;
     ma_atomic_uint32 eq_dirty_mask;
-    /* 仅由音频回调线程读写，随 EQ 最大正增益自动预衰减，避免高增益引发硬削波 */
+    /* 仅由音频回调线程访问以避免跨线程竞争；预衰减用于抵消 EQ 正增益防止硬削波 */
     float eq_preamp_current_linear;
     float eq_preamp_target_linear;
     float eq_preamp_smooth_coeff;
@@ -182,7 +182,7 @@ static float rondo_sanitize_replay_gain_linear(float linear) {
     return linear;
 }
 
-/* 低于阈值时原样直通以保证关闭 EQ 时零染色，超出后通过 C1 连续 tanh 软膝兜底防止多频段叠加硬削波 */
+/* 保证正常电平零染色，同时防止多频段正增益叠加导致输出端硬削波 */
 static float rondo_soft_limit_sample(float x) {
     if (!isfinite(x)) return 0.0f;
     float ax = fabsf(x);
@@ -825,7 +825,7 @@ static void rondo_tap_node_process(ma_node* pNode, const float** ppFramesIn, ma_
         float target = pEngine->eq_preamp_target_linear;
         float coeff = pEngine->eq_preamp_smooth_coeff;
 
-        /* 逐帧平滑过渡预衰减增益以消除拖动 EQ 滑块时的阶跃咔哒声，并做末端软限幅 */
+        /* 平滑过渡以避免拖动滑块或开关 EQ 时产生阶跃咔哒声 */
         for (ma_uint32 i = 0; i < frames; ++i) {
             if (cur != target) {
                 cur += (target - cur) * coeff;
