@@ -78,9 +78,12 @@ Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
 Var PortableMode
-Var StandardRadio
+Var AllUsersMode
+Var ElevatedRelaunch
+Var CurrentUserRadio
+Var AllUsersRadio
 Var PortableRadio
-Var StandardInstDir
+Var CurrentUserInstDir
 Var PortableInstDir
 
 Name "${PRODUCTNAME}"
@@ -118,20 +121,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !endif
 
 !if "${INSTALLMODE}" == "both"
-  !define MULTIUSER_MUI
-  !define MULTIUSER_INSTALLMODE_INSTDIR "${PRODUCTNAME}"
-  !define MULTIUSER_INSTALLMODE_COMMANDLINE
-  !if "${ARCH}" == "x64"
-    !define MULTIUSER_USE_PROGRAMFILES64
-  !else if "${ARCH}" == "arm64"
-    !define MULTIUSER_USE_PROGRAMFILES64
-  !endif
-  !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_KEY "${UNINSTKEY}"
-  !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_VALUENAME "CurrentUser"
-  !define MULTIUSER_INSTALLMODEPAGE_SHOWUSERNAME
-  !define MULTIUSER_INSTALLMODE_FUNCTION RestorePreviousInstallLocation
-  !define MULTIUSER_EXECUTIONLEVEL Highest
-  !include MultiUser.nsh
+  ; 默认普通权限启动以实现便携版/当前用户版零 UAC，仅在选择“为所有用户安装”时按需 runas 提权
+  RequestExecutionLevel user
 !endif
 
 ; Installer icon
@@ -179,7 +170,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_WELCOMEPAGE_TITLE "$(welcomeTitle)"
 !define MUI_WELCOMEPAGE_TITLE_3LINES
 !define MUI_WELCOMEPAGE_TEXT "$(welcomeText)"
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrElevated
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW RondoWelcomePageShow
 !insertmacro MUI_PAGE_WELCOME
 
@@ -189,11 +180,12 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !endif
 
-; 2.5. Choose Standard vs Portable installation
+; 3. Choose CurrentUser / AllUsers / Portable installation mode
 Page custom PageInstallType PageLeaveInstallType
 Function PageInstallType
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
+  ${OrIf} $ElevatedRelaunch = 1
     Abort
   ${EndIf}
 
@@ -203,25 +195,33 @@ Function PageInstallType
   Pop $R4
   ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
 
-  ${NSD_CreateLabel} 0 0 100% 18u "$(installTypePrompt)"
+  ${NSD_CreateLabel} 0 0 100% 14u "$(installTypePrompt)"
   Pop $R0
 
-  ${NSD_CreateRadioButton} 16u 26u -16u 12u "$(installTypeStandard)"
-  Pop $StandardRadio
-  ${NSD_CreateLabel} 28u 40u -16u 22u "$(installTypeStandardDesc)"
+  ${NSD_CreateRadioButton} 12u 18u -12u 11u "$(installTypeCurrentUser)"
+  Pop $CurrentUserRadio
+  ${NSD_CreateLabel} 24u 30u -12u 18u "$(installTypeCurrentUserDesc)"
   Pop $R0
 
-  ${NSD_CreateRadioButton} 16u 70u -16u 12u "$(installTypePortable)"
+  ${NSD_CreateRadioButton} 12u 52u -12u 11u "$(installTypeAllUsers)"
+  Pop $AllUsersRadio
+  ${NSD_CreateLabel} 24u 64u -12u 18u "$(installTypeAllUsersDesc)"
+  Pop $R0
+
+  ${NSD_CreateRadioButton} 12u 86u -12u 11u "$(installTypePortable)"
   Pop $PortableRadio
-  ${NSD_CreateLabel} 28u 84u -16u 22u "$(installTypePortableDesc)"
+  ${NSD_CreateLabel} 24u 98u -12u 18u "$(installTypePortableDesc)"
   Pop $R0
 
   ${If} $PortableMode = 1
     SendMessage $PortableRadio ${BM_SETCHECK} ${BST_CHECKED} 0
     ${NSD_SetFocus} $PortableRadio
+  ${ElseIf} $AllUsersMode = 1
+    SendMessage $AllUsersRadio ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${NSD_SetFocus} $AllUsersRadio
   ${Else}
-    SendMessage $StandardRadio ${BM_SETCHECK} ${BST_CHECKED} 0
-    ${NSD_SetFocus} $StandardRadio
+    SendMessage $CurrentUserRadio ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${NSD_SetFocus} $CurrentUserRadio
   ${EndIf}
 
   nsDialogs::Show
@@ -231,31 +231,54 @@ Function PageLeaveInstallType
   ${NSD_GetState} $PortableRadio $R0
   ${If} $R0 == ${BST_CHECKED}
     ${If} $PortableMode <> 1
-      StrCpy $StandardInstDir $INSTDIR
+      StrCpy $CurrentUserInstDir $INSTDIR
     ${EndIf}
     StrCpy $PortableMode 1
+    StrCpy $AllUsersMode 0
+    SetShellVarContext current
     ${If} $PortableInstDir != ""
       StrCpy $INSTDIR $PortableInstDir
     ${Else}
       ; 便携版默认避开 Program Files，防止运行期无权限写入 data 目录
       StrCpy $INSTDIR "$DESKTOP\${PRODUCTNAME}"
     ${EndIf}
-  ${Else}
-    ${If} $PortableMode = 1
-      StrCpy $PortableInstDir $INSTDIR
-      ${If} $StandardInstDir != ""
-        StrCpy $INSTDIR $StandardInstDir
+    Return
+  ${EndIf}
+
+  ${NSD_GetState} $AllUsersRadio $R0
+  ${If} $R0 == ${BST_CHECKED}
+    UserInfo::GetAccountType
+    Pop $R1
+    ${If} $R1 != "Admin"
+      ; Windows 不支持进程原地提权，选“为所有用户安装”时按需通过 runas 重启自身
+      System::Call 'shell32::ShellExecuteW(p $HWNDPARENT, w "runas", w "$EXEPATH", w "/ALLUSERS /ELEVATED", w "", i 1) i .R2'
+      ${If} $R2 > 32
+        Quit
       ${EndIf}
+      Abort
     ${EndIf}
+
     StrCpy $PortableMode 0
+    StrCpy $AllUsersMode 1
+    SetShellVarContext all
+    Call SetDefaultAllUsersInstDir
+    Call RestorePreviousInstallLocation
+    Return
+  ${EndIf}
+
+  ${If} $PortableMode = 1
+    StrCpy $PortableInstDir $INSTDIR
+  ${EndIf}
+  StrCpy $PortableMode 0
+  StrCpy $AllUsersMode 0
+  SetShellVarContext current
+  ${If} $CurrentUserInstDir != ""
+    StrCpy $INSTDIR $CurrentUserInstDir
+  ${Else}
+    StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+    Call RestorePreviousInstallLocation
   ${EndIf}
 FunctionEnd
-
-; 3. Install mode (if it is set to `both`)
-!if "${INSTALLMODE}" == "both"
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrPortable
-  !insertmacro MULTIUSER_PAGE_INSTALLMODE
-!endif
 
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
@@ -602,6 +625,20 @@ Function .onInit
     StrCpy $PortableMode 0
   ${EndIf}
 
+  ${GetOptions} $CMDLINE "/ALLUSERS" $AllUsersMode
+  ${IfNot} ${Errors}
+    StrCpy $AllUsersMode 1
+  ${Else}
+    StrCpy $AllUsersMode 0
+  ${EndIf}
+
+  ${GetOptions} $CMDLINE "/ELEVATED" $ElevatedRelaunch
+  ${IfNot} ${Errors}
+    StrCpy $ElevatedRelaunch 1
+  ${Else}
+    StrCpy $ElevatedRelaunch 0
+  ${EndIf}
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
@@ -631,16 +668,63 @@ Function .onInit
 
 
   !if "${INSTALLMODE}" == "both"
-    ; 便携模式跳过 MULTIUSER_INIT，防止其覆写 /PORTABLE /D=... 传入的目标路径
-    ${If} $PortableMode <> 1
-      !insertmacro MULTIUSER_INIT
+    ${If} $PortableMode = 1
+      SetShellVarContext current
+      ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+        StrCpy $INSTDIR "$DESKTOP\${PRODUCTNAME}"
+      ${EndIf}
+    ${ElseIf} $AllUsersMode = 1
+      UserInfo::GetAccountType
+      Pop $R1
+      ${If} $R1 != "Admin"
+      ${AndIf} $ElevatedRelaunch <> 1
+        Call RelaunchElevatedAllUsers
+        Quit
+      ${EndIf}
+      SetShellVarContext all
+      ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+        Call SetDefaultAllUsersInstDir
+        Call RestorePreviousInstallLocation
+      ${EndIf}
+    ${ElseIf} $UpdateMode = 1
+      ; 静默更新未显式指定模式时，按已注册的卸载项判定当前用户或所有用户安装
+      ReadRegStr $R0 HKCU "${UNINSTKEY}" "UninstallString"
+      ReadRegStr $R1 HKLM "${UNINSTKEY}" "UninstallString"
+      ${If} $R0 == ""
+      ${AndIf} $R1 != ""
+        StrCpy $AllUsersMode 1
+        UserInfo::GetAccountType
+        Pop $R2
+        ${If} $R2 != "Admin"
+        ${AndIf} $ElevatedRelaunch <> 1
+          Call RelaunchElevatedAllUsers
+          Quit
+        ${EndIf}
+        SetShellVarContext all
+        ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+          Call SetDefaultAllUsersInstDir
+          Call RestorePreviousInstallLocation
+        ${EndIf}
+      ${Else}
+        SetShellVarContext current
+        ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+          StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+          Call RestorePreviousInstallLocation
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      SetShellVarContext current
+      ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+        StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+        Call RestorePreviousInstallLocation
+      ${EndIf}
+    ${EndIf}
+  !else
+    ${If} $PortableMode = 1
+    ${AndIf} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+      StrCpy $INSTDIR "$DESKTOP\${PRODUCTNAME}"
     ${EndIf}
   !endif
-
-  ${If} $PortableMode = 1
-  ${AndIf} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
-    StrCpy $INSTDIR "$DESKTOP\${PRODUCTNAME}"
-  ${EndIf}
 
   ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
   ; silent, passive and update
@@ -815,9 +899,11 @@ Section Install
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
 
   !if "${INSTALLMODE}" == "both"
-    ; Save install mode to be selected by default for the next installation such as updating
-    ; or when uninstalling
-    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
+    ${If} $AllUsersMode = 1
+      WriteRegStr SHCTX "${UNINSTKEY}" "AllUsers" 1
+    ${Else}
+      WriteRegStr SHCTX "${UNINSTKEY}" "CurrentUser" 1
+    ${EndIf}
   !endif
 
   ; Remove old main binary if it doesn't match new main binary name
@@ -891,12 +977,6 @@ FunctionEnd
 Function un.onInit
   !insertmacro SetContext
 
-  !if "${INSTALLMODE}" == "both"
-    !insertmacro MULTIUSER_UNINIT
-  !endif
-
-  !insertmacro MUI_UNGETLANGUAGE
-
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -906,6 +986,45 @@ Function un.onInit
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
+
+  !if "${INSTALLMODE}" == "both"
+    ${GetOptions} $CMDLINE "/ELEVATED" $R0
+    ${IfNot} ${Errors}
+      StrCpy $ElevatedRelaunch 1
+    ${Else}
+      StrCpy $ElevatedRelaunch 0
+    ${EndIf}
+
+    StrCpy $AllUsersMode 0
+    ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""
+    ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
+    ReadRegStr $R2 HKLM "${UNINSTKEY}" "UninstallString"
+    ${If} $R2 != ""
+    ${AndIf} $R0 == $INSTDIR
+      StrCpy $AllUsersMode 1
+    ${ElseIf} $R1 == ""
+    ${AndIf} $R2 != ""
+      StrCpy $AllUsersMode 1
+    ${EndIf}
+
+    ${If} $AllUsersMode = 1
+      UserInfo::GetAccountType
+      Pop $R3
+      ${If} $R3 != "Admin"
+      ${AndIf} $ElevatedRelaunch <> 1
+        StrCpy $R9 "/ELEVATED"
+        ${IfThen} $PassiveMode = 1 ${|} StrCpy $R9 "$R9 /P" ${|}
+        ${IfThen} $UpdateMode = 1  ${|} StrCpy $R9 "$R9 /UPDATE" ${|}
+        System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$EXEPATH", w "$R9", w "", i 1) i .R4'
+        Quit
+      ${EndIf}
+      SetShellVarContext all
+    ${Else}
+      SetShellVarContext current
+    ${EndIf}
+  !endif
+
+  !insertmacro MUI_UNGETLANGUAGE
 FunctionEnd
 
 Section Uninstall
@@ -1061,8 +1180,39 @@ Function Skip
   Abort
 FunctionEnd
 
+Function RelaunchElevatedAllUsers
+  StrCpy $R9 "/ALLUSERS /ELEVATED"
+  ${IfThen} $PassiveMode = 1    ${|} StrCpy $R9 "$R9 /P" ${|}
+  ${IfThen} $UpdateMode = 1     ${|} StrCpy $R9 "$R9 /UPDATE" ${|}
+  ${IfThen} $NoShortcutMode = 1 ${|} StrCpy $R9 "$R9 /NS" ${|}
+  ${GetOptions} $CMDLINE "/R" $R8
+  ${IfNot} ${Errors}
+    StrCpy $R9 "$R9 /R"
+  ${EndIf}
+  System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$EXEPATH", w "$R9", w "", i 1) i .R8'
+FunctionEnd
+
+Function SetDefaultAllUsersInstDir
+  ${If} ${RunningX64}
+    !if "${ARCH}" == "x64"
+      StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+    !else if "${ARCH}" == "arm64"
+      StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+    !else
+      StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
+    !endif
+  ${Else}
+    StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
+  ${EndIf}
+FunctionEnd
+
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+
+Function SkipIfPassiveOrElevated
+  ${IfThen} $PassiveMode = 1       ${|} Abort ${|}
+  ${IfThen} $ElevatedRelaunch = 1  ${|} Abort ${|}
 FunctionEnd
 
 Function SkipIfPassiveOrPortable
