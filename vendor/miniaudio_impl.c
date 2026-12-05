@@ -13,6 +13,8 @@
 #define MA_COINIT_VALUE 2 /* COINIT_APARTMENTTHREADED，兼容 Windows GUI 与 WebView2 */
 /* 限制 WASAPI 事件等待超时，避免系统切换空间音效或音频服务重启时工作线程长时间阻塞 */
 #define MA_WASAPI_WAIT_TIMEOUT_MILLISECONDS 1500
+/* 缩短流式解码单页时长，避免 seek 后异步重载双页（默认 2×1000ms）造成额外静音等待 */
+#define MA_RESOURCE_MANAGER_PAGE_SIZE_IN_MILLISECONDS 250
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
@@ -178,6 +180,19 @@ static ma_uint32 rondo_clamp_latency_ms(ma_uint32 latency_ms) {
     if (latency_ms < 10) return 10;
     if (latency_ms > 500) return 500;
     return latency_ms;
+}
+
+/* 按总缓冲目标拆分周期数与单周期时长，避免 miniaudio 默认 3×period 将实际延迟放大为配置值的 3 倍 */
+static void rondo_compute_device_periods(ma_uint32 total_latency_ms, ma_uint32* out_periods, ma_uint32* out_period_ms) {
+    ma_uint32 total = rondo_clamp_latency_ms(total_latency_ms);
+    /* <= 20ms 采用双缓冲以落入 WASAPI IAudioClient3 低延迟窗口，其余采用三缓冲兼顾防欠载 */
+    ma_uint32 periods = (total <= 20) ? 2 : 3;
+    ma_uint32 period_ms = (total + periods / 2) / periods;
+    if (period_ms < 5) {
+        period_ms = 5;
+    }
+    if (out_periods) *out_periods = periods;
+    if (out_period_ms) *out_period_ms = period_ms;
 }
 
 static ma_bool32 rondo_audio_try_enter_sound_access(rondo_audio_engine_t* p) {
@@ -671,7 +686,11 @@ static ma_result rondo_init_device(rondo_audio_engine_t* p, ma_share_mode share_
     dev_cfg.playback.shareMode = share_mode;
     /* 首次初始化传 0 跟随硬件原生采样率（WASAPI 独占避免强重采样）；设备恢复时锁定既有引擎采样率 */
     dev_cfg.sampleRate = (p->sample_rate > 0) ? p->sample_rate : 0;
-    dev_cfg.periodSizeInMilliseconds = rondo_clamp_latency_ms(p->buffer_latency_ms);
+    ma_uint32 target_periods = 3;
+    ma_uint32 target_period_ms = 17;
+    rondo_compute_device_periods(p->buffer_latency_ms, &target_periods, &target_period_ms);
+    dev_cfg.periods = target_periods;
+    dev_cfg.periodSizeInMilliseconds = target_period_ms;
     dev_cfg.dataCallback = rondo_audio_data_callback;
     dev_cfg.pUserData = p;
     dev_cfg.notificationCallback = rondo_device_notification_callback;
@@ -713,7 +732,11 @@ static ma_result rondo_init_device(rondo_audio_engine_t* p, ma_share_mode share_
     if (res == MA_SUCCESS) {
         p->device_initialized = MA_TRUE;
         if (p->device.sampleRate > 0 && p->device.playback.internalPeriodSizeInFrames > 0) {
-            ma_uint64 ms = ((ma_uint64)p->device.playback.internalPeriodSizeInFrames * 1000ULL +
+            ma_uint32 actual_periods = (p->device.playback.internalPeriods > 0)
+                ? p->device.playback.internalPeriods
+                : 1;
+            ma_uint64 total_frames = (ma_uint64)p->device.playback.internalPeriodSizeInFrames * (ma_uint64)actual_periods;
+            ma_uint64 ms = (total_frames * 1000ULL +
                             (ma_uint64)(p->device.sampleRate / 2)) /
                            (ma_uint64)p->device.sampleRate;
             p->actual_buffer_latency_ms = (ms > 0) ? (ma_uint32)ms : 1;
