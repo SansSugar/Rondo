@@ -12,7 +12,7 @@ function formatTime(ms: number): string {
   return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
 }
 
-/** 生成进度条指示针及 A-B 锚点的同心白瓷外环与投影阴影，保证内芯与外环绝对同心。 */
+/** 生成进度条指示针及 区间循环锚点的同心白瓷外环与投影阴影，保证内芯与外环绝对同心。 */
 function getProgressIndicatorShadow({
   isDark,
   isExpanded,
@@ -61,7 +61,7 @@ const GROOVE_COLLAPSE_TRANSITION = {
 
 /**
  * 底部控制岛播放进度条组件。
- * 支持悬停展开 64 柱音频波形包络、歌词/时间戳预览浮标、A-B 区间高亮及拖拽寻道。
+ * 支持悬停展开 64 柱音频波形包络、歌词/时间戳预览浮标、区间循环高亮及拖拽寻道。
  */
 export const ProgressBar: React.FC = () => {
   const positionMs = usePlayerStore((s) => s.positionMs);
@@ -421,7 +421,7 @@ export const ProgressBar: React.FC = () => {
     const prevRatio = prevRatioRef.current;
     prevRatioRef.current = displayRatio;
 
-    // 播放结束/切歌归零，或 A-B 循环从 B 点回跳至 A 点时，执行平滑回卷动画
+    // 播放结束/切歌归零，或区间循环从终点回跳至起点时，执行平滑回卷动画
     const isAbLoopWrap = bPercent !== null && prevRatio - displayRatio > 0.008;
     const isResetToStart = prevRatio - displayRatio > 0.04 && displayRatio <= 0.02;
     if (isResetToStart || isAbLoopWrap) {
@@ -604,7 +604,7 @@ export const ProgressBar: React.FC = () => {
               : "inset 0 0.75px 1.5px rgba(15, 23, 42, 0.11), 0 0.5px 0 rgba(255, 255, 255, 0.78)",
           }}
         >
-          {/* A-B 区间底带：MarkedA 覆盖 [A, 当前进度]，ActiveLoop 覆盖 [A, B] */}
+          {/* 区间循环底带：MarkedA 覆盖 [A, 当前进度]，ActiveLoop 覆盖 [A, B] */}
           <AnimatePresence initial={false}>
             {abSpan && (
               <motion.div
@@ -635,7 +635,7 @@ export const ProgressBar: React.FC = () => {
             }
             className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[3.5px] rounded-full overflow-hidden pointer-events-none"
           >
-            {/* A-B 高亮段置于底层（保持完整 3.5px 高度，避免退出时纵向压缩产生细线残影） */}
+            {/* 区间循环高亮段置于底层（保持完整 3.5px 高度，避免退出时纵向压缩产生细线残影） */}
             <AnimatePresence initial={false}>
               {abSpan && (
                 <motion.div

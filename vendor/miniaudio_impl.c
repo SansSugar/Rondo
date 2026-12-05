@@ -290,7 +290,7 @@ static void rondo_audio_data_callback(ma_device* pDevice, void* pFramesOut, cons
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
     ma_bool32 cur_loaded = (cur_slot < 2) && ma_atomic_bool32_get(&p->sound_loaded[cur_slot]);
 
-    /* A-B 区间循环：在音频线程按精确帧边界切分并触发 seekTarget 回跳 */
+    /* 区间循环：在音频线程按精确帧边界切分并触发 seekTarget 回跳 */
     if (ma_atomic_bool32_get(&p->ab_active_atomic) &&
         cur_loaded &&
         ma_sound_is_playing(&p->sounds[cur_slot])) {
