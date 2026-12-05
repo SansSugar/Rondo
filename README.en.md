@@ -32,13 +32,13 @@ Download the latest build from [Releases](https://github.com/SansSugar/Rondo/rel
 ### Playback & Audio
 - Supports `FLAC`, `WAV`, `MP3`, and `OGG`, with native `.cue` sheet parsing for single-file albums.
 - Supports WASAPI (Exclusive / Shared), DirectSound, and WinMM backends with selectable output devices and buffer latency.
-- Built-in 10-band equalizer, ReplayGain loudness normalization, gapless playback, and A-B repeat.
+- Built-in 10-band equalizer, ReplayGain loudness normalization, gapless playback, and section loop.
 
 ### Interface & Lyrics
 - Switch between vinyl turntable and album sleeve views; background tones adapt to album artwork, with Light, Dark, and System themes.
 - Real-time audio spectrum with Bar and Wave styles; rendering pauses automatically when minimized or hidden to the tray.
 - Supports standard, bilingual, and word-by-word LRC lyrics, mouse-wheel lyric seeking, and saving manual timing offsets.
-- Long-press to reorder bottom control bar buttons; waveform seek bar with A-B loop markers.
+- Long-press to reorder bottom control bar buttons; waveform seek bar with section loop markers.
 
 ### Taskbar & Desktop Lyrics
 - **Taskbar mode**: Docks into available space on the Windows taskbar, adapting to horizontal/vertical layouts and light/dark themes.
