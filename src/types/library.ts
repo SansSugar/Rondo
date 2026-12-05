@@ -69,6 +69,8 @@ export interface MonitoredFolder {
 export interface LyricLine {
   /** 触发时间戳（ms） */
   time_ms: number;
+  /** 增强 LRC 句尾逐字时间戳（ms），用于提高间奏/尾奏起点精度 */
+  end_time_ms?: number | null;
   text: string;
   translation?: string | null;
 }

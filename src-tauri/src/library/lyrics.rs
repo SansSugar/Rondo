@@ -11,6 +11,8 @@ use crate::library::playlist::replace_file_safely;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LyricLine {
     pub time_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_time_ms: Option<u32>,
     pub text: String,
     pub translation: Option<String>,
 }
@@ -47,12 +49,11 @@ fn parse_lrc_timestamp_with_precision(tag: &str) -> Option<(u32, usize)> {
     Some((total_ms, frac_digits))
 }
 
-/// 解析 LRC 时间标签（支持 `[mm:ss.xx]`、`[mm:ss:xx]`、`[mm:ss.xxx]` 及尖括号 `<...>` 形式），返回毫秒数；格式非法或溢出返回 `None`。
 pub fn parse_lrc_timestamp(tag: &str) -> Option<u32> {
     parse_lrc_timestamp_with_precision(tag).map(|(ms, _)| ms)
 }
 
-// LRC offset 标签约定：[offset:+ms] 延后，[offset:-ms] 提前
+// LRC offset 协议约定正值延后、负值提前，解析时需保留符号以便后续统一平移时间轴
 fn parse_offset_tag(trimmed: &str) -> Option<i64> {
     let lower = trimmed.to_ascii_lowercase();
     let start = lower.find("[offset:")?;
@@ -62,7 +63,7 @@ fn parse_offset_tag(trimmed: &str) -> Option<i64> {
     val_str.parse::<i64>().ok()
 }
 
-// 仅提取行首连续时间标签，遇正文即停，避免吞掉增强 LRC 行内逐字标签
+// 遇正文即停，防止误吞增强 LRC 行内逐字标签导致拆分成重复行
 fn extract_leading_timestamps(trimmed: &str) -> (Vec<u32>, usize) {
     let mut time_tags = Vec::new();
     let bytes = trimmed.as_bytes();
@@ -90,9 +91,10 @@ fn extract_leading_timestamps(trimmed: &str) -> (Vec<u32>, usize) {
     (time_tags, text_start)
 }
 
-// 仅剥离匹配时间戳格式的增强 LRC 逐字标签，保留非时间戳括号正文
-fn strip_inline_word_timestamps(raw: &str) -> String {
+// 剥离行内逐字标签时保留最大时间戳作为句尾锚点，供前端间奏/尾奏算法避免退化为纯字数盲估
+fn strip_inline_word_timestamps(raw: &str) -> (String, Option<u32>) {
     let mut out = String::with_capacity(raw.len());
+    let mut max_inline_ts: Option<u32> = None;
     let bytes = raw.as_bytes();
     let mut i = 0;
 
@@ -103,7 +105,8 @@ fn strip_inline_word_timestamps(raw: &str) -> String {
             if let Some(close_rel) = raw[i + 1..].find(close_ch) {
                 let end_idx = i + 1 + close_rel + 1;
                 let candidate = &raw[i..end_idx];
-                if parse_lrc_timestamp(candidate).is_some() {
+                if let Some(ts) = parse_lrc_timestamp(candidate) {
+                    max_inline_ts = Some(max_inline_ts.map_or(ts, |prev| prev.max(ts)));
                     i = end_idx;
                     continue;
                 }
@@ -118,13 +121,13 @@ fn strip_inline_word_timestamps(raw: &str) -> String {
         }
     }
 
-    out.trim().to_string()
+    (out.trim().to_string(), max_inline_ts)
 }
 
-/// 解析 LRC 文本：先按原始时间戳聚合双语/多语行，再应用 `[offset:±ms]`（钳制至 `[0, u32::MAX]`），避免负偏移归零碰撞丢行或误合并。
+// 先按原始时间戳聚合双语行再叠加 offset，避免负偏移归零后产生时间戳碰撞而误合并不同句
 pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
     let mut offset_ms: i64 = 0;
-    let mut grouped_by_raw_ts: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let mut grouped_by_raw_ts: BTreeMap<u32, Vec<(String, Option<u32>)>> = BTreeMap::new();
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -141,16 +144,31 @@ pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
             continue;
         }
 
-        let text = strip_inline_word_timestamps(&trimmed[text_start..]);
+        let (text, inline_end_ts) = strip_inline_word_timestamps(&trimmed[text_start..]);
+        // 仅单行首时间戳场景才沿用行内逐字尾标，避免 `[t1][t2]` 复唱行把第一次出现的时间戳误套给第二次
+        let scoped_inline_end = if time_tags.len() == 1 {
+            inline_end_ts
+        } else {
+            None
+        };
         for ts in time_tags {
-            grouped_by_raw_ts.entry(ts).or_default().push(text.clone());
+            grouped_by_raw_ts
+                .entry(ts)
+                .or_default()
+                .push((text.clone(), scoped_inline_end));
         }
     }
 
     let mut parsed_rows: Vec<(u32, u32, LyricLine)> = Vec::with_capacity(grouped_by_raw_ts.len());
     for (raw_ts, entries) in grouped_by_raw_ts {
         let mut non_empty: Vec<String> = Vec::new();
-        for item in entries {
+        let mut raw_end_ts: Option<u32> = None;
+        for (item, maybe_end) in entries {
+            if let Some(end_ts) = maybe_end {
+                if end_ts > raw_ts {
+                    raw_end_ts = Some(raw_end_ts.map_or(end_ts, |prev| prev.max(end_ts)));
+                }
+            }
             if !item.is_empty() && !non_empty.iter().any(|existing| existing == &item) {
                 non_empty.push(item);
             }
@@ -172,11 +190,19 @@ pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
             .saturating_add(offset_ms)
             .clamp(0, u32::MAX as i64) as u32;
 
+        let effective_end_ts = raw_end_ts.and_then(|end_raw| {
+            let shifted = (end_raw as i64)
+                .saturating_add(offset_ms)
+                .clamp(0, u32::MAX as i64) as u32;
+            (shifted > effective_ts).then_some(shifted)
+        });
+
         parsed_rows.push((
             effective_ts,
             raw_ts,
             LyricLine {
                 time_ms: effective_ts,
+                end_time_ms: effective_end_ts,
                 text,
                 translation,
             },
@@ -187,7 +213,7 @@ pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
     parsed_rows.into_iter().map(|(_, _, line)| line).collect()
 }
 
-/// 以 UTF-8 原子写回歌词文件（先写同目录临时文件再安全替换），必要时自动创建父目录。
+// 采用同目录临时文件 + 原子替换，防止写盘中断导致用户原歌词文件损坏
 pub fn save_lrc_file(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -218,7 +244,6 @@ pub fn save_lrc_file(path: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 将毫秒时间戳格式化为 `[mm:ss.xx]`（百分秒精度）。
 pub fn format_lrc_timestamp(ms: u32) -> String {
     let total_sec = ms / 1000;
     let minutes = total_sec / 60;
@@ -302,7 +327,7 @@ fn shift_timestamps_in_line(line: &str, total_delta_ms: i64) -> String {
     out
 }
 
-/// 原地无损微调磁盘 `.lrc` 文件内全部行首及逐字时间戳（保留 `[ti:]`/`[ar:]` 等元标签与毫秒精度），并吸收已有 `[offset:]` 标签。
+// 吸收并移除已有 [offset:] 标签，防止重复微调时外部播放器与本应用对偏移量产生双重叠加
 pub fn adjust_lrc_offset_on_disk(lrc_path: &Path, delta_ms: i32) -> std::io::Result<()> {
     let bytes = std::fs::read(lrc_path)?;
     let content = read_text_smart(&bytes);
@@ -336,7 +361,6 @@ pub fn adjust_lrc_offset_on_disk(lrc_path: &Path, delta_ms: i32) -> std::io::Res
     Ok(())
 }
 
-/// 查找与音频文件同目录同主文件名的 `.lrc` 歌词文件。
 pub fn find_local_lrc_for_audio(audio_path: &Path) -> Option<PathBuf> {
     let lrc_candidate = audio_path.with_extension("lrc");
     if lrc_candidate.exists() {
@@ -360,6 +384,7 @@ mod tests {
         let lines = parse_lrc(lrc);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[1].time_ms, 14200);
+        assert_eq!(lines[1].end_time_ms, None);
         assert_eq!(lines[1].text, "故事的小黄花 从出生那年就飘着");
         assert_eq!(
             lines[1].translation,
@@ -413,13 +438,29 @@ mod tests {
         let lines = parse_lrc(lrc);
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[0].time_ms, 12340);
+        assert_eq!(lines[0].end_time_ms, Some(12800));
         assert_eq!(lines[0].text, "今天天气好");
         assert_eq!(lines[1].time_ms, 15000);
+        assert_eq!(lines[1].end_time_ms, Some(15600));
         assert_eq!(lines[1].text, "Hello world (feat. AI)");
         assert_eq!(lines[2].time_ms, 20000);
+        assert_eq!(lines[2].end_time_ms, None);
         assert_eq!(lines[2].text, "副歌重复句");
         assert_eq!(lines[3].time_ms, 80000);
+        assert_eq!(lines[3].end_time_ms, None);
         assert_eq!(lines[3].text, "副歌重复句");
+    }
+
+    #[test]
+    fn test_parse_enhanced_lrc_end_time_with_offset() {
+        let lrc = r#"
+[offset:400]
+[00:10.00]<00:10.50>词<00:12.20>尾
+"#;
+        let lines = parse_lrc(lrc);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].time_ms, 10400);
+        assert_eq!(lines[0].end_time_ms, Some(12600));
     }
 
     #[test]
@@ -480,7 +521,7 @@ mod tests {
         assert!(updated.contains("[ar:周杰伦]"));
         assert!(updated.contains("[00:12.595]你<00:12.805>好(和声)"));
 
-        // 极端负值 i32::MIN 不得导致算术溢出 panic
+        // 避免极端负值触发有符号算术溢出 panic
         adjust_lrc_offset_on_disk(&temp_file, i32::MIN).unwrap();
         let clamped = std::fs::read_to_string(&temp_file).unwrap();
         assert!(clamped.contains("[00:00.000]你<00:00.000>好(和声)"));
