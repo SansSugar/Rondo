@@ -59,11 +59,10 @@ const KaraokeFocusText: React.FC<{
   nextLineTimeMs: number;
   accentColor: string;
   isDark?: boolean;
-  isPlaying: boolean;
   isScrubbing: boolean;
   lang?: string;
   className?: string;
-}> = ({ text, lines, lineTimeMs, nextLineTimeMs, accentColor, isDark = false, isPlaying, isScrubbing, lang, className }) => {
+}> = ({ text, lines, lineTimeMs, nextLineTimeMs, accentColor, isDark = false, isScrubbing, lang, className }) => {
   const singleRef = useRef<HTMLSpanElement>(null);
   const lineRefs = useRef<(HTMLSpanElement | null)[]>([]);
 
@@ -73,9 +72,11 @@ const KaraokeFocusText: React.FC<{
   const unplayedColor = isDark ? KARAOKE_DARK_UNPLAYED_COLOR : KARAOKE_UNPLAYED_COLOR;
 
   useEffect(() => {
-    if (!isPlaying || isScrubbing) {
+    // 仅在滚轮寻轨预览时清除卡拉 OK 渐变；暂停态仍按当前播放进度冻结染色，与桌面/任务栏歌词保持一致
+    if (isScrubbing) {
       if (singleRef.current) {
         singleRef.current.style.backgroundImage = "none";
+        singleRef.current.style.backgroundClip = "unset";
         singleRef.current.style.webkitBackgroundClip = "unset";
         singleRef.current.style.color = playedColor;
       }
@@ -83,6 +84,7 @@ const KaraokeFocusText: React.FC<{
         const el = lineRefs.current[i];
         if (el) {
           el.style.backgroundImage = "none";
+          el.style.backgroundClip = "unset";
           el.style.webkitBackgroundClip = "unset";
           el.style.color = playedColor;
         }
@@ -131,7 +133,7 @@ const KaraokeFocusText: React.FC<{
     const unsubscribe = usePlayerStore.subscribe(updateProgress);
 
     return unsubscribe;
-  }, [lineTimeMs, nextLineTimeMs, accentColor, isDark, playedColor, isPlaying, isScrubbing, hasMultipleLines, lineCount, lines]);
+  }, [lineTimeMs, nextLineTimeMs, accentColor, isDark, playedColor, isScrubbing, hasMultipleLines, lineCount, lines]);
 
   return (
     <span
@@ -1108,7 +1110,6 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                                       nextLineTimeMs={nextLineTime}
                                       accentColor={accentColor}
                                       isDark={isDark}
-                                      isPlaying={isPlaying}
                                       isScrubbing={isScrubIndicatorActive}
                                       lang={isJa ? "ja" : undefined}
                                       className="relative z-10 text-xl md:text-[22px] font-bold text-[#0F172A] dark:text-slate-100"
