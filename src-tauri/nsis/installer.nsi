@@ -77,6 +77,11 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var PortableMode
+Var StandardRadio
+Var PortableRadio
+Var StandardInstDir
+Var PortableInstDir
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -184,9 +189,71 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !endif
 
+; 2.5. Choose Standard vs Portable installation
+Page custom PageInstallType PageLeaveInstallType
+Function PageInstallType
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
+
+  !insertmacro MUI_HEADER_TEXT "$(installTypeHeaderTitle)" "$(installTypeHeaderSubTitle)"
+
+  nsDialogs::Create 1018
+  Pop $R4
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateLabel} 0 0 100% 18u "$(installTypePrompt)"
+  Pop $R0
+
+  ${NSD_CreateRadioButton} 16u 26u -16u 12u "$(installTypeStandard)"
+  Pop $StandardRadio
+  ${NSD_CreateLabel} 28u 40u -16u 22u "$(installTypeStandardDesc)"
+  Pop $R0
+
+  ${NSD_CreateRadioButton} 16u 70u -16u 12u "$(installTypePortable)"
+  Pop $PortableRadio
+  ${NSD_CreateLabel} 28u 84u -16u 22u "$(installTypePortableDesc)"
+  Pop $R0
+
+  ${If} $PortableMode = 1
+    SendMessage $PortableRadio ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${NSD_SetFocus} $PortableRadio
+  ${Else}
+    SendMessage $StandardRadio ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${NSD_SetFocus} $StandardRadio
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function PageLeaveInstallType
+  ${NSD_GetState} $PortableRadio $R0
+  ${If} $R0 == ${BST_CHECKED}
+    ${If} $PortableMode <> 1
+      StrCpy $StandardInstDir $INSTDIR
+    ${EndIf}
+    StrCpy $PortableMode 1
+    ${If} $PortableInstDir != ""
+      StrCpy $INSTDIR $PortableInstDir
+    ${Else}
+      ; 便携版默认避开 Program Files，防止运行期无权限写入 data 目录
+      StrCpy $INSTDIR "$DESKTOP\${PRODUCTNAME}"
+    ${EndIf}
+  ${Else}
+    ${If} $PortableMode = 1
+      StrCpy $PortableInstDir $INSTDIR
+      ${If} $StandardInstDir != ""
+        StrCpy $INSTDIR $StandardInstDir
+      ${EndIf}
+    ${EndIf}
+    StrCpy $PortableMode 0
+  ${EndIf}
+FunctionEnd
+
 ; 3. Install mode (if it is set to `both`)
 !if "${INSTALLMODE}" == "both"
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrPortable
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
@@ -195,6 +262,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 Var ReinstallPageCheck
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
+  ${IfThen} $PortableMode = 1 ${|} Abort ${|}
+
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
@@ -416,7 +485,7 @@ FunctionEnd
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrPortable
   !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
 !else
   !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
@@ -526,6 +595,13 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ${GetOptions} $CMDLINE "/PORTABLE" $PortableMode
+  ${IfNot} ${Errors}
+    StrCpy $PortableMode 1
+  ${Else}
+    StrCpy $PortableMode 0
+  ${EndIf}
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
@@ -555,12 +631,21 @@ Function .onInit
 
 
   !if "${INSTALLMODE}" == "both"
-    !insertmacro MULTIUSER_INIT
+    ; 便携模式跳过 MULTIUSER_INIT，防止其覆写 /PORTABLE /D=... 传入的目标路径
+    ${If} $PortableMode <> 1
+      !insertmacro MULTIUSER_INIT
+    ${EndIf}
   !endif
+
+  ${If} $PortableMode = 1
+  ${AndIf} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+    StrCpy $INSTDIR "$DESKTOP\${PRODUCTNAME}"
+  ${EndIf}
 
   ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
   ; silent, passive and update
   !if "${ALLOWDOWNGRADES}" == "false"
+  ${If} $PortableMode <> 1
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
@@ -581,6 +666,7 @@ Function .onInit
       ${EndIf}
       Abort
     ${EndIf}
+  ${EndIf}
   ${EndIf}
   !endif
 FunctionEnd
@@ -702,6 +788,11 @@ Section Install
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
 
+  ${If} $PortableMode = 1
+    FileOpen $R0 "$INSTDIR\.portable" w
+    FileClose $R0
+    CreateDirectory "$INSTDIR\data"
+  ${Else}
   ; Create file associations
   {{#each file_associations as |association| ~}}
     {{#each association.ext as |ext| ~}}
@@ -775,9 +866,11 @@ Section Install
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
+  ${EndIf}
 
-  ; Auto close this page for passive mode
+  ; Auto close this page for passive mode or updating
   ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
     SetAutoClose true
   ${EndIf}
 SectionEnd
@@ -970,6 +1063,11 @@ FunctionEnd
 
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+
+Function SkipIfPassiveOrPortable
+  ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+  ${IfThen} $PortableMode = 1 ${|} Abort ${|}
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
@@ -1167,5 +1265,8 @@ Function RondoFinishPageShow
   SendMessage $mui.FinishPage.Title ${WM_SETFONT} $RondoTitleFont 1
   SetCtlColors $mui.FinishPage.Title "0F172A" "${MUI_BGCOLOR}"
   SetCtlColors $mui.FinishPage.Text "475569" "${MUI_BGCOLOR}"
+  ${If} $PortableMode = 1
+    SendMessage $mui.FinishPage.ShowReadme ${BM_SETCHECK} ${BST_UNCHECKED} 0
+  ${EndIf}
   Pop $0
 FunctionEnd
