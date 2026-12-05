@@ -4,6 +4,7 @@ import { Track, Playlist } from "../../types/library";
 import { ScrollFadeText } from "../common/ScrollFadeText";
 import { useFixedRowVirtualizer } from "../../utils/useFixedRowVirtualizer";
 import { useResolvedTheme } from "../../utils/theme";
+import { localizeTrackMetaField, useTranslation } from "../../i18n";
 
 export type PickerFilterType = "all" | "favorites" | `playlist-${number}`;
 
@@ -54,10 +55,12 @@ export const BatchAddCandidateRows: React.FC<BatchAddCandidateRowsProps> = ({
   renderCoverThumb,
   scrollContainerRef,
   resetKey,
-  emptyTargetLabel = "此歌单",
+  emptyTargetLabel,
   emptyContentStyle,
 }) => {
   const isDark = useResolvedTheme() === "dark";
+  const { t, locale } = useTranslation();
+  const resolvedEmptyTarget = emptyTargetLabel ?? t("library.categories.thisPlaylist");
   const { startIndex, endIndex, totalHeight } = useFixedRowVirtualizer(
     filteredCandidates.length,
     scrollContainerRef,
@@ -108,17 +111,17 @@ export const BatchAddCandidateRows: React.FC<BatchAddCandidateRowsProps> = ({
           <div className="flex flex-col items-center gap-1">
             <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">
               {isLibraryEmpty
-                ? "曲库暂无音乐"
+                ? t("library.empty.noTracks")
                 : unaddedTracksCount === 0
-                ? "暂无可添加歌曲"
-                : "未找到匹配的候选歌曲"}
+                ? t("library.batchPicker.noAddableTitle")
+                : t("library.batchPicker.noMatchTitle")}
             </p>
             <p className="text-[11px] text-slate-400 dark:text-[#94A3B8] max-w-md leading-relaxed">
               {isLibraryEmpty
-                ? "请先前往「全部歌曲」添加目录或前往「设置 · 本地歌曲目录」读取音乐"
+                ? t("library.batchPicker.emptyLibraryHint")
                 : unaddedTracksCount === 0
-                ? `曲库中的所有音乐均已收录至${emptyTargetLabel}`
-                : "请尝试切换右侧候选分类或调整搜索关键词"}
+                ? t("library.batchPicker.allAddedHint", { target: resolvedEmptyTarget })
+                : t("library.batchPicker.noMatchHint")}
             </p>
           </div>
         </motion.div>
@@ -203,14 +206,14 @@ export const BatchAddCandidateRows: React.FC<BatchAddCandidateRowsProps> = ({
             <div className="relative z-10 px-3 overflow-hidden min-w-0">
               <div className="flex items-center gap-1.5 min-w-0 overflow-hidden text-left">
                 <ScrollFadeText
-                  text={track.title}
+                  text={localizeTrackMetaField(track.title, "title", locale)}
                   className={`min-w-0 text-[13px] leading-tight flex-1 ${
                     isSelected
                       ? "font-semibold text-slate-900 dark:text-[#F8FAFC]"
                       : "font-medium text-slate-700 dark:text-[#CBD5E1] group-hover:text-slate-900 dark:group-hover:text-[#F8FAFC]"
                   }`}
                 >
-                  {track.title}
+                  {localizeTrackMetaField(track.title, "title", locale)}
                 </ScrollFadeText>
                 {track.cue_sheet_path && (
                   <span className="text-[8px] px-1 py-[1.5px] rounded-[3px] bg-slate-200/90 dark:bg-white/[0.10] text-slate-600 dark:text-[#94A3B8] font-sans font-bold tracking-wider shrink-0 leading-none">
@@ -222,19 +225,19 @@ export const BatchAddCandidateRows: React.FC<BatchAddCandidateRowsProps> = ({
 
             <div className="relative z-10 px-3 text-slate-500 dark:text-[#94A3B8] text-left min-w-0 overflow-hidden">
               <ScrollFadeText
-                text={track.album}
+                text={localizeTrackMetaField(track.album, "album", locale)}
                 className="w-full text-slate-500 dark:text-[#94A3B8] text-xs"
               >
-                {track.album}
+                {localizeTrackMetaField(track.album, "album", locale)}
               </ScrollFadeText>
             </div>
 
             <div className="relative z-10 px-3 text-slate-600 dark:text-[#CBD5E1] text-left min-w-0 overflow-hidden">
               <ScrollFadeText
-                text={track.artist}
+                text={localizeTrackMetaField(track.artist, "artist", locale)}
                 className="w-full text-slate-600 dark:text-[#CBD5E1] text-xs"
               >
-                {track.artist}
+                {localizeTrackMetaField(track.artist, "artist", locale)}
               </ScrollFadeText>
             </div>
 
@@ -294,6 +297,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
   onDrawerEntered,
 }) => {
   const [isDrawerEntered, setIsDrawerEntered] = useState(false);
+  const { t } = useTranslation();
 
   const drawerVariants = {
     initial: { width: 0, opacity: 0 },
@@ -359,7 +363,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
           </svg>
           <input
             type="text"
-            placeholder="搜索候选歌曲"
+            placeholder={t("library.batchPicker.searchPlaceholder")}
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             className="quartz-input w-full h-[27px] pl-7 pr-6 text-xs rounded-lg"
@@ -369,7 +373,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
               type="button"
               onClick={() => onSearchChange("")}
               className="quartz-hover-surface quartz-hover-subtle absolute right-1.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center text-slate-400 dark:text-[#64748B] hover:text-slate-700 dark:hover:text-[#F1F5F9] transition-colors z-10"
-              title="清空搜索"
+              title={t("common.clearSearch")}
             >
               <svg
                 width="10"
@@ -431,7 +435,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
                   <circle cx="18" cy="16" r="3" />
                 </svg>
               </span>
-              <span className="truncate flex-1 min-w-0">全部歌曲</span>
+              <span className="truncate flex-1 min-w-0">{t("library.categories.all")}</span>
             </div>
             <span className="relative z-10 min-w-[24px] text-right font-sans font-medium tabular-nums text-xs text-[#64748B] dark:text-[#94A3B8] shrink-0 ml-2">
               {unaddedTracksCount}
@@ -476,7 +480,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
                     <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
                   </svg>
                 </span>
-                <span className="truncate flex-1 min-w-0">我的收藏</span>
+                <span className="truncate flex-1 min-w-0">{t("library.categories.favorites")}</span>
               </div>
               <span className="relative z-10 min-w-[24px] text-right font-sans font-medium tabular-nums text-xs text-[#64748B] dark:text-[#94A3B8] shrink-0 ml-2">
                 {unaddedFavoritesCount}
@@ -509,7 +513,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
                 <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
               </svg>
             </span>
-            <span className="truncate">我的歌单</span>
+            <span className="truncate">{t("library.categories.playlists")}</span>
           </div>
 
           <div
@@ -517,8 +521,8 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
             className="flex-1 min-h-0 quartz-well p-1 overflow-y-auto custom-scrollbar flex flex-col gap-0.5"
           >
             {selectablePlaylists.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400 dark:text-[#64748B]">
-                暂无其它歌单
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 dark:text-[#64748B] text-center px-2">
+                {t("library.batchPicker.noOtherPlaylists")}
               </div>
             ) : (
               selectablePlaylists.map((pl) => {
@@ -611,7 +615,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
             >
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            <span>确认添加</span>
+            <span className="truncate">{t("library.batchPicker.confirmAdd")}</span>
           </button>
         </div>
       </div>

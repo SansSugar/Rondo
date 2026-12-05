@@ -6,6 +6,7 @@ import { EqPreset } from "../../types/audio";
 import { UnifiedStageModal, QuartzSwitch, useModalEntered } from "./UnifiedStageModal";
 import { poolSpectrumRange, shapeOrderedSpectrum } from "../../utils/spectrumShaping";
 import { useResolvedTheme } from "../../utils/theme";
+import { useTranslation } from "../../i18n";
 
 // 缓存最近测量的容器逻辑尺寸，避免二次切入面板时首帧 Canvas 尺寸跳变
 let cachedEqCanvasDims = { width: 718, height: 263 };
@@ -22,15 +23,15 @@ interface EqPanelProps {
 
 const EQ_BAR_COUNT = 64;
 
-const PRESET_LIST: { id: EqPreset | "Custom"; label: string }[] = [
-  { id: "Flat", label: "原声" },
-  { id: "Electronic", label: "电子" },
-  { id: "Pop", label: "流行" },
-  { id: "Rock", label: "摇滚" },
-  { id: "Classical", label: "古典" },
-  { id: "Vocal", label: "人声" },
-  { id: "DeepBass", label: "深邃低音" },
-  { id: "Custom", label: "自定义" },
+const PRESET_LIST: Array<{ id: EqPreset | "Custom"; labelKey: string }> = [
+  { id: "Flat", labelKey: "eq.presets.Flat" },
+  { id: "Electronic", labelKey: "eq.presets.Electronic" },
+  { id: "Pop", labelKey: "eq.presets.Pop" },
+  { id: "Rock", labelKey: "eq.presets.Rock" },
+  { id: "Classical", labelKey: "eq.presets.Classical" },
+  { id: "Vocal", labelKey: "eq.presets.Vocal" },
+  { id: "DeepBass", labelKey: "eq.presets.DeepBass" },
+  { id: "Custom", labelKey: "eq.presets.Custom" },
 ];
 
 const EqPresetBar: React.FC<{
@@ -38,10 +39,11 @@ const EqPresetBar: React.FC<{
   setPreset: (preset: EqPreset | "Custom") => void;
 }> = ({ activePreset, setPreset }) => {
   const isModalEntered = useModalEntered();
+  const { t } = useTranslation();
 
   return (
     <div className="px-6 pt-3 pb-1 shrink-0 flex items-center">
-      <div className="quartz-segmented-track inline-flex items-center p-1 rounded-full overflow-x-auto">
+      <div className="quartz-segmented-track inline-flex items-center p-1 rounded-full overflow-x-auto max-w-full">
         {PRESET_LIST.map((preset) => {
           const isActive = activePreset === preset.id;
           return (
@@ -49,7 +51,7 @@ const EqPresetBar: React.FC<{
               key={preset.id}
               type="button"
               onClick={() => setPreset(preset.id)}
-              className="relative px-3.5 py-1.5 rounded-full text-xs transition-all duration-150 active:scale-[0.97] flex flex-col items-center justify-center focus:outline-none select-none"
+              className="relative px-3.5 py-1.5 rounded-full text-xs transition-all duration-150 active:scale-[0.97] flex flex-col items-center justify-center focus:outline-none select-none shrink-0 whitespace-nowrap"
             >
               {isActive && (
                 <motion.div
@@ -71,7 +73,7 @@ const EqPresetBar: React.FC<{
                     : "text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] font-medium"
                 }`}
               >
-                {preset.label}
+                {t(preset.labelKey)}
               </span>
             </button>
           );
@@ -108,6 +110,7 @@ export const EqPanel: React.FC<EqPanelProps> = ({
   const isDark = useResolvedTheme() === "dark";
   const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
+  const { t } = useTranslation();
 
   const [hoveredBand, setHoveredBand] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -617,11 +620,11 @@ export const EqPanel: React.FC<EqPanelProps> = ({
         style={{ background: "var(--quartz-sidebar-bg)" }}
         className="h-[52px] py-2.5 px-6 border-t border-slate-900/[0.085] dark:border-white/[0.085] flex items-center justify-between shrink-0"
       >
-        <div className="flex items-center gap-5">
+        <div className="flex items-center gap-5 min-w-0">
           <QuartzSwitch
             checked={enabled}
             onChange={() => toggleEnabled()}
-            label="启用均衡器"
+            label={t("eq.enable")}
           />
 
           <div className="w-[1px] h-4 bg-slate-900/[0.10] dark:bg-white/[0.12] shrink-0" />
@@ -629,14 +632,14 @@ export const EqPanel: React.FC<EqPanelProps> = ({
           <QuartzSwitch
             checked={replayGainEnabled}
             onChange={() => toggleReplayGain()}
-            label="ReplayGain 响度均衡"
+            label={t("eq.replayGain")}
           />
         </div>
 
         <button
           type="button"
           onClick={() => resetToFlat()}
-          className="group quartz-btn quartz-btn-secondary px-3.5"
+          className="group quartz-btn quartz-btn-secondary px-3.5 shrink-0 whitespace-nowrap"
         >
           <svg
             width="13"
@@ -652,7 +655,7 @@ export const EqPanel: React.FC<EqPanelProps> = ({
             <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
             <path d="M3 3v5h5" />
           </svg>
-          <span>平直复位</span>
+          <span>{t("eq.resetFlat")}</span>
         </button>
       </div>
     </>
@@ -665,7 +668,7 @@ export const EqPanel: React.FC<EqPanelProps> = ({
   return (
     <UnifiedStageModal
       id="eq"
-      title="均衡器"
+      title={t("eq.title")}
       icon={
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
           <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />

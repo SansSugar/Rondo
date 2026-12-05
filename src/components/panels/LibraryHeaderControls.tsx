@@ -1,5 +1,6 @@
 import React from "react";
 import { useLibraryStore } from "../../stores/useLibraryStore";
+import { useTranslation } from "../../i18n";
 
 /**
  * 音乐库顶栏右侧控件：歌曲/专辑/歌手检索输入框。
@@ -7,13 +8,14 @@ import { useLibraryStore } from "../../stores/useLibraryStore";
 export const LibraryHeaderControls: React.FC = () => {
   const searchQuery = useLibraryStore((s) => s.searchQuery);
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const { t } = useTranslation();
 
   return (
     <div className="flex items-center shrink-0">
       <div className="relative w-[180px] flex items-center">
         <input
           type="text"
-          placeholder="搜索歌名、专辑或歌手..."
+          placeholder={t("library.searchPlaceholder")}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           className="quartz-input w-full h-[30px] pl-8 pr-7 text-xs rounded-full"
@@ -37,7 +39,7 @@ export const LibraryHeaderControls: React.FC = () => {
             type="button"
             onClick={() => setSearchQuery("")}
             className="quartz-hover-surface quartz-hover-subtle absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center text-slate-400 dark:text-[#64748B] hover:text-slate-700 dark:hover:text-[#F1F5F9] transition-colors"
-            title="清空搜索"
+            title={t("common.clearSearch")}
           >
             <svg
               width="10"

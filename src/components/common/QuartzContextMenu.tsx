@@ -263,7 +263,7 @@ const SubMenuPopup: React.FC<{
         top: coords.top,
         transformOrigin: `${coords.originX} ${coords.originY}`,
       }}
-      className="fixed z-[10001] w-[156px] max-h-[300px] overflow-hidden rounded-xl p-1 select-none"
+      className="fixed z-[10001] min-w-[156px] max-w-[232px] w-max max-h-[300px] overflow-hidden rounded-xl p-1 select-none"
     >
       {/* 独立毛玻璃背景层，避免按钮悬停重绘触发背景模糊重采样 */}
       <div
@@ -397,7 +397,7 @@ const ContextMenuSurface: React.FC<{
           top: coords.top,
           transformOrigin: `${coords.originX} ${coords.originY}`,
         }}
-        className="fixed z-[10000] w-[168px] rounded-xl p-1 select-none overflow-hidden"
+        className="fixed z-[10000] min-w-[168px] max-w-[244px] w-max rounded-xl p-1 select-none overflow-hidden"
       >
         {/* 独立毛玻璃背景层，避免按钮悬停重绘触发背景模糊重采样 */}
         <div

@@ -14,11 +14,16 @@ import {
 import { UnifiedStageModal, useModalEntered } from "./UnifiedStageModal";
 import { LibraryHeaderControls } from "./LibraryHeaderControls";
 import {
-  BASE_ORDER_LABELS,
+  getBaseOrderLabel,
   getViewSortState,
   isSortableCategory,
   sortTracksForView,
 } from "../../utils/trackSort";
+import {
+  localizeTrackMetaField,
+  translate,
+  useTranslation,
+} from "../../i18n";
 import {
   analyzeCoverCrop,
   CoverCropResult,
@@ -103,7 +108,8 @@ function resolveCollectionHeaderMeta(
   playbackQueue: Track[],
   recentTracks: Track[],
   playlistTracksMap: Record<number, Track[]>,
-  searchQuery: string
+  searchQuery: string,
+  locale?: string
 ): CollectionHeaderMeta | null {
   const q = searchQuery.trim().toLowerCase();
   const hasVisibleMatch = (list: Track[]) => {
@@ -123,11 +129,15 @@ function resolveCollectionHeaderMeta(
       headerKind: "all",
       headerViewId: "all",
       headerCoverTracks: allTracks,
-      headerTitle: "全部歌曲",
+      headerTitle: translate("library.categories.all", undefined, locale),
       headerSubtitle:
         allTracks.length > 0
-          ? `${allTracks.length} 首歌曲 · ${formatTotalDuration(totalDuration)}`
-          : "0 首歌曲",
+          ? translate(
+              "library.subtitleWithDuration",
+              { count: allTracks.length, duration: formatTotalDuration(totalDuration, locale) },
+              locale
+            )
+          : translate("library.subtitleTrackCount", { count: 0 }, locale),
       playlist: null,
       hasActionTracks: allTracks.length > 0,
       hasVisibleRows: hasVisibleMatch(allTracks),
@@ -141,11 +151,15 @@ function resolveCollectionHeaderMeta(
       headerKind: "favorites",
       headerViewId: "favorites",
       headerCoverTracks: favTracks,
-      headerTitle: "我的收藏",
+      headerTitle: translate("library.categories.favorites", undefined, locale),
       headerSubtitle:
         favTracks.length > 0
-          ? `${favTracks.length} 首歌曲 · ${formatTotalDuration(totalDuration)}`
-          : "0 首歌曲",
+          ? translate(
+              "library.subtitleWithDuration",
+              { count: favTracks.length, duration: formatTotalDuration(totalDuration, locale) },
+              locale
+            )
+          : translate("library.subtitleTrackCount", { count: 0 }, locale),
       playlist: null,
       hasActionTracks: favTracks.length > 0,
       hasVisibleRows: hasVisibleMatch(favTracks),
@@ -158,11 +172,15 @@ function resolveCollectionHeaderMeta(
       headerKind: "queue",
       headerViewId: "queue",
       headerCoverTracks: playbackQueue,
-      headerTitle: "播放列表",
+      headerTitle: translate("library.categories.queue", undefined, locale),
       headerSubtitle:
         playbackQueue.length > 0
-          ? `${playbackQueue.length} 首歌曲 · ${formatTotalDuration(totalDuration)}`
-          : "0 首歌曲",
+          ? translate(
+              "library.subtitleWithDuration",
+              { count: playbackQueue.length, duration: formatTotalDuration(totalDuration, locale) },
+              locale
+            )
+          : translate("library.subtitleTrackCount", { count: 0 }, locale),
       playlist: null,
       hasActionTracks: playbackQueue.length > 0,
       hasVisibleRows: hasVisibleMatch(playbackQueue),
@@ -175,11 +193,15 @@ function resolveCollectionHeaderMeta(
       headerKind: "recent",
       headerViewId: "recent",
       headerCoverTracks: recentTracks,
-      headerTitle: "最近播放",
+      headerTitle: translate("library.categories.recent", undefined, locale),
       headerSubtitle:
         recentTracks.length > 0
-          ? `${recentTracks.length} 首歌曲 · ${formatTotalDuration(totalDuration)}`
-          : "0 首歌曲",
+          ? translate(
+              "library.subtitleWithDuration",
+              { count: recentTracks.length, duration: formatTotalDuration(totalDuration, locale) },
+              locale
+            )
+          : translate("library.subtitleTrackCount", { count: 0 }, locale),
       playlist: null,
       hasActionTracks: recentTracks.length > 0,
       hasVisibleRows: hasVisibleMatch(recentTracks),
@@ -199,8 +221,12 @@ function resolveCollectionHeaderMeta(
       headerTitle: pl.name,
       headerSubtitle:
         plTracks.length > 0
-          ? `${pl.track_count} 首歌曲 · ${formatTotalDuration(totalDuration)}`
-          : `${pl.track_count} 首歌曲`,
+          ? translate(
+              "library.subtitleWithDuration",
+              { count: pl.track_count, duration: formatTotalDuration(totalDuration, locale) },
+              locale
+            )
+          : translate("library.subtitleTrackCount", { count: pl.track_count }, locale),
       playlist: pl,
       hasActionTracks: plTracks.length > 0,
       hasVisibleRows: hasVisibleMatch(plTracks),
@@ -217,15 +243,15 @@ function formatDuration(ms: number): string {
   return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
 }
 
-function formatTotalDuration(ms: number): string {
+function formatTotalDuration(ms: number, locale?: string): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
   if (hours > 0) {
-    return `${hours} 小时 ${minutes} 分钟`;
+    return translate("library.durationHoursMinutes", { hours, minutes }, locale);
   }
-  return `${minutes} 分 ${seconds} 秒`;
+  return translate("library.durationMinutesSeconds", { minutes, seconds }, locale);
 }
 
 const DEFAULT_COVER_CROP: CoverCropResult = {
@@ -623,6 +649,7 @@ const SortableHeaderCell: React.FC<{
   direction: SortDirection | null;
   onSort: (field: LibraryVisualSortField) => void;
 }> = React.memo(({ field, label, align, className, direction, onSort }) => {
+  const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const isSortedByThis = direction !== null;
 
@@ -632,7 +659,7 @@ const SortableHeaderCell: React.FC<{
       onClick={() => onSort(field)}
       onPointerEnter={() => setIsHovered(true)}
       onPointerLeave={() => setIsHovered(false)}
-      aria-label={`按${label}排序`}
+      aria-label={t("library.columns.sortBy", { label })}
       className={`${className} h-7 flex items-center gap-1 focus:outline-none hover:text-slate-800 dark:hover:text-[#F1F5F9] transition-colors duration-150 ${
         align === "center" ? "justify-center" : "justify-start"
       } ${isSortedByThis ? "text-slate-800 dark:text-[#F1F5F9]" : ""}`}
@@ -684,6 +711,7 @@ const HeaderCol1MorphCell: React.FC<{
   isVisualSortActive = false,
   onToggleBaseOrder,
 }) => {
+  const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const isDark = useResolvedTheme() === "dark";
   const isFilled = isCheckboxActive && (isChecked || isIndeterminate);
@@ -717,7 +745,13 @@ const HeaderCol1MorphCell: React.FC<{
       onPointerLeave={() => setIsHovered(false)}
       whileTap={canToggleBase || (isCheckboxActive && !disabled) ? { scale: 0.84 } : undefined}
       transition={{ duration: 0.12, ease: "easeOut" }}
-      aria-label={isCheckboxActive ? ariaLabel || "全选" : canToggleBase ? "切换默认排序方式" : "序号"}
+      aria-label={
+        isCheckboxActive
+          ? ariaLabel || t("library.columns.selectAll")
+          : canToggleBase
+          ? t("library.columns.toggleBaseOrder")
+          : t("library.columns.index")
+      }
       className={`relative w-6 h-6 rounded-[7px] flex items-center justify-center focus:outline-none transform-gpu ${
         isCheckboxActive
           ? "disabled:opacity-40 cursor-pointer"
@@ -1120,6 +1154,7 @@ const LibrarySidebar: React.FC<{
   onSaveRename,
   onCancelRename,
 }) => {
+  const { t } = useTranslation();
   const isModalEntered = useModalEntered();
   const [isCreating, setIsCreating] = useState(false);
   const [createName, setCreateName] = useState("");
@@ -1262,7 +1297,7 @@ const LibrarySidebar: React.FC<{
                   <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
                 </svg>
               </span>
-              <span className="truncate flex-1 min-w-0">全部歌曲</span>
+              <span className="truncate flex-1 min-w-0">{t("library.categories.all")}</span>
             </div>
             <span className="relative z-10 min-w-[20px] text-right font-sans font-medium tabular-nums text-xs text-[#64748B] dark:text-[#94A3B8] shrink-0 ml-2">
               {totalTrackCount}
@@ -1297,7 +1332,7 @@ const LibrarySidebar: React.FC<{
                   <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
                 </svg>
               </span>
-              <span className="truncate flex-1 min-w-0">我的收藏</span>
+              <span className="truncate flex-1 min-w-0">{t("library.categories.favorites")}</span>
             </div>
             <span className="relative z-10 min-w-[20px] text-right font-sans font-medium tabular-nums text-xs text-[#64748B] dark:text-[#94A3B8] shrink-0 ml-2">
               {favoriteCount}
@@ -1344,7 +1379,7 @@ const LibrarySidebar: React.FC<{
                   <path d="M12 18H3" />
                 </svg>
               </span>
-              <span className="truncate flex-1 min-w-0">播放列表</span>
+              <span className="truncate flex-1 min-w-0">{t("library.categories.queue")}</span>
             </div>
             <span className="relative z-10 min-w-[20px] text-right font-sans font-medium tabular-nums text-xs text-[#64748B] dark:text-[#94A3B8] shrink-0 ml-2">
               {queueCount}
@@ -1383,7 +1418,7 @@ const LibrarySidebar: React.FC<{
                   <polyline points="12 7 12 12 15.5 14" />
                 </svg>
               </span>
-              <span className="truncate flex-1 min-w-0">最近播放</span>
+              <span className="truncate flex-1 min-w-0">{t("library.categories.recent")}</span>
             </div>
             <span className="relative z-10 min-w-[20px] text-right font-sans font-medium tabular-nums text-xs text-[#64748B] dark:text-[#94A3B8] shrink-0 ml-2">
               {recentCount}
@@ -1405,13 +1440,17 @@ const LibrarySidebar: React.FC<{
                   <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
                 </svg>
               </span>
-              <span className="truncate">我的歌单</span>
+              <span className="truncate">{t("library.categories.playlists")}</span>
             </div>
 
             <button
               type="button"
               onClick={isCreating ? handleCancelCreate : handleStartCreate}
-              aria-label={isCreating ? "取消新建歌单" : "新建歌单"}
+              aria-label={
+                isCreating
+                  ? t("library.actions.cancelNewPlaylist")
+                  : t("library.actions.newPlaylist")
+              }
               className="w-[22px] h-[22px] -mr-[5.5px] rounded-md quartz-hover-surface quartz-hover-subtle flex items-center justify-center text-slate-400 dark:text-[#64748B] hover:text-slate-700 dark:hover:text-[#F1F5F9] transition-colors focus:outline-none z-20 shrink-0"
             >
               <motion.svg
@@ -1463,7 +1502,7 @@ const LibrarySidebar: React.FC<{
                       ref={createInputRef}
                       type="text"
                       autoFocus
-                      placeholder="歌单名称..."
+                      placeholder={t("library.actions.playlistNamePlaceholder")}
                       value={createName}
                       disabled={isSubmittingCreate}
                       onChange={(e) => setCreateName(e.target.value)}
@@ -1601,7 +1640,11 @@ const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(({
   onToggleCurrentTrack,
   onToggleFavorite,
 }) => {
+  const { t, locale } = useTranslation();
   const isDark = useResolvedTheme() === "dark";
+  const displayTitle = localizeTrackMetaField(track.title, "title", locale);
+  const displayAlbum = localizeTrackMetaField(track.album, "album", locale);
+  const displayArtist = localizeTrackMetaField(track.artist, "artist", locale);
   const rowStyle: React.CSSProperties = {
     position: "absolute",
     top: `${topPx}px`,
@@ -1688,7 +1731,7 @@ const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(({
             <button
               type="button"
               onClick={isCurrent ? onToggleCurrentTrack : (e) => onSingleClickPlay(e, track)}
-              aria-label={isCurrent && isPlaying ? "暂停" : "播放"}
+              aria-label={isCurrent && isPlaying ? t("library.actions.pause") : t("library.actions.play")}
               className="track-left-icon-btn"
             >
               <span className="track-left-icon-layer is-play">
@@ -1717,14 +1760,14 @@ const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(({
 
       <div className="relative z-10 px-3 flex items-center gap-1.5 min-w-0 overflow-hidden text-left">
         <ScrollFadeText
-          text={track.title}
+          text={displayTitle}
           className={`min-w-0 text-[13px] leading-tight flex-1 ${
             isCurrent || isContextActive
               ? "font-semibold text-slate-900 dark:text-[#F8FAFC]"
               : "font-medium text-slate-700 dark:text-[#CBD5E1] group-hover:text-slate-900 dark:group-hover:text-[#F8FAFC]"
           }`}
         >
-          {track.title}
+          {displayTitle}
         </ScrollFadeText>
         {track.cue_sheet_path && (
           <span className="quartz-badge text-[8px] px-1 py-[1.5px] rounded-[4px] text-slate-600 dark:text-[#94A3B8] font-sans font-bold tracking-wider shrink-0 leading-none">
@@ -1734,14 +1777,14 @@ const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(({
       </div>
 
       <div className="relative z-10 px-3 text-left min-w-0 overflow-hidden">
-        <ScrollFadeText text={track.album} className="text-slate-500 dark:text-[#94A3B8] text-xs w-full">
-          {track.album}
+        <ScrollFadeText text={displayAlbum} className="text-slate-500 dark:text-[#94A3B8] text-xs w-full">
+          {displayAlbum}
         </ScrollFadeText>
       </div>
 
       <div className="relative z-10 px-3 text-left min-w-0 overflow-hidden">
-        <ScrollFadeText text={track.artist} className="text-slate-600 dark:text-[#CBD5E1] text-xs w-full">
-          {track.artist}
+        <ScrollFadeText text={displayArtist} className="text-slate-600 dark:text-[#CBD5E1] text-xs w-full">
+          {displayArtist}
         </ScrollFadeText>
       </div>
 
@@ -1859,6 +1902,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
   const cycleVisualSortForCategory = useLibraryStore((s) => s.cycleVisualSortForCategory);
   const setActiveCategory = useLibraryStore((s) => s.setActiveCategory);
 
+  const { t, locale, formatBackendMessage } = useTranslation();
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const isDark = useResolvedTheme() === "dark";
@@ -1876,20 +1920,20 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       setIsAddingFolder(true);
       const selected = await invoke<string | null>("pick_folder");
       if (selected) {
-        const toastId = toast.loading("正在读取目录...");
+        const toastId = toast.loading(t("library.toast.scanningFolder"));
         try {
           const count = await scanFolder(selected);
-          toast.update(toastId, `已读取 ${count} 首歌曲`, "success");
+          toast.update(toastId, t("library.toast.scannedTracks", { count }), "success");
         } catch {
-          toast.update(toastId, "读取目录失败", "error");
+          toast.update(toastId, t("library.toast.scanFailed"), "error");
         }
       }
     } catch {
-      toast.error("文件夹选择失败");
+      toast.error(t("library.toast.pickFolderFailed"));
     } finally {
       setIsAddingFolder(false);
     }
-  }, [isAddingFolder, scanFolder]);
+  }, [isAddingFolder, scanFolder, t]);
 
   const [editingPlaylistId, setEditingPlaylistId] = useState<number | null>(null);
   const [editingPlaylistName, setEditingPlaylistName] = useState("");
@@ -2260,7 +2304,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
   const handleCreatePlaylistDirect = useCallback(async (name: string) => {
     try {
       const newId = await createPlaylist(name);
-      toast.success(`已创建歌单「${name}」`);
+      toast.success(t("library.toast.playlistCreated", { name }));
       const nextCat = `playlist-${newId}`;
       if (isBatchPickerOpen || renderedCandidateView) {
         setIsBatchPickerOpen(false);
@@ -2282,7 +2326,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       setVisualCategory(nextCat);
       setActiveCategory(nextCat);
     } catch {
-      toast.error("创建歌单失败，可能存在同名歌单");
+      toast.error(t("library.toast.playlistCreateFailed"));
     }
   }, [
     activeCategory,
@@ -2292,6 +2336,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     resetCollectionMotionImmediate,
     setActiveCategory,
     startCollectionTransition,
+    t,
   ]);
 
   const commitCategorySwitch = useCallback(
@@ -2471,7 +2516,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       return sourceTracks;
     }
     return sortTracksForView(sourceTracks, effectiveSortState, activeCategory);
-  }, [sourceTracks, effectiveSortState, activeCategory]);
+  }, [sourceTracks, effectiveSortState, activeCategory, locale]);
 
   const filteredTracks = useMemo(() => {
     if (!searchQuery.trim()) {
@@ -2495,9 +2540,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         playbackQueue,
         recentTracks,
         playlistTracksMap,
-        searchQuery
+        searchQuery,
+        locale
       ),
-    [activeCategory, tracks, playlists, playbackQueue, recentTracks, playlistTracksMap, searchQuery]
+    [activeCategory, tracks, playlists, playbackQueue, recentTracks, playlistTracksMap, searchQuery, locale]
   );
 
   const visualHeaderMeta = useMemo(
@@ -2509,9 +2555,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         playbackQueue,
         recentTracks,
         playlistTracksMap,
-        searchQuery
+        searchQuery,
+        locale
       ),
-    [visualCategory, tracks, playlists, playbackQueue, recentTracks, playlistTracksMap, searchQuery]
+    [visualCategory, tracks, playlists, playbackQueue, recentTracks, playlistTracksMap, searchQuery, locale]
   );
 
   const existingTrackIds = useMemo(
@@ -2870,7 +2917,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             : [];
         const finalTracks = [...orderedSelected, ...extraSelected];
         const { addedCount } = appendTracksToQueue(finalTracks);
-        toast.success(`已将 ${addedCount} 首歌曲加入播放列表`);
+        toast.success(t("library.toast.addedToQueueCount", { count: addedCount }));
         closeBatchPicker();
         return;
       }
@@ -2878,7 +2925,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       if (isFavoritesView) {
         const ids = Array.from(batchSelectedIds);
         await batchSetFavorites(ids, true);
-        toast.success(`已将 ${ids.length} 首歌曲加入我的收藏`);
+        toast.success(t("library.toast.addedToFavoritesCount", { count: ids.length }));
         closeBatchPicker();
         return;
       }
@@ -2889,11 +2936,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       }
       const ids = Array.from(batchSelectedIds);
       const count = await addTracksToPlaylist(currentPlaylist.id, ids);
-      toast.success(`已添加 ${count} 首歌曲至歌单「${currentPlaylist.name}」`);
+      toast.success(t("library.toast.addedToPlaylistCount", { count, name: currentPlaylist.name }));
       closeBatchPicker();
     } catch {
       setFrozenPickerCandidates(null);
-      toast.error("添加歌曲失败");
+      toast.error(t("library.toast.addTracksFailed"));
     }
   };
 
@@ -3214,9 +3261,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     }
     try {
       await renamePlaylist(editingPlaylistId, trimmed);
-      toast.success("歌单已重命名");
+      toast.success(t("library.toast.playlistRenamed"));
     } catch {
-      toast.error("重命名失败");
+      toast.error(t("library.toast.playlistRenameFailed"));
     } finally {
       setEditingPlaylistId(null);
     }
@@ -3225,27 +3272,27 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
   const handleDeletePlaylist = async (pl: Playlist) => {
     try {
       await deletePlaylist(pl.id);
-      toast.success(`歌单「${pl.name}」已删除`);
+      toast.success(t("library.toast.playlistDeleted", { name: pl.name }));
     } catch {
-      toast.error("删除歌单失败");
+      toast.error(t("library.toast.playlistDeleteFailed"));
     }
   };
 
   const handleExportPlaylist = async (pl: Playlist) => {
     try {
       const path = await invoke<string>("export_playlist_to_m3u8", { playlistId: pl.id });
-      toast.success(`已导出 M3U8 文件: ${path}`);
+      toast.success(t("library.toast.exportedM3u8", { path }));
     } catch (err) {
-      toast.error(`导出失败: ${err}`);
+      toast.error(t("library.toast.exportFailed", { error: formatBackendMessage(err) }));
     }
   };
 
   const handleClearPlaylist = async (pl: Playlist) => {
     try {
       await clearPlaylist(pl.id);
-      toast.info(`已清空歌单「${pl.name}」全部歌曲`);
+      toast.info(t("library.toast.playlistCleared", { name: pl.name }));
     } catch {
-      toast.error("清空歌单失败");
+      toast.error(t("library.toast.playlistClearFailed"));
     }
   };
 
@@ -3256,7 +3303,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     const items: ContextMenuItem[] = [
       {
         type: "action",
-        label: "播放全部",
+        label: t("library.contextMenu.playAll"),
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <polygon points="5 3 19 12 5 21 5 3" />
@@ -3268,7 +3315,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       },
       {
         type: "action",
-        label: "重命名歌单",
+        label: t("library.contextMenu.renamePlaylist"),
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
@@ -3281,7 +3328,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       },
       {
         type: "action",
-        label: "清空歌单歌曲",
+        label: t("library.contextMenu.clearPlaylist"),
         danger: true,
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3293,7 +3340,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       },
       {
         type: "action",
-        label: "导出为 M3U8 文件",
+        label: t("library.contextMenu.exportM3u8"),
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -3306,7 +3353,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       { type: "separator" },
       {
         type: "action",
-        label: "删除歌单",
+        label: t("library.contextMenu.deletePlaylist"),
         danger: true,
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3328,7 +3375,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     const items: ContextMenuItem[] = [
       {
         type: "action",
-        label: "播放全部",
+        label: t("library.contextMenu.playAll"),
         disabled: playbackQueue.length === 0,
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3344,7 +3391,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       { type: "separator" },
       {
         type: "action",
-        label: "清空播放列表",
+        label: t("library.contextMenu.clearQueue"),
         danger: true,
         disabled: playbackQueue.length === 0,
         icon: (
@@ -3355,7 +3402,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         ),
         onClick: () => {
           clearQueue();
-          toast.info("已清空播放列表");
+          toast.info(t("library.toast.queueCleared"));
         },
       },
     ];
@@ -3370,7 +3417,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     const items: ContextMenuItem[] = [
       {
         type: "action",
-        label: "播放全部",
+        label: t("library.contextMenu.playAll"),
         disabled: recentTracks.length === 0,
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3379,14 +3426,14 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         ),
         onClick: () => {
           if (recentTracks.length > 0) {
-            playTrack(recentTracks[0], recentTracks, "最近播放");
+            playTrack(recentTracks[0], recentTracks, t("library.categories.recent"));
           }
         },
       },
       { type: "separator" },
       {
         type: "action",
-        label: "清空最近播放",
+        label: t("library.contextMenu.clearRecent"),
         danger: true,
         disabled: recentTracks.length === 0,
         icon: (
@@ -3398,9 +3445,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         onClick: async () => {
           try {
             await clearRecentTracks();
-            toast.info("已清空最近播放记录");
+            toast.info(t("library.toast.recentCleared"));
           } catch {
-            toast.error("清空失败");
+            toast.error(t("library.toast.clearFailed"));
           }
         },
       },
@@ -3433,10 +3480,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         onClick: async () => {
           try {
             await addTracksToPlaylist(pl.id, targetIds);
-            toast.success(`已添加 ${count} 首歌曲至歌单「${pl.name}」`);
+            toast.success(t("library.toast.addedToPlaylistCount", { count, name: pl.name }));
             handleExitBatchMode();
           } catch {
-            toast.error("添加失败");
+            toast.error(t("library.toast.addFailed"));
           }
         },
       }));
@@ -3444,23 +3491,23 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       batchPlaylistSubItems.push({ type: "separator" });
       batchPlaylistSubItems.push({
         type: "inline-input",
-        triggerLabel: "新建歌单并添加",
+        triggerLabel: t("library.contextMenu.newPlaylistAndAdd"),
         triggerIcon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
         ),
-        placeholder: "输入新歌单名并回车...",
+        placeholder: t("library.contextMenu.newPlaylistPlaceholder"),
         onSubmit: async (newPlaylistName) => {
           try {
             const newId = await createPlaylist(newPlaylistName);
             await addTracksToPlaylist(newId, targetIds);
-            toast.success(`已创建歌单「${newPlaylistName}」并添加 ${count} 首歌曲`);
+            toast.success(t("library.toast.createdAndAddedCount", { name: newPlaylistName, count }));
             handleExitBatchMode();
             handleSelectCategory(`playlist-${newId}`);
           } catch {
-            toast.error("创建歌单失败，可能存在同名歌单");
+            toast.error(t("library.toast.playlistCreateFailed"));
           }
         },
       });
@@ -3471,7 +3518,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       const items: ContextMenuItem[] = [
         {
           type: "action",
-          label: "立即播放",
+          label: t("library.contextMenu.playNow"),
           icon: (
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <polygon points="5 3 19 12 5 21 5 3" />
@@ -3488,10 +3535,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                   isCustomPlaylist
                     ? currentPlaylist?.name
                     : isRecentView
-                    ? "最近播放"
+                    ? t("library.categories.recent")
                     : activeCategory === "favorites"
-                    ? "我的收藏"
-                    : "批量播放列表"
+                    ? t("library.categories.favorites")
+                    : t("library.categories.batchQueue")
                 );
               }
               onClose();
@@ -3500,7 +3547,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         },
         {
           type: "action",
-          label: allAreFav || activeCategory === "favorites" ? "取消收藏" : "收藏歌曲",
+          label:
+            allAreFav || activeCategory === "favorites"
+              ? t("library.contextMenu.unfavorite")
+              : t("library.contextMenu.favorite"),
           icon: (
             <svg
               width="13"
@@ -3520,15 +3570,19 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             const nextFav = activeCategory === "favorites" ? false : !allAreFav;
             try {
               await batchSetFavorites(targetIds, nextFav);
-              toast.success(nextFav ? `已收藏 ${count} 首歌曲` : `已取消收藏 ${count} 首歌曲`);
+              toast.success(
+                nextFav
+                  ? t("library.toast.favoritedCount", { count })
+                  : t("library.toast.unfavoritedCount", { count })
+              );
             } catch {
-              toast.error("收藏状态更新失败");
+              toast.error(t("library.toast.favoriteUpdateFailed"));
             }
           },
         },
         {
           type: "submenu",
-          label: "添加到歌单",
+          label: t("library.contextMenu.addToPlaylist"),
           icon: (
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="12" y1="5" x2="12" y2="19" />
@@ -3542,7 +3596,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       if (isCustomPlaylist && currentPlaylistId !== null) {
         items.push({
           type: "action",
-          label: "从当前歌单移除",
+          label: t("library.contextMenu.removeFromPlaylist"),
           danger: true,
           icon: (
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3553,10 +3607,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           onClick: async () => {
             try {
               await removeTracksFromPlaylist(currentPlaylistId, targetIds);
-              toast.info(`已从歌单移除 ${count} 首歌曲`);
+              toast.info(t("library.toast.removedFromPlaylistCount", { count }));
               handleExitBatchMode();
             } catch {
-              toast.error("移除失败");
+              toast.error(t("library.toast.removeFailed"));
             }
           },
         });
@@ -3565,7 +3619,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       items.push({ type: "separator" });
       items.push({
         type: "action",
-        label: "下一首播放",
+        label: t("library.contextMenu.playNext"),
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round">
             <polygon points="5 4 15 12 5 20 5 4" />
@@ -3575,9 +3629,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         onClick: () => {
           const res = insertNextInQueue(selectedObjs);
           if (res.skippedCurrentOnly) {
-            toast.info("当前正在播放所选歌曲");
+            toast.info(t("library.toast.alreadyPlayingSelected"));
           } else if (res.insertedCount > 0) {
-            toast.success(`已将 ${res.insertedCount} 首歌曲设为下一首播放`);
+            toast.success(t("library.toast.playNextCount", { count: res.insertedCount }));
           }
           handleExitBatchMode();
         },
@@ -3585,7 +3639,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       if (isQueueView) {
         items.push({
           type: "action",
-          label: "移出播放列表",
+          label: t("library.contextMenu.removeFromQueue"),
           danger: true,
           icon: (
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3595,14 +3649,14 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           ),
           onClick: () => {
             const removed = removeTracksFromQueue(targetIds);
-            toast.info(`已从播放列表移出 ${removed} 首歌曲`);
+            toast.info(t("library.toast.removedFromQueueCount", { count: removed }));
             handleExitBatchMode();
           },
         });
       } else {
         items.push({
           type: "action",
-          label: "加入播放列表",
+          label: t("library.contextMenu.addToQueue"),
           icon: (
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15V6" />
@@ -3615,9 +3669,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           onClick: () => {
             const res = appendTracksToQueue(selectedObjs);
             if (res.addedCount > 0) {
-              toast.success(`已将 ${res.addedCount} 首歌曲加入播放列表`);
+              toast.success(t("library.toast.addedToQueueCount", { count: res.addedCount }));
             } else {
-              toast.info("所选歌曲均已在播放列表中");
+              toast.info(t("library.toast.allInQueue"));
             }
             handleExitBatchMode();
           },
@@ -3627,7 +3681,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       if (isRecentView) {
         items.push({
           type: "action",
-          label: "从最近播放移除",
+          label: t("library.contextMenu.removeFromRecent"),
           danger: true,
           icon: (
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3638,10 +3692,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           onClick: async () => {
             try {
               await removeRecentTracks(targetIds);
-              toast.info(`已移除 ${count} 条播放记录`);
+              toast.info(t("library.toast.removedRecentCount", { count }));
               handleExitBatchMode();
             } catch {
-              toast.error("移除失败");
+              toast.error(t("library.toast.removeFailed"));
             }
           },
         });
@@ -3650,7 +3704,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       items.push({ type: "separator" });
       items.push({
         type: "action",
-        label: "退出批量选择",
+        label: t("library.contextMenu.exitBatchMode"),
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
@@ -3664,6 +3718,8 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       return;
     }
 
+    const localizedTrackTitle = localizeTrackMetaField(track.title, "title", locale);
+
     const playlistSubItems: ContextMenuItem[] = playlists.map((pl) => ({
       type: "action",
       label: pl.name,
@@ -3675,9 +3731,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       onClick: async () => {
         try {
           await addTracksToPlaylist(pl.id, [track.id]);
-          toast.success(`已添加至歌单「${pl.name}」`);
+          toast.success(t("library.toast.addedToPlaylist", { name: pl.name }));
         } catch {
-          toast.error("添加失败");
+          toast.error(t("library.toast.addFailed"));
         }
       },
     }));
@@ -3685,22 +3741,22 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     playlistSubItems.push({ type: "separator" });
     playlistSubItems.push({
       type: "inline-input",
-      triggerLabel: "新建歌单并添加",
+      triggerLabel: t("library.contextMenu.newPlaylistAndAdd"),
       triggerIcon: (
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
           <line x1="12" y1="5" x2="12" y2="19" />
           <line x1="5" y1="12" x2="19" y2="12" />
         </svg>
       ),
-      placeholder: "输入新歌单名并回车...",
+      placeholder: t("library.contextMenu.newPlaylistPlaceholder"),
       onSubmit: async (newPlaylistName) => {
         try {
           const newId = await createPlaylist(newPlaylistName);
           await addTracksToPlaylist(newId, [track.id]);
-          toast.success(`已创建歌单「${newPlaylistName}」并添加歌曲`);
+          toast.success(t("library.toast.createdAndAdded", { name: newPlaylistName }));
           handleSelectCategory(`playlist-${newId}`);
         } catch {
-          toast.error("创建歌单失败，可能存在同名歌单");
+          toast.error(t("library.toast.playlistCreateFailed"));
         }
       },
     });
@@ -3709,15 +3765,15 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     const activeContextName = isCustomPlaylist
       ? currentPlaylist?.name
       : isRecentView
-      ? "最近播放"
+      ? t("library.categories.recent")
       : activeCategory === "favorites"
-      ? "我的收藏"
-      : "全部歌曲";
+      ? t("library.categories.favorites")
+      : t("library.categories.all");
 
     const items: ContextMenuItem[] = [
       {
         type: "action",
-        label: isThisTrackPlaying ? "暂停" : "立即播放",
+        label: isThisTrackPlaying ? t("library.contextMenu.pause") : t("library.contextMenu.playNow"),
         icon: isThisTrackPlaying ? (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <rect x="6" y="4" width="4" height="16" rx="1" />
@@ -3740,7 +3796,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       },
       {
         type: "action",
-        label: track.is_favorite ? "取消收藏" : "收藏歌曲",
+        label: track.is_favorite ? t("library.contextMenu.unfavorite") : t("library.contextMenu.favorite"),
         icon: (
           <svg
             width="13"
@@ -3760,7 +3816,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       },
       {
         type: "submenu",
-        label: "添加到歌单",
+        label: t("library.contextMenu.addToPlaylist"),
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <line x1="12" y1="5" x2="12" y2="19" />
@@ -3774,7 +3830,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     if (isCustomPlaylist && currentPlaylistId !== null) {
       items.push({
         type: "action",
-        label: "从当前歌单移除",
+        label: t("library.contextMenu.removeFromPlaylist"),
         danger: true,
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3785,9 +3841,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         onClick: async () => {
           try {
             await removeTrackFromPlaylist(currentPlaylistId, track.id);
-            toast.info("已从歌单移除");
+            toast.info(t("library.toast.removedFromPlaylist"));
           } catch {
-            toast.error("移除失败");
+            toast.error(t("library.toast.removeFailed"));
           }
         },
       });
@@ -3796,7 +3852,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     items.push({ type: "separator" });
     items.push({
       type: "action",
-      label: "下一首播放",
+      label: t("library.contextMenu.playNext"),
       icon: (
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round">
           <polygon points="5 4 15 12 5 20 5 4" />
@@ -3806,16 +3862,16 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       onClick: () => {
         const res = insertNextInQueue([track]);
         if (res.skippedCurrentOnly) {
-          toast.info("当前正在播放该歌曲");
+          toast.info(t("library.toast.alreadyPlayingTrack"));
         } else {
-          toast.success(`已将「${track.title}」设为下一首播放`);
+          toast.success(t("library.toast.playNextTrack", { title: localizedTrackTitle }));
         }
       },
     });
     if (isQueueView) {
       items.push({
         type: "action",
-        label: "移出播放列表",
+        label: t("library.contextMenu.removeFromQueue"),
         danger: true,
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3825,13 +3881,13 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         ),
         onClick: () => {
           removeTracksFromQueue([track.id]);
-          toast.info(`已从播放列表移出「${track.title}」`);
+          toast.info(t("library.toast.removedFromQueueTrack", { title: localizedTrackTitle }));
         },
       });
     } else {
       items.push({
         type: "action",
-        label: "加入播放列表",
+        label: t("library.contextMenu.addToQueue"),
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round">
             <path d="M21 15V6" />
@@ -3844,9 +3900,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         onClick: () => {
           const res = appendTracksToQueue([track]);
           if (res.addedCount > 0) {
-            toast.success(`已将「${track.title}」加入播放列表`);
+            toast.success(t("library.toast.addedToQueueTrack", { title: localizedTrackTitle }));
           } else {
-            toast.info("该歌曲已在播放列表中");
+            toast.info(t("library.toast.alreadyInQueue"));
           }
         },
       });
@@ -3855,7 +3911,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     items.push({ type: "separator" });
     items.push({
       type: "action",
-      label: "批量操作...",
+      label: t("library.contextMenu.batchMode"),
       icon: (
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <polyline points="9 11 12 14 22 4" />
@@ -3871,7 +3927,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     if (isRecentView) {
       items.push({
         type: "action",
-        label: "从最近播放移除",
+        label: t("library.contextMenu.removeFromRecent"),
         danger: true,
         icon: (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -3882,16 +3938,16 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         onClick: async () => {
           try {
             await removeRecentTracks([track.id]);
-            toast.info("已从最近播放移除");
+            toast.info(t("library.toast.removedRecent"));
           } catch {
-            toast.error("移除失败");
+            toast.error(t("library.toast.removeFailed"));
           }
         },
       });
     }
     items.push({
       type: "action",
-      label: "定位歌曲文件",
+      label: t("library.contextMenu.revealInExplorer"),
       icon: (
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
@@ -3899,7 +3955,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       ),
       onClick: () => {
         invoke("reveal_track_in_explorer", { filePath: track.file_path }).catch((err) => {
-          toast.error(`打开失败: ${err}`);
+          toast.error(t("library.toast.openExplorerFailed", { error: formatBackendMessage(err) }));
         });
       },
     });
@@ -3914,12 +3970,12 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         return;
       }
       const ctxName = isCustomPlaylist
-        ? currentPlaylist?.name || "自建歌单"
+        ? currentPlaylist?.name || t("library.categories.customPlaylist")
         : isRecentView
-        ? "最近播放"
+        ? t("library.categories.recent")
         : activeCategory === "favorites"
-        ? "我的收藏"
-        : "全部歌曲";
+        ? t("library.categories.favorites")
+        : t("library.categories.all");
       playTrack(track, sortedSourceTracks, ctxName);
     },
     [
@@ -3930,6 +3986,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       currentPlaylist?.name,
       sortedSourceTracks,
       playTrack,
+      t,
     ]
   );
 
@@ -4128,7 +4185,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       runSortTransition(() => {
         const nextOrder = toggleBaseOrderForCategory(activeCategory);
         if (nextOrder) {
-          toast.info(`默认排序：${BASE_ORDER_LABELS[nextOrder]}`);
+          toast.info(
+            t("library.toast.defaultSortChanged", {
+              order: getBaseOrderLabel(nextOrder, locale),
+            })
+          );
         }
       });
     };
@@ -4182,11 +4243,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
               ariaLabel={
                 candidateMode
                   ? isAllSelectableChecked
-                    ? "取消全选"
-                    : "全选当前可选曲目"
+                    ? t("library.columns.deselectAll")
+                    : t("library.columns.selectAllCandidates")
                   : isAllBatchChecked
-                  ? "取消全选"
-                  : "全选当前可见曲目"
+                  ? t("library.columns.deselectAll")
+                  : t("library.columns.selectAllVisible")
               }
               onClick={candidateMode ? handleToggleSelectAll : handleToggleAllBatchTracks}
               isSortable={canClickSort}
@@ -4198,20 +4259,20 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
 
           <div className="w-[40px] px-1" />
 
-          {renderHeaderCol("title", "歌曲名称", "left", "px-3 text-left truncate min-w-0")}
+          {renderHeaderCol("title", t("library.columns.title"), "left", "px-3 text-left truncate min-w-0")}
 
-          {renderHeaderCol("album", "专辑", "left", "px-3 text-left truncate min-w-0")}
+          {renderHeaderCol("album", t("library.columns.album"), "left", "px-3 text-left truncate min-w-0")}
 
-          {renderHeaderCol("artist", "歌手", "left", "px-3 text-left truncate min-w-0")}
+          {renderHeaderCol("artist", t("library.columns.artist"), "left", "px-3 text-left truncate min-w-0")}
 
-          {renderHeaderCol("duration", "时长", "center", "px-1 text-center whitespace-nowrap overflow-hidden min-w-0")}
+          {renderHeaderCol("duration", t("library.columns.duration"), "center", "px-1 text-center whitespace-nowrap overflow-hidden min-w-0")}
 
           <div
             className={`text-center whitespace-nowrap overflow-hidden min-w-0 px-1 ${
               candidateMode ? "hidden" : ""
             }`}
           >
-            收藏
+            {t("library.columns.favorite")}
           </div>
 
           <div
@@ -4219,7 +4280,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
               candidateMode ? "hidden" : ""
             }`}
           >
-            格式
+            {t("library.columns.format")}
           </div>
         </div>
       </div>
@@ -4230,7 +4291,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     if (normalEmptyKind === "loading") {
       return (
         <div className="flex items-center justify-center text-xs text-slate-500 dark:text-[#94A3B8]">
-          加载歌曲中...
+          {t("library.empty.loading")}
         </div>
       );
     }
@@ -4255,9 +4316,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             </svg>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">曲库暂无音乐</p>
+            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">
+              {t("library.empty.noTracks")}
+            </p>
             <p className="text-[11px] text-slate-400 dark:text-[#94A3B8] max-w-md leading-relaxed">
-              点击右上角「添加目录」或前往「设置 · 本地歌曲目录」添加文件夹进行读取
+              {t("library.empty.noTracksHint")}
             </p>
           </div>
         </div>
@@ -4282,7 +4345,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
             </svg>
           </div>
-          <span>未找到与「{searchQuery}」相关的歌曲</span>
+          <span>{t("library.empty.noSearchMatch", { query: searchQuery })}</span>
         </div>
       );
     }
@@ -4305,9 +4368,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             </svg>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">暂无收藏歌曲</p>
+            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">
+              {t("library.empty.noFavorites")}
+            </p>
             <p className="text-[11px] text-slate-400 dark:text-[#94A3B8] max-w-md leading-relaxed">
-              点击歌曲列表右侧的爱心图标，或点击右上角「+ 添加歌曲」向我的收藏添加音乐
+              {t("library.empty.noFavoritesHint")}
             </p>
           </div>
         </div>
@@ -4336,9 +4401,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             </svg>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">播放列表为空</p>
+            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">
+              {t("library.empty.emptyQueue")}
+            </p>
             <p className="text-[11px] text-slate-400 dark:text-[#94A3B8] max-w-md leading-relaxed">
-              播放任意列表中的歌曲或点击右上角「+ 添加歌曲」向播放列表添加音乐
+              {t("library.empty.emptyQueueHint")}
             </p>
           </div>
         </div>
@@ -4364,9 +4431,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             </svg>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">暂无最近播放记录</p>
+            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">
+              {t("library.empty.noRecent")}
+            </p>
             <p className="text-[11px] text-slate-400 dark:text-[#94A3B8] max-w-md leading-relaxed">
-              播放任意歌曲后，将自动记录播放历史与听歌统计
+              {t("library.empty.noRecentHint")}
             </p>
           </div>
         </div>
@@ -4396,9 +4465,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             </svg>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">歌单暂无歌曲</p>
+            <p className="font-semibold text-slate-700 dark:text-[#E2E8F0] text-sm">
+              {t("library.empty.emptyPlaylist")}
+            </p>
             <p className="text-[11px] text-slate-400 dark:text-[#94A3B8] max-w-md leading-relaxed">
-              点击右上角「+ 添加歌曲」向此歌单添加音乐
+              {t("library.empty.emptyPlaylistHint")}
             </p>
           </div>
         </div>
@@ -4446,7 +4517,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                   isBatchPickerOpen;
                 const hasTracks = actionMeta.hasActionTracks;
                 const slot2Role = kind === "queue" ? "clear-queue" : "shuffle";
-                const slot2Label = slot2Role === "clear-queue" ? "清空列表" : "随机播放";
+                const slot2Label =
+                  slot2Role === "clear-queue"
+                    ? t("library.actions.clearQueue")
+                    : t("library.actions.shuffle");
                 const slot3Role =
                   kind === "recent"
                     ? "clear-recent"
@@ -4455,12 +4529,12 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     : "add-tracks";
                 const slot3Label =
                   slot3Role === "clear-recent"
-                    ? "清空记录"
+                    ? t("library.actions.clearRecent")
                     : slot3Role === "add-folder"
-                    ? "添加目录"
+                    ? t("library.actions.addFolder")
                     : isBatchPickerOpen
-                    ? "取消添加"
-                    : "添加歌曲";
+                    ? t("library.actions.cancelAdd")
+                    : t("library.actions.addTracks");
                 const slot3Disabled =
                   slot3Role === "clear-recent"
                     ? recentTracks.length === 0
@@ -4538,25 +4612,25 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                                 const targetTracks =
                                   activeCategory === visualCategory ? sortedSourceTracks : tracks;
                                 if (targetTracks.length > 0) {
-                                  playTrack(targetTracks[0], targetTracks, "全部歌曲");
+                                  playTrack(targetTracks[0], targetTracks, t("library.categories.all"));
                                 }
                               } else if (kind === "favorites") {
                                 const targetTracks =
                                   activeCategory === visualCategory ? sortedSourceTracks : favoriteTracks;
                                 if (targetTracks.length > 0) {
-                                  playTrack(targetTracks[0], targetTracks, "我的收藏");
+                                  playTrack(targetTracks[0], targetTracks, t("library.categories.favorites"));
                                 }
                               } else if (kind === "recent") {
                                 const targetTracks =
                                   activeCategory === visualCategory ? sortedSourceTracks : recentTracks;
                                 if (targetTracks.length > 0) {
-                                  playTrack(targetTracks[0], targetTracks, "最近播放");
+                                  playTrack(targetTracks[0], targetTracks, t("library.categories.recent"));
                                 }
                               } else if (actionPlaylist) {
                                 playPlaylist(actionPlaylist.id, 0, false);
                               }
                             }}
-                            className={`quartz-btn px-3.5 ${
+                            className={`quartz-btn px-3.5 whitespace-nowrap ${
                               isRecededByPicker ? "quartz-btn-receded" : "quartz-btn-primary"
                             }`}
                           >
@@ -4576,7 +4650,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                             >
                               <polygon points="5 3 19 12 5 21 5 3" />
                             </svg>
-                            <span>播放全部</span>
+                            <span>{t("library.actions.playAll")}</span>
                           </button>
 
                           <button
@@ -4585,7 +4659,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                             onClick={() => {
                               if (kind === "queue") {
                                 clearQueue();
-                                toast.info("已清空播放列表");
+                                toast.info(t("library.toast.queueCleared"));
                               } else if (kind === "all" || kind === "favorites" || kind === "recent") {
                                 const fallbackTracks =
                                   kind === "all"
@@ -4602,17 +4676,17 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                                     : 0;
                                 const ctxName =
                                   kind === "all"
-                                    ? "全部歌曲"
+                                    ? t("library.categories.all")
                                     : kind === "favorites"
-                                    ? "我的收藏"
-                                    : "最近播放";
+                                    ? t("library.categories.favorites")
+                                    : t("library.categories.recent");
                                 setPlayMode("shuffle");
                                 playTrack(targetTracks[randIdx], targetTracks, ctxName);
                               } else if (actionPlaylist) {
                                 playPlaylist(actionPlaylist.id, 0, true);
                               }
                             }}
-                            className={`group quartz-btn w-[94px] ${
+                            className={`group quartz-btn min-w-[94px] px-3 whitespace-nowrap ${
                               isRecededByPicker
                                 ? "quartz-btn-receded"
                                 : slot2Role === "clear-queue"
@@ -4688,9 +4762,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                               if (slot3Role === "clear-recent") {
                                 try {
                                   await clearRecentTracks();
-                                  toast.info("已清空最近播放记录");
+                                  toast.info(t("library.toast.recentCleared"));
                                 } catch {
-                                  toast.error("清空失败");
+                                  toast.error(t("library.toast.clearFailed"));
                                 }
                               } else if (slot3Role === "add-folder") {
                                 await handleAddFolderToLibrary();
@@ -4700,7 +4774,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                                 closeBatchPicker();
                               }
                             }}
-                            className={`group quartz-btn w-[94px] ${
+                            className={`group quartz-btn min-w-[94px] px-3 whitespace-nowrap ${
                               slot3Role === "clear-recent"
                                 ? "quartz-btn-danger-subtle"
                                 : "quartz-btn-secondary"
@@ -4764,15 +4838,33 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                                 </motion.span>
                               </AnimatePresence>
                             </span>
-                            <span className="relative h-4 inline-flex items-center justify-center">
-                              <FeatheredSweepText
-                                text={slot3Label}
-                                align="center"
-                                exitDuration={0.08}
-                                enterDuration={0.17}
-                                featherPx={20}
-                                className="leading-none"
-                              />
+                            <span className="relative h-4 inline-grid place-items-center">
+                              <span className="col-start-1 row-start-1 inline-flex items-center justify-center">
+                                <FeatheredSweepText
+                                  text={slot3Label}
+                                  align="center"
+                                  exitDuration={0.08}
+                                  enterDuration={0.17}
+                                  featherPx={20}
+                                  className="leading-none"
+                                />
+                              </span>
+                              {slot3Role === "add-tracks" && (
+                                <>
+                                  <span
+                                    aria-hidden="true"
+                                    className="col-start-1 row-start-1 invisible select-none pointer-events-none whitespace-nowrap leading-none"
+                                  >
+                                    {t("library.actions.addTracks")}
+                                  </span>
+                                  <span
+                                    aria-hidden="true"
+                                    className="col-start-1 row-start-1 invisible select-none pointer-events-none whitespace-nowrap leading-none"
+                                  >
+                                    {t("library.actions.cancelAdd")}
+                                  </span>
+                                </>
+                              )}
                             </span>
                           </button>
                     </div>
@@ -4895,7 +4987,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                               scrollContainerRef={normalListScrollRef}
                               resetKey={bodyViewKey}
                               emptyTargetLabel={
-                                isQueueView ? "播放列表" : isFavoritesView ? "我的收藏" : "此歌单"
+                                isQueueView
+                                  ? t("library.categories.queue")
+                                  : isFavoritesView
+                                  ? t("library.categories.favorites")
+                                  : t("library.categories.thisPlaylist")
                               }
                             />
                           </div>
@@ -4977,7 +5073,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       ) : (
         <UnifiedStageModal
           id="library"
-          title="音乐库"
+          title={t("library.title")}
           icon={
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="10" />

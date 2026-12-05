@@ -22,6 +22,7 @@ import {
   sanitizeViewSortState,
   sortTracksForView,
 } from "../utils/trackSort";
+import { translate } from "../i18n";
 
 export type { PlayMode };
 
@@ -129,13 +130,17 @@ export const invalidateTrackMediaCache = (trackId: number) => {
 
 export type SwitchDirection = "next" | "prev" | "direct";
 
-export const PLAY_MODE_LABELS: Record<PlayMode, string> = {
-  "repeat-all": "列表循环",
-  "repeat-one": "单曲循环",
-  "shuffle": "随机播放",
-  "sequential": "顺序播放",
-  "single-stop": "单曲播放后停止",
+export const PLAY_MODE_KEY_MAP: Record<PlayMode, string> = {
+  "repeat-all": "playMode.repeatAll",
+  "repeat-one": "playMode.repeatOne",
+  "shuffle": "playMode.shuffle",
+  "sequential": "playMode.sequential",
+  "single-stop": "playMode.singleStop",
 };
+
+export function getPlayModeLabel(mode: PlayMode, localeOverride?: string): string {
+  return translate(PLAY_MODE_KEY_MAP[mode], undefined, localeOverride);
+}
 
 interface LibraryState {
   tracks: Track[];
@@ -223,7 +228,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   currentPlaylistTracks: [],
   playbackQueue: [],
   unshuffledQueue: [],
-  queueContextName: "全部歌曲",
+  queueContextName: translate("library.categories.all"),
   currentTrack: null,
   currentCoverUrl: null,
   currentLyrics: [],
@@ -642,7 +647,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const orderedTracks = sortTracksForView(playlistTracks, sortState, category);
 
     const targetPl = get().playlists.find((p) => p.id === playlistId);
-    const queueName = targetPl ? targetPl.name : "自建歌单";
+    const queueName = targetPl ? targetPl.name : translate("library.categories.customPlaylist");
 
     let trackToPlay = orderedTracks[startIndex] || orderedTracks[0];
     if (shuffle) {
@@ -678,7 +683,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         set({
           playbackQueue: nextPlayback,
           unshuffledQueue: deduped,
-          queueContextName: contextName || "播放队列",
+          queueContextName: contextName || translate("library.categories.queue"),
         });
       } else if (get().playbackQueue.length === 0) {
         const orderedAll = sortTracksForView(get().tracks, get().librarySort.all, "all");
@@ -696,7 +701,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         set({
           playbackQueue: nextPlayback,
           unshuffledQueue: fallbackBase,
-          queueContextName: fallbackAll.length > 0 ? "全部歌曲" : "播放列表",
+          queueContextName:
+            fallbackAll.length > 0
+              ? translate("library.categories.all")
+              : translate("library.categories.queue"),
         });
       }
 
@@ -1207,7 +1215,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const restoredQueue = restoredFromIds.length > 0 ? restoredFromIds : defaultOrderedAll;
     const restoredUnshuffled =
       restoredUnshuffledIds.length > 0 ? restoredUnshuffledIds : restoredQueue;
-    const restoredContext = playback.queueContextName || "全部歌曲";
+    const restoredContext = playback.queueContextName || translate("library.categories.all");
 
     if (restoredFromIds.length > 0) {
       lastPersistedQueueSig = computeQueueSignature(
@@ -1230,7 +1238,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   adoptExternalLaunchTracks: async (tracks: Track[], playMode?: PlayMode) => {
     if (tracks.length === 0) return;
-    const contextName = "外部打开";
+    const contextName = translate("library.categories.externalOpen");
     const deduped = dedupeTracksById(tracks);
     const effectiveMode = playMode || get().playMode || "repeat-all";
     const nextQueue =

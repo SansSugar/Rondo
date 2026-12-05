@@ -17,6 +17,7 @@ use crate::library::online_match::{
 };
 use crate::library::playlist::{delete_m3u8_resolved, export_m3u8, rename_m3u8_resolved};
 use crate::library::scanner::scan_directory;
+use crate::locale::{format_i18n, LocaleTextsState};
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -35,7 +36,7 @@ pub async fn scan_library_folder(
     tauri::async_runtime::spawn_blocking(move || {
         let p = Path::new(&folder_path);
         if !p.is_dir() {
-            return Err("所选路径不是有效目录".to_string());
+            return Err(format_i18n("libraryInvalidDir"));
         }
 
         let folder_id = db
@@ -53,7 +54,11 @@ pub async fn scan_library_folder(
 
 /// 通过 Win32 原生 `IFileOpenDialog`（`FOS_PICKFOLDERS`）在独立 STA 线程呼出文件夹选择框。
 #[tauri::command]
-pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_folder(
+    app: tauri::AppHandle,
+    locale_state: State<'_, LocaleTextsState>,
+) -> Result<Option<String>, String> {
+    let dialog_title = locale_state.snapshot().dialog.pick_folder_title;
     let owner_hwnd = app
         .get_webview_window("main")
         .and_then(|w| w.hwnd().ok())
@@ -62,7 +67,7 @@ pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String
     let selected = tauri::async_runtime::spawn_blocking(move || {
         run_file_open_dialog_on_sta_thread(
             owner_hwnd,
-            "选择本地歌曲文件夹".to_string(),
+            dialog_title,
             None,
             Vec::new(),
             true,
@@ -142,7 +147,7 @@ pub async fn rename_library_playlist(
         let old_pl = pls
             .into_iter()
             .find(|p| p.id == playlist_id)
-            .ok_or_else(|| "歌单不存在".to_string())?;
+            .ok_or_else(|| format_i18n("libraryPlaylistNotFound"))?;
 
         db.rename_playlist(playlist_id, &new_name)
             .map_err(|e| e.to_string())?;
@@ -253,7 +258,7 @@ pub async fn export_playlist_to_m3u8(
         let pl = pls
             .into_iter()
             .find(|p| p.id == playlist_id)
-            .ok_or_else(|| "歌单不存在".to_string())?;
+            .ok_or_else(|| format_i18n("libraryPlaylistNotFound"))?;
 
         let pl_tracks = db.get_playlist_tracks(playlist_id).map_err(|e| e.to_string())?;
         let path = export_m3u8(&pl.name, &pl_tracks, &out_dir).map_err(|e| e.to_string())?;
@@ -278,12 +283,12 @@ pub async fn reveal_track_in_explorer(
             .has_track_path(&file_path)
             .map_err(|e| format!("校验曲库路径失败: {e}"))?;
         if !in_library {
-            return Err("仅支持在资源管理器中定位已入库的本地音频文件".to_string());
+            return Err(format_i18n("libraryRevealNotInLibrary"));
         }
 
         let clean_path = normalize_win_path_str(&file_path);
         if !Path::new(&clean_path).exists() {
-            return Err("目标音频文件不存在或已被移除".to_string());
+            return Err(format_i18n("libraryFileMissing"));
         }
 
         reveal_file_in_explorer_on_sta_thread(clean_path)
@@ -407,7 +412,7 @@ pub async fn play_library_track(
 
     tauri::async_runtime::spawn_blocking(move || {
         let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-        let track = track_opt.ok_or_else(|| "曲目不存在".to_string())?;
+        let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
 
         let snapshot = {
             let mut eng = engine.lock();
@@ -618,14 +623,14 @@ pub async fn fetch_and_apply_online_lyric(
     let track = tauri::async_runtime::spawn_blocking(move || {
         db.get_track_by_id(track_id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "歌曲不存在".to_string())
+            .ok_or_else(|| format_i18n("libraryTrackNotFound"))
     })
     .await
     .map_err(|e| format!("读取曲目信息失败: {e}"))??;
 
     let lyric_res = fetch_online_lyrics(online_song_id).await?;
     if lyric_res.lrc.trim().is_empty() {
-        return Err("未获取到有效歌词内容".to_string());
+        return Err(format_i18n("libraryNoValidLyric"));
     }
 
     let lrc_path = resolve_online_media_target_path(&track, "lrc")?;
@@ -664,7 +669,7 @@ pub async fn fetch_and_apply_online_cover(
     let track = tauri::async_runtime::spawn_blocking(move || {
         db.get_track_by_id(track_id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "歌曲不存在".to_string())
+            .ok_or_else(|| format_i18n("libraryTrackNotFound"))
     })
     .await
     .map_err(|e| format!("读取曲目信息失败: {e}"))??;
@@ -754,7 +759,7 @@ pub async fn adjust_track_lyric_offset(
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-        let track = track_opt.ok_or_else(|| "歌曲不存在".to_string())?;
+        let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
 
         if let Some(lrc_path) = resolve_effective_lrc_path(&db, &track) {
             adjust_lrc_offset_on_disk(&lrc_path, delta_ms).map_err(|e| e.to_string())?;
@@ -762,7 +767,7 @@ pub async fn adjust_track_lyric_offset(
             return Ok(());
         }
 
-        Err("未找到对应的本地歌词文件进行写入".to_string())
+        Err(format_i18n("libraryNoLocalLyricFile"))
     })
     .await
     .map_err(|e| format!("调整歌词时序任务调度失败: {e}"))?
@@ -779,7 +784,7 @@ pub async fn get_track_waveform(
     }
 
     let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = track_opt.ok_or_else(|| "曲目不存在".to_string())?;
+    let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
 
     let file_path = track.file_path.clone();
     let start_ms = track.cue_start_ms.unwrap_or(0);
@@ -1230,16 +1235,18 @@ pub async fn bind_track_lyric_dialog(
     track_id: i64,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
+    locale_state: State<'_, LocaleTextsState>,
 ) -> Result<Option<BindMediaResult>, String> {
     let db = state.db.clone();
     let track = tauri::async_runtime::spawn_blocking(move || {
         db.get_track_by_id(track_id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "歌曲不存在".to_string())
+            .ok_or_else(|| format_i18n("libraryTrackNotFound"))
     })
     .await
     .map_err(|e| format!("读取曲目信息失败: {e}"))??;
 
+    let dialog_texts = locale_state.snapshot().dialog;
     let initial_dir = Path::new(&track.file_path).parent().map(Path::to_path_buf);
     let owner_hwnd = app
         .get_webview_window("main")
@@ -1249,11 +1256,11 @@ pub async fn bind_track_lyric_dialog(
     let selected = tauri::async_runtime::spawn_blocking(move || {
         run_file_open_dialog_on_sta_thread(
             owner_hwnd,
-            "选择歌词文件".to_string(),
+            dialog_texts.pick_lyric_title,
             initial_dir,
             vec![
-                ("歌词文件 (*.lrc;*.txt)".to_string(), "*.lrc;*.txt".to_string()),
-                ("所有文件 (*.*)".to_string(), "*.*".to_string()),
+                (dialog_texts.filter_lyric, "*.lrc;*.txt".to_string()),
+                (dialog_texts.filter_all, "*.*".to_string()),
             ],
             false,
         )
@@ -1287,16 +1294,18 @@ pub async fn bind_track_cover_dialog(
     track_id: i64,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
+    locale_state: State<'_, LocaleTextsState>,
 ) -> Result<Option<BindMediaResult>, String> {
     let db = state.db.clone();
     let track = tauri::async_runtime::spawn_blocking(move || {
         db.get_track_by_id(track_id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "歌曲不存在".to_string())
+            .ok_or_else(|| format_i18n("libraryTrackNotFound"))
     })
     .await
     .map_err(|e| format!("读取曲目信息失败: {e}"))??;
 
+    let dialog_texts = locale_state.snapshot().dialog;
     let initial_dir = Path::new(&track.file_path).parent().map(Path::to_path_buf);
     let owner_hwnd = app
         .get_webview_window("main")
@@ -1306,14 +1315,14 @@ pub async fn bind_track_cover_dialog(
     let selected = tauri::async_runtime::spawn_blocking(move || {
         run_file_open_dialog_on_sta_thread(
             owner_hwnd,
-            "选择封面图片".to_string(),
+            dialog_texts.pick_cover_title,
             initial_dir,
             vec![
                 (
-                    "图片文件 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)".to_string(),
+                    dialog_texts.filter_image,
                     "*.jpg;*.jpeg;*.png;*.webp;*.bmp".to_string(),
                 ),
-                ("所有文件 (*.*)".to_string(), "*.*".to_string()),
+                (dialog_texts.filter_all, "*.*".to_string()),
             ],
             false,
         )

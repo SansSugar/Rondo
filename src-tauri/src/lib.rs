@@ -15,6 +15,7 @@ pub mod file_associations;
 pub mod hotkey;
 pub mod ipc;
 pub mod library;
+pub mod locale;
 pub mod single_instance;
 pub mod updater;
 pub mod windows_integration;
@@ -39,7 +40,8 @@ use ipc::{
     finish_lyric_window_drag, get_lyric_window_state, pull_out_to_desktop_lyric,
     set_lyric_auto_hide_fullscreen, set_lyric_window_always_on_top, set_lyric_window_locked,
     set_lyric_window_mode, set_lyric_window_visible, start_lyric_window_drag,
-    start_realtime_stream, stop_track, sync_global_hotkeys, take_pending_launch_tracks,
+    start_realtime_stream, stop_track, sync_global_hotkeys, sync_locale_texts,
+    take_pending_launch_tracks,
     toggle_lyric_window, toggle_track_favorite,
     update_dock_button_order, update_eq_config, update_library_sort_config, update_playback_session, update_settings_config,
     AppAudioState, LyricWindowManager, StreamManager, TrayMenuHandles,
@@ -49,6 +51,7 @@ use library::scanner::{
     extract_audio_paths_from_args, import_audio_paths, sync_monitored_folders_on_startup,
 };
 use library::LibraryDatabase;
+use locale::{is_system_chinese, BackendLocaleTexts, LocaleTextsState};
 use windows_integration::WindowsIntegrationManager;
 
 #[tauri::command]
@@ -212,12 +215,21 @@ fn prompt_missing_webview2_and_exit(app: &tauri::AppHandle) -> ! {
     };
 
     const WEBVIEW2_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
-    let title = to_wide_null("Rondo 缺少 WebView2 运行环境");
-    let body = to_wide_null(
+    let is_zh = is_system_chinese();
+    let title = to_wide_null(if is_zh {
+        "Rondo 缺少 WebView2 运行环境"
+    } else {
+        "Rondo - WebView2 Runtime Missing"
+    });
+    let body = to_wide_null(if is_zh {
         "未检测到 Microsoft Edge WebView2 Runtime，Rondo 需要此组件才能正常显示界面。\n\n\
          是否立即打开微软官方下载页面？\n\
-         请在页面中下载并安装「常青引导程序」，完成后重新启动 Rondo 即可。",
-    );
+         请在页面中下载并安装「常青引导程序」，完成后重新启动 Rondo 即可。"
+    } else {
+        "Microsoft Edge WebView2 Runtime was not detected. Rondo requires it to display its interface.\n\n\
+         Open Microsoft's official download page now?\n\
+         Download and install the Evergreen Bootstrapper, then relaunch Rondo."
+    });
 
     let choice = unsafe {
         MessageBoxW(
@@ -257,11 +269,17 @@ fn show_startup_fatal_error(app: &tauri::AppHandle, log_path: &Path, message: &s
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
-        let title = to_wide_null("Rondo 启动失败");
-        let body = to_wide_null(&format!(
-            "{message}\n\n错误日志已写入:\n{}",
-            log_path.display()
-        ));
+        let is_zh = is_system_chinese();
+        let title = to_wide_null(if is_zh {
+            "Rondo 启动失败"
+        } else {
+            "Rondo Startup Error"
+        });
+        let body = to_wide_null(&if is_zh {
+            format!("{message}\n\n错误日志已写入:\n{}", log_path.display())
+        } else {
+            format!("{message}\n\nError log written to:\n{}", log_path.display())
+        });
         unsafe {
             MessageBoxW(
                 None,
@@ -559,18 +577,36 @@ pub fn run() {
                 prompt_missing_webview2_and_exit(app.handle());
             }
 
+            let is_zh_sys = is_system_chinese();
             if let Err(err) = std::fs::create_dir_all(&app_paths.data_dir) {
                 show_startup_fatal_error(
                     app.handle(),
                     &app_paths.panic_log_path(),
-                    &format!("无法创建应用数据目录 ({}): {err}", app_paths.data_dir.display()),
+                    &if is_zh_sys {
+                        format!("无法创建应用数据目录 ({}): {err}", app_paths.data_dir.display())
+                    } else {
+                        format!(
+                            "Failed to create application data directory ({}): {err}",
+                            app_paths.data_dir.display()
+                        )
+                    },
                 );
             }
             if let Err(err) = std::fs::create_dir_all(&app_paths.webview_dir) {
                 show_startup_fatal_error(
                     app.handle(),
                     &app_paths.panic_log_path(),
-                    &format!("无法创建 WebView 缓存目录 ({}): {err}", app_paths.webview_dir.display()),
+                    &if is_zh_sys {
+                        format!(
+                            "无法创建 WebView 缓存目录 ({}): {err}",
+                            app_paths.webview_dir.display()
+                        )
+                    } else {
+                        format!(
+                            "Failed to create WebView cache directory ({}): {err}",
+                            app_paths.webview_dir.display()
+                        )
+                    },
                 );
             }
             if let Some(lock) = PANIC_LOG_PATH.get() {
@@ -604,14 +640,22 @@ pub fn run() {
                     show_startup_fatal_error(
                         app.handle(),
                         &app_paths.panic_log_path(),
-                        &format!("音频引擎初始化失败: {err}"),
+                        &if is_zh_sys {
+                            format!("音频引擎初始化失败: {err}")
+                        } else {
+                            format!("Failed to initialize audio engine: {err}")
+                        },
                     );
                 }
                 Err(_) => {
                     show_startup_fatal_error(
                         app.handle(),
                         &app_paths.panic_log_path(),
-                        "音频引擎初始化线程异常中止",
+                        if is_zh_sys {
+                            "音频引擎初始化线程异常中止"
+                        } else {
+                            "Audio engine initialization thread terminated unexpectedly"
+                        },
                     );
                 }
             };
@@ -648,7 +692,14 @@ pub fn run() {
                     show_startup_fatal_error(
                         app.handle(),
                         &app_paths.panic_log_path(),
-                        &format!("曲库数据库初始化失败 ({}): {err}", db_path.display()),
+                        &if is_zh_sys {
+                            format!("曲库数据库初始化失败 ({}): {err}", db_path.display())
+                        } else {
+                            format!(
+                                "Failed to initialize library database ({}): {err}",
+                                db_path.display()
+                            )
+                        },
                     );
                 }
             };
@@ -668,7 +719,11 @@ pub fn run() {
                 show_startup_fatal_error(
                     app.handle(),
                     &app_paths.panic_log_path(),
-                    &format!("应用窗口初始化失败: {err}"),
+                    &if is_zh_sys {
+                        format!("应用窗口初始化失败: {err}")
+                    } else {
+                        format!("Failed to initialize application window: {err}")
+                    },
                 );
             }
 
@@ -820,8 +875,14 @@ pub fn run() {
             );
             app.manage(hotkey_mgr);
 
+            let locale_state = LocaleTextsState::new(
+                BackendLocaleTexts::default_for_preference(&startup_cfg.settings.language),
+            );
+            app.manage(locale_state.clone());
+
             let lyric_mgr = LyricWindowManager::new();
             lyric_mgr.bind_config_manager(config_mgr_for_lyric);
+            lyric_mgr.bind_locale_state(locale_state.clone());
             lyric_mgr.apply_initial_preferences(
                 &startup_cfg.settings.lyric_preferred_mode,
                 startup_cfg.settings.lyric_locked,
@@ -831,19 +892,36 @@ pub fn run() {
             );
             app.manage(lyric_mgr.clone());
 
-            let toggle_lyric_item =
-                MenuItem::with_id(app, "toggle_lyric", "开启悬浮歌词", true, None::<&str>)?;
-            let toggle_lock_item =
-                MenuItem::with_id(app, "toggle_lyric_lock", "锁定悬浮歌词", true, None::<&str>)?;
+            let initial_tray = locale_state.snapshot().tray;
+            let toggle_lyric_item = MenuItem::with_id(
+                app,
+                "toggle_lyric",
+                &initial_tray.show_lyric,
+                true,
+                None::<&str>,
+            )?;
+            let toggle_lock_item = MenuItem::with_id(
+                app,
+                "toggle_lyric_lock",
+                &initial_tray.lock_lyric,
+                true,
+                None::<&str>,
+            )?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let prev_item =
-                MenuItem::with_id(app, "prev_track", "上一首歌曲", true, None::<&str>)?;
-            let play_pause_item =
-                MenuItem::with_id(app, "play_pause", "播放 / 暂停", true, None::<&str>)?;
+                MenuItem::with_id(app, "prev_track", &initial_tray.previous, true, None::<&str>)?;
+            let play_pause_item = MenuItem::with_id(
+                app,
+                "play_pause",
+                &initial_tray.play_pause,
+                true,
+                None::<&str>,
+            )?;
             let next_item =
-                MenuItem::with_id(app, "next_track", "下一首歌曲", true, None::<&str>)?;
+                MenuItem::with_id(app, "next_track", &initial_tray.next, true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let exit_item = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
+            let exit_item =
+                MenuItem::with_id(app, "exit", &initial_tray.exit, true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
@@ -862,6 +940,10 @@ pub fn run() {
             lyric_mgr.bind_tray_handles(TrayMenuHandles {
                 toggle_lyric: toggle_lyric_item,
                 toggle_lock: toggle_lock_item,
+                prev_track: prev_item,
+                play_pause: play_pause_item,
+                next_track: next_item,
+                exit: exit_item,
             });
 
             let mut builder = TrayIconBuilder::new()
@@ -1037,6 +1119,7 @@ pub fn run() {
             get_audio_output_status,
             preload_next_library_track,
             sync_global_hotkeys,
+            sync_locale_texts,
             get_global_hotkey_status,
             set_global_hotkeys_suspended,
             probe_global_hotkey,

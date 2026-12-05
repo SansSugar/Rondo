@@ -43,6 +43,7 @@ export const DEFAULT_SETTINGS: SettingsConfig = {
   syncBoundMediaToLibrary: true,
   gaussianBokehBackground: true,
   themeMode: "system",
+  language: "system",
   lyricPreferredMode: "taskbar",
   taskbarLyricFontSize: 18,
   desktopLyricFontSize: 28,
@@ -80,6 +81,7 @@ interface SettingsState extends SettingsConfig {
   setSyncBoundMediaToLibrary: (enabled: boolean) => void;
   setGaussianBokehBackground: (enabled: boolean) => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setLanguage: (language: string) => void;
   setLyricPreferredMode: (mode: LyricMode) => void;
   setTaskbarLyricFontSize: (size: number) => void;
   setDesktopLyricFontSize: (size: number) => void;
@@ -119,6 +121,7 @@ function extractSettings(state: SettingsConfig): SettingsConfig {
     syncBoundMediaToLibrary: state.syncBoundMediaToLibrary,
     gaussianBokehBackground: state.gaussianBokehBackground,
     themeMode: state.themeMode,
+    language: state.language,
     lyricPreferredMode: state.lyricPreferredMode,
     taskbarLyricFontSize: state.taskbarLyricFontSize,
     desktopLyricFontSize: state.desktopLyricFontSize,
@@ -163,6 +166,7 @@ function areSettingsEqual(a: SettingsConfig, b: SettingsConfig): boolean {
     a.syncBoundMediaToLibrary === b.syncBoundMediaToLibrary &&
     a.gaussianBokehBackground === b.gaussianBokehBackground &&
     a.themeMode === b.themeMode &&
+    a.language === b.language &&
     a.lyricPreferredMode === b.lyricPreferredMode &&
     a.taskbarLyricFontSize === b.taskbarLyricFontSize &&
     a.desktopLyricFontSize === b.desktopLyricFontSize &&
@@ -210,10 +214,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       rawTheme === "light" || rawTheme === "dark" || rawTheme === "system"
         ? rawTheme
         : DEFAULT_SETTINGS.themeMode;
+    const rawLang = cfg.settings?.language?.trim();
+    const language = rawLang && /^[A-Za-z0-9_-]{1,32}$/.test(rawLang)
+      ? rawLang
+      : DEFAULT_SETTINGS.language;
     const nextSettings: SettingsConfig = {
       ...DEFAULT_SETTINGS,
       ...cfg.settings,
       themeMode,
+      language,
       audioDeviceId: cfg.settings?.audioDeviceId?.trim() || null,
       hotkeys: {
         ...DEFAULT_SETTINGS.hotkeys,
@@ -359,6 +368,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setThemeMode: (themeMode) => {
     set({ themeMode });
     scheduleSettingsPersist(extractSettings({ ...get(), themeMode }), true);
+  },
+
+  setLanguage: (language) => {
+    const normalized = language.trim() || "system";
+    set({ language: normalized });
+    scheduleSettingsPersist(extractSettings({ ...get(), language: normalized }), true);
   },
 
   setLyricPreferredMode: (lyricPreferredMode) => {

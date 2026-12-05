@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState, createContext, useContext } from "react";
 import { motion, AnimatePresence, PresenceContext, useMotionValue, usePresence, animate } from "framer-motion";
 import { isWindowJustFocused } from "../../utils/windowFocusGrace";
-import { measureQuartzTooltipWidth, PANEL_TOOLTIP_TEXT_MAP } from "../../utils/pillMeasure";
+import { measureQuartzTooltipWidth, getPanelTooltipText } from "../../utils/pillMeasure";
 import {
   computeOrganicRadius,
   evalCubicBezier,
@@ -204,7 +204,7 @@ function computeModalMorphGeometry(
 ): ModalMorphGeometry {
   const tipWidth = customPill
     ? customPill.width
-    : measureQuartzTooltipWidth(PANEL_TOOLTIP_TEXT_MAP[anchorId as "eq" | "library" | "settings"]);
+    : measureQuartzTooltipWidth(getPanelTooltipText(anchorId as "eq" | "library" | "settings"));
   const tipHeight = customPill ? customPill.height : TOOLTIP_HEIGHT;
   const tipRadius = customPill ? customPill.radius : TOOLTIP_RADIUS;
 
@@ -777,7 +777,7 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
       if (finishedParts >= 2) {
         syncExitGeometry(1);
         if (willRestoreTooltip) {
-          onRestoreTooltipInstantRef.current?.(exitAnchorId, PANEL_TOOLTIP_TEXT_MAP[exitAnchorId]);
+          onRestoreTooltipInstantRef.current?.(exitAnchorId, getPanelTooltipText(exitAnchorId));
         }
         safeToRemove();
       }
@@ -1014,7 +1014,7 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
               style={{ y: tipTextYMv, scale: tipTextScaleMv, transformOrigin: "50% 50%" }}
               className="inline-flex items-center h-[16px] leading-[16px]"
             >
-              {Array.from(PANEL_TOOLTIP_TEXT_MAP[id]).map((char, idx) => (
+              {Array.from(getPanelTooltipText(id)).map((char, idx) => (
                 <span key={idx} className="inline-block">
                   {char === " " ? "\u00A0" : char}
                 </span>

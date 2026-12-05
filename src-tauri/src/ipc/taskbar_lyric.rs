@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::{PhysicalPosition, PhysicalSize};
 
 use crate::config::{ConfigManager, SettingsConfig};
+use crate::locale::{BackendLocaleTexts, LocaleTextsState};
 
 const TASKBAR_MIN_SLOT_DP: f64 = 160.0;
 const TASKBAR_RESTORE_SLOT_DP: f64 = 200.0;
@@ -212,11 +213,15 @@ impl Default for LyricWindowState {
     }
 }
 
-/// 系统托盘中与歌词联动的动态菜单项句柄
+/// 系统托盘菜单项句柄（供歌词状态与语言热切换时实时刷新文案）
 #[derive(Clone)]
 pub struct TrayMenuHandles {
     pub toggle_lyric: MenuItem<tauri::Wry>,
     pub toggle_lock: MenuItem<tauri::Wry>,
+    pub prev_track: MenuItem<tauri::Wry>,
+    pub play_pause: MenuItem<tauri::Wry>,
+    pub next_track: MenuItem<tauri::Wry>,
+    pub exit: MenuItem<tauri::Wry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,7 +345,7 @@ struct RuntimeInternal {
     cached_probe: Option<TaskbarSlotProbe>,
     prev_lbutton_down: bool,
     native_drag_press_at: Option<(Instant, i32, i32)>,
-    last_tray_labels: Option<(String, String)>,
+    last_tray_labels: Option<[String; 6]>,
     force_slow_check: bool,
     last_topmost_reassert_at: Instant,
     // 非自动隐藏任务栏模式下连续探测不到可用槽位的次数，用于过滤瞬态 UIA 扰动
@@ -458,6 +463,7 @@ impl RuntimeInternal {
 pub struct LyricWindowManager {
     inner: Arc<Mutex<RuntimeInternal>>,
     tray_handles: Arc<Mutex<Option<TrayMenuHandles>>>,
+    locale_state: Arc<Mutex<Option<LocaleTextsState>>>,
     config_mgr: Arc<Mutex<Option<Arc<ConfigManager>>>>,
     monitor_started: Arc<AtomicBool>,
     monitor_stop: Arc<AtomicBool>,
@@ -476,6 +482,7 @@ impl LyricWindowManager {
         Self {
             inner: Arc::new(Mutex::new(RuntimeInternal::new())),
             tray_handles: Arc::new(Mutex::new(None)),
+            locale_state: Arc::new(Mutex::new(None)),
             config_mgr: Arc::new(Mutex::new(None)),
             monitor_started: Arc::new(AtomicBool::new(false)),
             monitor_stop: Arc::new(AtomicBool::new(false)),
@@ -493,6 +500,20 @@ impl LyricWindowManager {
     /// 绑定配置管理器，用于持久化桌面歌词落位坐标。
     pub fn bind_config_manager(&self, config_mgr: Arc<ConfigManager>) {
         *self.config_mgr.lock() = Some(config_mgr);
+    }
+
+    /// 绑定多语言文案状态，用于实时刷新系统托盘菜单文字。
+    pub fn bind_locale_state(&self, locale_state: LocaleTextsState) {
+        *self.locale_state.lock() = Some(locale_state);
+    }
+
+    /// 语言切换后异步切回主线程刷新全部托盘菜单文案。
+    pub fn refresh_tray_labels(&self, app: &AppHandle) {
+        let mgr = self.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = mgr.inner.lock().state.clone();
+            mgr.apply_tray_labels_on_main_thread(&state);
+        });
     }
 
     fn persist_desktop_pos(&self, pos: Option<(i32, i32)>) {
@@ -800,33 +821,47 @@ impl LyricWindowManager {
     }
 
     fn apply_tray_labels_on_main_thread(&self, state: &LyricWindowState) {
-        let vis_text = if state.visible {
-            "关闭悬浮歌词"
-        } else {
-            "开启悬浮歌词"
-        }
-        .to_string();
-        let lock_text = if state.locked {
-            "解锁悬浮歌词"
-        } else {
-            "锁定悬浮歌词"
-        }
-        .to_string();
+        let texts = self
+            .locale_state
+            .lock()
+            .as_ref()
+            .map(LocaleTextsState::snapshot)
+            .unwrap_or_else(BackendLocaleTexts::default);
+        let tray = texts.tray;
 
-        let next_tuple = (vis_text, lock_text);
+        let next_labels = [
+            if state.visible {
+                tray.hide_lyric
+            } else {
+                tray.show_lyric
+            },
+            if state.locked {
+                tray.unlock_lyric
+            } else {
+                tray.lock_lyric
+            },
+            tray.previous,
+            tray.play_pause,
+            tray.next,
+            tray.exit,
+        ];
         {
             let mut rt = self.inner.lock();
-            if rt.last_tray_labels.as_ref() == Some(&next_tuple) {
+            if rt.last_tray_labels.as_ref() == Some(&next_labels) {
                 return;
             }
-            rt.last_tray_labels = Some(next_tuple.clone());
+            rt.last_tray_labels = Some(next_labels.clone());
         }
 
         // 仅在无 inner 锁时克隆并更新 MenuItem，避免跨锁等待
         let handles_opt = self.tray_handles.lock().clone();
         if let Some(handles) = handles_opt {
-            let _ = handles.toggle_lyric.set_text(&next_tuple.0);
-            let _ = handles.toggle_lock.set_text(&next_tuple.1);
+            let _ = handles.toggle_lyric.set_text(&next_labels[0]);
+            let _ = handles.toggle_lock.set_text(&next_labels[1]);
+            let _ = handles.prev_track.set_text(&next_labels[2]);
+            let _ = handles.play_pause.set_text(&next_labels[3]);
+            let _ = handles.next_track.set_text(&next_labels[4]);
+            let _ = handles.exit.set_text(&next_labels[5]);
         }
     }
 

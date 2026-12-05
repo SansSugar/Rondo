@@ -38,7 +38,7 @@ const rootElement = document.getElementById("root");
 if (rootElement) {
   ReactDOM.createRoot(rootElement).render(
     <React.StrictMode>
-      <ErrorBoundary title="全局应用级渲染异常" isGlobal>
+      <ErrorBoundary isGlobal>
         <App />
       </ErrorBoundary>
     </React.StrictMode>

@@ -24,6 +24,7 @@ import {
   InterludeStateInfo,
 } from "../../utils/lyricUtils";
 import { InterludeCapsule } from "./InterludeCapsule";
+import { localizeTrackMetaField, useTranslation } from "../../i18n";
 
 export interface LyricsStageProps {
   currentTrack: Track | null;
@@ -247,6 +248,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
   const storeLyricsLoading = useLibraryStore((s) => s.isLyricsLoading);
   const isLyricsLoading = propLyricsLoading ?? storeLyricsLoading;
   const switchDirection = useLibraryStore((s) => s.switchDirection);
+  const { t, locale } = useTranslation();
 
   const lyricStructure = useMemo(
     () => analyzeLyricStructure(lyrics, currentTrack, durationMs),
@@ -764,9 +766,16 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     targetYNextInterlude,
   ]);
 
+  const interludeDisplayLabel =
+    interludeState.mode === "intro"
+      ? t("lyrics.interludeIntro")
+      : interludeState.mode === "outro"
+      ? t("lyrics.interludeOutro")
+      : t("lyrics.interludeGap");
+
   const renderInterludeCapsule = () => (
     <InterludeCapsule
-      label={interludeState.label}
+      label={interludeDisplayLabel}
       progress={interludeState.progress}
       remainSec={interludeState.remainSec}
       isPlaying={isPlaying && !suspended}
@@ -859,15 +868,15 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
             >
               <div className="flex flex-col items-center max-w-md">
                 <p className="text-2xl font-serif font-bold text-slate-800 dark:text-[#F1F5F9] tracking-wide mb-2">
-                  {currentTrack.title}
+                  {localizeTrackMetaField(currentTrack.title, "title", locale)}
                 </p>
                 <p className="text-sm text-slate-500 dark:text-[#94A3B8] font-sans mb-6">
-                  {currentTrack.artist} · {currentTrack.album}
+                  {localizeTrackMetaField(currentTrack.artist, "artist", locale)} · {localizeTrackMetaField(currentTrack.album, "album", locale)}
                 </p>
                 {!isLyricsLoading && (
                   <div className="p-4 rounded-2xl bg-white/70 dark:bg-[#131926]/75 border border-white/60 dark:border-white/[0.10] shadow-sm dark:shadow-[0_4px_16px_rgba(0,0,0,0.3)] flex flex-col items-center gap-3">
                     <span className="text-xs text-slate-400 dark:text-[#94A3B8]">
-                      当前歌曲暂无关联歌词文件
+                      {t("lyrics.noLyrics")}
                     </span>
                     {onOpenSettingsLyrics && (
                       <button
@@ -875,7 +884,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                         onClick={onOpenSettingsLyrics}
                         className="quartz-btn-secondary quartz-btn-capsule px-4 py-1.5 text-xs"
                       >
-                        前往「设置 · 歌词与封面」在线匹配歌词
+                        {t("lyrics.goMatchLyrics")}
                       </button>
                     )}
                   </div>

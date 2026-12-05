@@ -29,6 +29,7 @@ import {
   measureLyricTextWidth,
 } from "../utils/lyricWrap";
 import { getStoredIdlePoeticTheme, IdlePoeticTheme } from "../utils/poetryQuotes";
+import { localizeTrackMetaField, useTranslation } from "../i18n";
 import { LyricLine } from "../types/library";
 
 interface ResolvedRenderDisplay {
@@ -286,6 +287,7 @@ export const DesktopLyricWindow: React.FC = () => {
   const taskbarLyricFontSize = useSettingsStore((s) => s.taskbarLyricFontSize);
   const desktopLyricFontSize = useSettingsStore((s) => s.desktopLyricFontSize);
   const applyBackendLyricState = useSettingsStore((s) => s.applyBackendLyricState);
+  const { locale } = useTranslation();
 
   const [winState, setWinState] = useState<LyricWindowState>(DEFAULT_LYRIC_WINDOW_STATE);
   const [isWindowStateReady, setIsWindowStateReady] = useState<boolean>(false);
@@ -293,7 +295,12 @@ export const DesktopLyricWindow: React.FC = () => {
   const [exitWithToolbarDelay, setExitWithToolbarDelay] = useState<number>(0);
   const latestWinStateRef = useRef<LyricWindowState>(DEFAULT_LYRIC_WINDOW_STATE);
   const lastToolbarActiveAtRef = useRef<number>(0);
-  const [idleTheme, setIdleTheme] = useState<IdlePoeticTheme>(getStoredIdlePoeticTheme);
+  const [idleTheme, setIdleTheme] = useState<IdlePoeticTheme>(() =>
+    getStoredIdlePoeticTheme(locale)
+  );
+  useEffect(() => {
+    setIdleTheme(getStoredIdlePoeticTheme(locale));
+  }, [locale]);
   const [ambientHue, setAmbientHue] = useState<number>(DEFAULT_AMBIENT_PALETTE.primaryHue);
   const [ambientSat, setAmbientSat] = useState<number>(DEFAULT_AMBIENT_PALETTE.saturationScale);
   const [lightAccentColor, setLightAccentColor] = useState<string>(
@@ -507,7 +514,11 @@ export const DesktopLyricWindow: React.FC = () => {
   const isTranslationMode = display.base.secondaryIsTranslation;
 
   const fallbackIdleLabel = currentTrack
-    ? `${currentTrack.title}${currentTrack.artist ? ` - ${currentTrack.artist}` : ""}`
+    ? `${localizeTrackMetaField(currentTrack.title, "title", locale)}${
+        currentTrack.artist
+          ? ` - ${localizeTrackMetaField(currentTrack.artist, "artist", locale)}`
+          : ""
+      }`
     : idleTheme.title;
   const fallbackIdleSub = currentTrack ? "" : idleTheme.subtitle;
 

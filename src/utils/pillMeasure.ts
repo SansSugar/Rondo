@@ -42,8 +42,8 @@ export function measureQuartzTooltipWidth(text: string): number {
   return result;
 }
 
-export const PANEL_TOOLTIP_TEXT_MAP = {
-  library: "音乐库",
-  eq: "均衡器",
-  settings: "设置",
-} as const;
+import { translate } from "../i18n";
+
+export function getPanelTooltipText(id: "library" | "eq" | "settings"): string {
+  return translate(`panels.${id}`);
+}

@@ -4,6 +4,7 @@ import { usePlayerStore } from "../../stores/usePlayerStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import { toast } from "../../stores/useToastStore";
 import { SubButtonTooltip } from "./SubButtonTooltip";
+import { useTranslation } from "../../i18n";
 
 interface QuartzPodProps {
   onAdjustLyricOffset?: (deltaMs: number) => void;
@@ -95,6 +96,7 @@ export const QuartzPod: React.FC<QuartzPodProps> = ({
   const cycleAbRepeat = usePlayerStore((s) => s.cycleAbRepeat);
   const currentTrack = useLibraryStore((s) => s.currentTrack);
   const hasTrack = Boolean(currentTrack);
+  const { t } = useTranslation();
 
   const isMarkedA = typeof abState === "object" && abState !== null && "MarkedA" in abState;
   const isActiveLoop = typeof abState === "object" && abState !== null && "ActiveLoop" in abState;
@@ -134,20 +136,20 @@ export const QuartzPod: React.FC<QuartzPodProps> = ({
     (btnId: SubButtonId): string => {
       switch (btnId) {
         case "ab":
-          if (isActiveLoop) return "取消区间循环";
-          if (isMarkedA) return "标记区间终点";
-          return "标记区间起点";
+          if (isActiveLoop) return t("dock.abClear");
+          if (isMarkedA) return t("dock.abSetB");
+          return t("dock.abSetA");
         case "bind-lyric":
-          return "绑定歌词";
+          return t("dock.bindLyric");
         case "bind-cover":
-          return "绑定封面";
+          return t("dock.bindCover");
         case "lyric-prev":
-          return "歌词提前 0.5s";
+          return t("dock.lyricEarlier");
         case "lyric-next":
-          return "歌词延后 0.5s";
+          return t("dock.lyricLater");
       }
     },
-    [isMarkedA, isActiveLoop]
+    [isMarkedA, isActiveLoop, t]
   );
 
   const currentText = hasTrack && activeSubBtn ? getSubButtonText(activeSubBtn) : null;
@@ -220,14 +222,14 @@ export const QuartzPod: React.FC<QuartzPodProps> = ({
       if (!res) return;
       const msg =
         res.action === "copied"
-          ? "歌词已归档至曲库目录并绑定"
+          ? t("dock.lyricBoundCopied")
           : res.action === "renamed"
-          ? "歌词已按歌曲名重命名并绑定"
-          : "已绑定歌词文件";
+          ? t("dock.lyricBoundRenamed")
+          : t("dock.lyricBoundDirect");
       toast.success(msg);
     } catch (err) {
       console.error("绑定歌词失败:", err);
-      toast.error("绑定歌词失败");
+      toast.error(t("dock.lyricBindFailed"));
     } finally {
       isBindingDialogOpenRef.current = false;
     }
@@ -244,14 +246,14 @@ export const QuartzPod: React.FC<QuartzPodProps> = ({
       if (!res) return;
       const msg =
         res.action === "copied"
-          ? "封面已归档至曲库目录并绑定"
+          ? t("dock.coverBoundCopied")
           : res.action === "renamed"
-          ? "封面已按歌曲名重命名并绑定"
-          : "已绑定封面图片";
+          ? t("dock.coverBoundRenamed")
+          : t("dock.coverBoundDirect");
       toast.success(msg);
     } catch (err) {
       console.error("绑定封面失败:", err);
-      toast.error("绑定封面失败");
+      toast.error(t("dock.coverBindFailed"));
     } finally {
       isBindingDialogOpenRef.current = false;
     }

@@ -1098,6 +1098,24 @@
     background: #F1F5F9;
   }
 
+  /* 下拉选择器触发器：保留物理按压缩放手感，抑制点击瞬间背景发灰暗闪 */
+  .quartz-select-trigger:active:not(:disabled) {
+    background: #FFFFFF;
+    box-shadow:
+      0 1px 1.5px rgba(15, 23, 42, 0.045),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-select-trigger[aria-expanded="true"]:not(:disabled) {
+    background: #FFFFFF;
+    color: #0F172A;
+    border-color: rgba(15, 23, 42, 0.22);
+    box-shadow:
+      0 2px 5px -1px rgba(15, 23, 42, 0.075),
+      0 1px 2px rgba(15, 23, 42, 0.035),
+      inset 0 1px 0 #FFFFFF;
+  }
+
   .quartz-btn-secondary:disabled {
     background: rgba(255, 255, 255, 0.78);
     border-color: rgba(15, 23, 42, 0.09);
@@ -1371,6 +1389,22 @@
 
   :root[data-theme="dark"] .quartz-btn-secondary:active:not(:disabled) {
     background: rgba(26, 34, 50, 0.96);
+  }
+
+  :root[data-theme="dark"] .quartz-select-trigger:active:not(:disabled) {
+    background: rgba(42, 53, 75, 0.95);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="dark"] .quartz-select-trigger[aria-expanded="true"]:not(:disabled) {
+    background: rgba(42, 53, 75, 0.96);
+    color: #F8FAFC;
+    border-color: rgba(255, 255, 255, 0.22);
+    box-shadow:
+      0 2px 6px -1px rgba(0, 0, 0, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
   }
 
   :root[data-theme="dark"] .quartz-btn-secondary:disabled {
