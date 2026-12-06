@@ -17,6 +17,7 @@ import {
   getBaseOrderLabel,
   getViewSortState,
   isSortableCategory,
+  matchesTrackSearch,
   sortTracksForView,
 } from "../../utils/trackSort";
 import {
@@ -35,6 +36,7 @@ import {
   setCachedTrackCover,
   hasCachedTrackCover,
   fetchAndCacheTrackCover,
+  toThumbCoverUrl,
 } from "../../utils/coverCache";
 import { useFixedRowVirtualizer } from "../../utils/useFixedRowVirtualizer";
 import { QuartzContextMenu, ContextMenuItem } from "../common/QuartzContextMenu";
@@ -46,6 +48,10 @@ import {
   BatchAddFilterDrawer,
   PickerFilterType,
 } from "./BatchAddTracksPopover";
+
+// 仅在软件运行期内存保留关闭面板前的最后列表与侧边栏滚动位置；面板内切分类或软件彻底重启后重置回顶部
+let sessionLastLibraryView: { key: string; scrollTop: number } | null = null;
+let sessionLibrarySidebarScrollTop = 0;
 
 interface LibraryPanelProps {
   isOpen?: boolean;
@@ -115,12 +121,7 @@ function resolveCollectionHeaderMeta(
   const hasVisibleMatch = (list: Track[]) => {
     if (list.length === 0) return false;
     if (!q) return true;
-    return list.some(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q)
-    );
+    return list.some((t) => matchesTrackSearch(t, q));
   };
 
   if (category === "all") {
@@ -270,11 +271,12 @@ const TrackCoverThumb: React.FC<{
   const [isNearViewport, setIsNearViewport] = useState<boolean>(
     () => isCurrent || hasCachedTrackCover(trackId)
   );
+  const thumbCurrentCoverUrl = isCurrent ? toThumbCoverUrl(currentCoverUrl) : null;
   const [coverUrl, setCoverUrl] = useState<string | null>(() => {
-    if (isCurrent && currentCoverUrl) return currentCoverUrl;
+    if (isCurrent && thumbCurrentCoverUrl) return thumbCurrentCoverUrl;
     return getCachedTrackCover(trackId) ?? null;
   });
-  const effectiveCover = isCurrent && currentCoverUrl ? currentCoverUrl : coverUrl;
+  const effectiveCover = isCurrent && thumbCurrentCoverUrl ? thumbCurrentCoverUrl : coverUrl;
   const [cropResult, setCropResult] = useState<CoverCropResult>(() => {
     return getCachedCoverCrop(effectiveCover, 1.0) ?? DEFAULT_COVER_CROP;
   });
@@ -304,9 +306,9 @@ const TrackCoverThumb: React.FC<{
   }, [isNearViewport, isCurrent, trackId]);
 
   useEffect(() => {
-    if (isCurrent && currentCoverUrl) {
-      setCachedTrackCover(trackId, currentCoverUrl);
-      setCoverUrl(currentCoverUrl);
+    if (isCurrent && thumbCurrentCoverUrl) {
+      setCachedTrackCover(trackId, thumbCurrentCoverUrl);
+      setCoverUrl(thumbCurrentCoverUrl);
       return;
     }
 
@@ -327,7 +329,7 @@ const TrackCoverThumb: React.FC<{
     return () => {
       isMounted = false;
     };
-  }, [trackId, isCurrent, currentCoverUrl, isNearViewport]);
+  }, [trackId, isCurrent, thumbCurrentCoverUrl, isNearViewport]);
 
   useEffect(() => {
     if (!effectiveCover) {
@@ -403,8 +405,9 @@ function resolveCachedTrackCover(
   currentCoverUrl?: string | null
 ): string | null | undefined {
   if (currentTrackId === trackId && currentCoverUrl) {
-    setCachedTrackCover(trackId, currentCoverUrl);
-    return currentCoverUrl;
+    const thumbUrl = toThumbCoverUrl(currentCoverUrl);
+    setCachedTrackCover(trackId, thumbUrl);
+    return thumbUrl;
   }
   return getCachedTrackCover(trackId);
 }
@@ -1162,11 +1165,19 @@ const LibrarySidebar: React.FC<{
   const createInputRef = useRef<HTMLInputElement>(null);
 
   const itemBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const hasMeasuredRef = useRef(false);
   const indicatorY = useMotionValue(0);
   const indicatorHeight = useMotionValue(34);
   const activeAnimRef = useRef<{ stop: () => void } | null>(null);
   const [indicatorVisible, setIndicatorVisible] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = sidebarScrollRef.current;
+    if (el && sessionLibrarySidebarScrollTop > 0) {
+      el.scrollTop = sessionLibrarySidebarScrollTop;
+    }
+  }, []);
 
   const registerNavRef = useCallback(
     (key: string) => (node: HTMLButtonElement | null) => {
@@ -1248,7 +1259,13 @@ const LibrarySidebar: React.FC<{
       style={{ background: "var(--quartz-sidebar-bg)" }}
       className="w-48 border-r border-slate-900/[0.085] dark:border-white/[0.085] shadow-[inset_-1px_0_0_rgba(255,255,255,0.75)] dark:shadow-[inset_-1px_0_0_rgba(255,255,255,0.06)] flex flex-col pt-3 px-3.5 pb-3.5 shrink-0"
     >
-      <div className="flex-1 overflow-y-auto custom-scrollbar pr-0.5">
+      <div
+        ref={sidebarScrollRef}
+        onScroll={(e) => {
+          sessionLibrarySidebarScrollTop = e.currentTarget.scrollTop;
+        }}
+        className="flex-1 overflow-y-auto custom-scrollbar pr-0.5"
+      >
         <div className="relative flex flex-col gap-1">
           {/* 单常驻 GPU 激活底板：基于 offsetTop 纯位移驱动，高频连点时不触发节点重建与 FLIP 测量 */}
           <motion.div
@@ -1650,6 +1667,7 @@ const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(({
     top: `${topPx}px`,
     left: 0,
     right: 0,
+    contain: "layout style paint",
     ...(isBatchSelected
       ? { background: isDark ? "rgba(255, 255, 255, 0.06)" : "rgba(15, 23, 42, 0.045)" }
       : undefined),
@@ -2523,12 +2541,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       return sortedSourceTracks;
     }
     const q = searchQuery.toLowerCase();
-    return sortedSourceTracks.filter((track) => {
-      const matchTitle = track.title.toLowerCase().includes(q);
-      const matchArtist = track.artist.toLowerCase().includes(q);
-      const matchAlbum = track.album.toLowerCase().includes(q);
-      return matchTitle || matchArtist || matchAlbum;
-    });
+    return sortedSourceTracks.filter((track) => matchesTrackSearch(track, q));
   }, [sortedSourceTracks, searchQuery]);
 
   const headerViewMeta = useMemo(
@@ -2548,17 +2561,30 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
 
   const visualHeaderMeta = useMemo(
     () =>
-      resolveCollectionHeaderMeta(
-        visualCategory,
-        tracks,
-        playlists,
-        playbackQueue,
-        recentTracks,
-        playlistTracksMap,
-        searchQuery,
-        locale
-      ),
-    [visualCategory, tracks, playlists, playbackQueue, recentTracks, playlistTracksMap, searchQuery, locale]
+      visualCategory === activeCategory
+        ? headerViewMeta
+        : resolveCollectionHeaderMeta(
+            visualCategory,
+            tracks,
+            playlists,
+            playbackQueue,
+            recentTracks,
+            playlistTracksMap,
+            searchQuery,
+            locale
+          ),
+    [
+      visualCategory,
+      activeCategory,
+      headerViewMeta,
+      tracks,
+      playlists,
+      playbackQueue,
+      recentTracks,
+      playlistTracksMap,
+      searchQuery,
+      locale,
+    ]
   );
 
   const existingTrackIds = useMemo(
@@ -2602,13 +2628,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     if (!pickerSearch.trim()) return baseList;
 
     const q = pickerSearch.toLowerCase();
-    return baseList.filter((track) => {
-      return (
-        track.title.toLowerCase().includes(q) ||
-        track.artist.toLowerCase().includes(q) ||
-        track.album.toLowerCase().includes(q)
-      );
-    });
+    return baseList.filter((track) => matchesTrackSearch(track, q));
   }, [
     pickerFilterType,
     unaddedTracks,
@@ -2657,12 +2677,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       }
       if (!pickerSearch.trim()) return baseList.length > 0;
       const q = pickerSearch.toLowerCase();
-      return baseList.some(
-        (t) =>
-          t.title.toLowerCase().includes(q) ||
-          t.artist.toLowerCase().includes(q) ||
-          t.album.toLowerCase().includes(q)
-      );
+      return baseList.some((t) => matchesTrackSearch(t, q));
     },
     [unaddedTracks, unaddedFavorites, playlistTracksMap, existingTrackIds, pickerSearch]
   );
@@ -3203,6 +3218,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         recoverCollectionToRest(0.12);
         return;
       }
+      sessionLastLibraryView = null;
       if (normalListScrollRef.current) {
         normalListScrollRef.current.scrollTop = 0;
       }
@@ -3240,6 +3256,19 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     listBodyOpacityMv,
     tableHeaderOpacityMv,
   ]);
+  const prevScrollCategoryRef = useRef<string>(activeCategory);
+  useLayoutEffect(() => {
+    if (prevScrollCategoryRef.current !== activeCategory) {
+      prevScrollCategoryRef.current = activeCategory;
+      sessionLastLibraryView = null;
+    }
+  }, [activeCategory]);
+
+  const resolveLibraryScrollTop = useCallback((viewKey?: string) => {
+    if (!viewKey || !viewKey.startsWith("normal-")) return 0;
+    return sessionLastLibraryView?.key === viewKey ? sessionLastLibraryView.scrollTop : 0;
+  }, []);
+
   const {
     startIndex: virtualStartIndex,
     endIndex: virtualEndIndex,
@@ -3249,7 +3278,13 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       ? filteredTracks.length
       : 0,
     normalListScrollRef,
-    { rowHeight: 44, gap: 4, overscan: 6, resetKey: bodyViewKey }
+    {
+      rowHeight: 44,
+      gap: 4,
+      overscan: 6,
+      resetKey: bodyViewKey,
+      getInitialScrollTop: resolveLibraryScrollTop,
+    }
   );
 
   const handleSaveRename = async () => {
@@ -4011,8 +4046,15 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     [currentTrack?.id, togglePlay, playFromCurrentView]
   );
 
-  const handleRowClick = useCallback(
-    (e: React.MouseEvent, track: Track) => {
+  const rowActionsRef = useRef({
+    onRowClick: (_e: React.MouseEvent, _track: Track) => {},
+    onRowDoubleClick: (_track: Track) => {},
+    onRowContextMenu: (_e: React.MouseEvent, _track: Track) => {},
+    onToggleCurrentTrack: (_e: React.MouseEvent) => {},
+    onSingleClickPlay: (_e: React.MouseEvent, _track: Track) => {},
+  });
+  rowActionsRef.current = {
+    onRowClick: (e: React.MouseEvent, track: Track) => {
       if (isBatchSelectMode) {
         handleToggleTrackSelection(track.id, e.shiftKey);
       } else if (e.ctrlKey || e.metaKey) {
@@ -4026,17 +4068,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         playFromCurrentView(track);
       }
     },
-    [
-      isBatchSelectMode,
-      currentTrack?.id,
-      togglePlay,
-      playFromCurrentView,
-      handleToggleTrackSelection,
-    ]
-  );
-
-  const handleRowDoubleClick = useCallback(
-    (track: Track) => {
+    onRowDoubleClick: (track: Track) => {
       if (performance.now() <= suppressNextDblClickUntilRef.current) {
         suppressNextDblClickUntilRef.current = 0;
         return;
@@ -4051,30 +4083,37 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         }
       }
     },
-    [isBatchSelectMode, currentTrack?.id, togglePlay, onClose, handleDoubleClickTrack]
-  );
-
-  const handleRowContextMenu = useCallback(
-    (e: React.MouseEvent, track: Track) => {
+    onRowContextMenu: (e: React.MouseEvent, track: Track) => {
       handleContextMenuTrack(e, track);
     },
-    [handleContextMenuTrack]
-  );
-
-  const handleToggleCurrentTrack = useCallback(
-    (e: React.MouseEvent) => {
+    onToggleCurrentTrack: (e: React.MouseEvent) => {
       e.stopPropagation();
       togglePlay();
     },
-    [togglePlay]
-  );
-
-  const handleSingleClickPlayMemo = useCallback(
-    (e: React.MouseEvent, track: Track) => {
+    onSingleClickPlay: (e: React.MouseEvent, track: Track) => {
       handleSingleClickPlay(e, track);
     },
-    [handleSingleClickPlay]
-  );
+  };
+
+  const handleRowClick = useCallback((e: React.MouseEvent, track: Track) => {
+    rowActionsRef.current.onRowClick(e, track);
+  }, []);
+
+  const handleRowDoubleClick = useCallback((track: Track) => {
+    rowActionsRef.current.onRowDoubleClick(track);
+  }, []);
+
+  const handleRowContextMenu = useCallback((e: React.MouseEvent, track: Track) => {
+    rowActionsRef.current.onRowContextMenu(e, track);
+  }, []);
+
+  const handleToggleCurrentTrack = useCallback((e: React.MouseEvent) => {
+    rowActionsRef.current.onToggleCurrentTrack(e);
+  }, []);
+
+  const handleSingleClickPlayMemo = useCallback((e: React.MouseEvent, track: Track) => {
+    rowActionsRef.current.onSingleClickPlay(e, track);
+  }, []);
 
   const renderCandidateCoverThumb = useCallback(
     (id: number) => (
@@ -4146,6 +4185,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           recoverCollectionToRest(0.12);
           return;
         }
+        sessionLastLibraryView = null;
         if (normalListScrollRef.current) {
           normalListScrollRef.current.scrollTop = 0;
         }
@@ -4936,6 +4976,20 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     >
                       <div
                         ref={normalListScrollRef}
+                        onScroll={(e) => {
+                          if (
+                            !isShowingCandidateView &&
+                            !showFullEmptyOverlay &&
+                            filteredTracks.length > 0 &&
+                            collectionPhaseRef.current !== "exiting" &&
+                            bodyViewKey.startsWith("normal-")
+                          ) {
+                            sessionLastLibraryView = {
+                              key: bodyViewKey,
+                              scrollTop: e.currentTarget.scrollTop,
+                            };
+                          }
+                        }}
                         style={
                           isShowingCandidateView && effectiveCandidates.length === 0
                             ? undefined
@@ -5013,8 +5067,8 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                                   index={idx}
                                   topPx={idx * 48}
                                   isCurrent={isCurrent}
-                                  isPlaying={isPlaying}
-                                  currentCoverUrl={currentCoverUrl}
+                                  isPlaying={isCurrent && isPlaying}
+                                  currentCoverUrl={isCurrent ? currentCoverUrl : null}
                                   isContextActive={isContextActive}
                                   isBatchSelectMode={isBatchSelectMode}
                                   isBatchSelected={isBatchSelected}

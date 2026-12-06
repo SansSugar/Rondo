@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
@@ -10,8 +11,10 @@ use crate::library::models::Track;
 
 const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &["flac", "wav", "mp3", "ogg"];
 
-fn is_supported_audio_ext(ext: &str) -> bool {
-    SUPPORTED_AUDIO_EXTENSIONS.contains(&ext)
+fn is_supported_audio_ext_ignore_case(ext: &str) -> bool {
+    SUPPORTED_AUDIO_EXTENSIONS
+        .iter()
+        .any(|&supported| ext.eq_ignore_ascii_case(supported))
 }
 
 struct CachedAudioFileMeta {
@@ -127,19 +130,29 @@ fn build_single_tracks_parallel(audio_paths: &[PathBuf]) -> Vec<Track> {
     let worker_count = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)
-        .clamp(1, 6)
+        .clamp(2, 12)
         .min(audio_paths.len());
-    let chunk_size = audio_paths.len().div_ceil(worker_count);
+    let next_idx = AtomicUsize::new(0);
+    let batch_size = if audio_paths.len() >= 64 { 16 } else { 4 };
 
     std::thread::scope(|scope| {
-        let handles: Vec<_> = audio_paths
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .filter_map(|p| build_single_audio_track(p))
-                        .collect::<Vec<_>>()
+        let handles: Vec<_> = (0..worker_count)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let start = next_idx.fetch_add(batch_size, Ordering::Relaxed);
+                        if start >= audio_paths.len() {
+                            break;
+                        }
+                        let end = (start + batch_size).min(audio_paths.len());
+                        for p in &audio_paths[start..end] {
+                            if let Some(track) = build_single_audio_track(p) {
+                                local.push(track);
+                            }
+                        }
+                    }
+                    local
                 })
             })
             .collect();
@@ -202,16 +215,14 @@ pub fn scan_directory(dir_path: &Path, db: &LibraryDatabase) -> usize {
         .into_iter()
         .filter_map(|e| e.ok())
     {
-        let path = entry.path();
-        if !path.is_file() {
+        if !entry.file_type().is_file() {
             continue;
         }
-
-        if let Some(ext_os) = path.extension() {
-            let ext = ext_os.to_string_lossy().to_lowercase();
-            if ext == "cue" {
+        let path = entry.path();
+        if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+            if ext.eq_ignore_ascii_case("cue") {
                 cue_files.push(path.to_path_buf());
-            } else if is_supported_audio_ext(&ext) {
+            } else if is_supported_audio_ext_ignore_case(ext) {
                 audio_files.push(path.to_path_buf());
             }
         }
@@ -268,19 +279,6 @@ fn normalize_path_key(path: &str) -> String {
     stripped.replace('\\', "/").to_lowercase()
 }
 
-fn is_path_under_folder(file_path: &str, folder_path: &Path) -> bool {
-    let norm_file = normalize_path_key(file_path);
-    let mut norm_folder = normalize_path_key(&folder_path.to_string_lossy());
-    while norm_folder.ends_with('/') {
-        norm_folder.pop();
-    }
-    if norm_folder.is_empty() {
-        return false;
-    }
-    let prefix = format!("{norm_folder}/");
-    norm_file.starts_with(&prefix)
-}
-
 fn read_file_size_and_mtime(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let size = meta.len();
@@ -332,6 +330,7 @@ pub fn sync_monitored_folders_on_startup(db: &LibraryDatabase) -> StartupScanSum
     let mut expected_cue_indices: HashMap<String, HashSet<u32>> = HashMap::new();
     let mut visited_cue_keys: HashSet<String> = HashSet::new();
     let mut visited_audio_keys: HashSet<String> = HashSet::new();
+    let mut discovered_audio_keys: HashSet<String> = HashSet::new();
     let mut pending_upsert_tracks: Vec<Track> = Vec::new();
     let mut pending_audio_paths: Vec<PathBuf> = Vec::new();
 
@@ -345,15 +344,15 @@ pub fn sync_monitored_folders_on_startup(db: &LibraryDatabase) -> StartupScanSum
             .into_iter()
             .filter_map(|e| e.ok())
         {
-            let path = entry.path();
-            if !path.is_file() {
+            if !entry.file_type().is_file() {
                 continue;
             }
-            if let Some(ext_os) = path.extension() {
-                let ext = ext_os.to_string_lossy().to_lowercase();
-                if ext == "cue" {
+            let path = entry.path();
+            if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                if ext.eq_ignore_ascii_case("cue") {
                     cue_files.push(path.to_path_buf());
-                } else if is_supported_audio_ext(&ext) {
+                } else if is_supported_audio_ext_ignore_case(ext) {
+                    discovered_audio_keys.insert(normalize_path_key(&path.to_string_lossy()));
                     audio_files.push(path.to_path_buf());
                 }
             }
@@ -363,6 +362,31 @@ pub fn sync_monitored_folders_on_startup(db: &LibraryDatabase) -> StartupScanSum
             let cue_key = normalize_path_key(&cue_path.to_string_lossy());
             if !visited_cue_keys.insert(cue_key.clone()) {
                 continue;
+            }
+
+            // 未变更的 CUE 专辑仅校验 .cue 与全部底包文件 stat 后直接短路，避免冷启动重开数百 MB 整轨文件
+            let cue_stat = read_file_size_and_mtime(cue_path);
+            if let (Some((_, cue_mtime)), Some(rows)) = (cue_stat, existing_cue_tracks.get(&cue_key))
+            {
+                if !rows.is_empty() && rows.iter().all(|r| r.updated_at >= cue_mtime) {
+                    let mut audio_stat_cache: HashMap<String, Option<(u64, u64)>> = HashMap::new();
+                    let all_audio_unchanged = rows.iter().all(|r| {
+                        let audio_key = normalize_path_key(&r.file_path);
+                        let disk_stat = *audio_stat_cache
+                            .entry(audio_key)
+                            .or_insert_with(|| read_file_size_and_mtime(Path::new(&r.file_path)));
+                        disk_stat == Some((r.file_size, r.mtime))
+                    });
+                    if all_audio_unchanged {
+                        let mut indices: HashSet<u32> = HashSet::with_capacity(rows.len());
+                        for r in rows {
+                            indices.insert(r.cue_index.unwrap_or(0));
+                            cue_referenced_audio_keys.insert(normalize_path_key(&r.file_path));
+                        }
+                        expected_cue_indices.insert(cue_key.clone(), indices);
+                        continue;
+                    }
+                }
             }
 
             let Some((audio_paths, mut cue_tracks)) = build_cue_sheet_tracks(cue_path) else {
@@ -378,7 +402,7 @@ pub fn sync_monitored_folders_on_startup(db: &LibraryDatabase) -> StartupScanSum
                 cue_referenced_audio_keys.insert(normalize_path_key(&audio_path.to_string_lossy()));
             }
 
-            let cue_mtime = read_file_size_and_mtime(cue_path).map(|(_, m)| m).unwrap_or(0);
+            let cue_mtime = cue_stat.map(|(_, m)| m).unwrap_or(0);
             let is_unchanged = existing_cue_tracks
                 .get(&cue_key)
                 .map(|rows| {
@@ -439,20 +463,38 @@ pub fn sync_monitored_folders_on_startup(db: &LibraryDatabase) -> StartupScanSum
         }
     }
 
+    let accessible_folder_prefixes: Vec<String> = accessible_folders
+        .iter()
+        .filter_map(|f| {
+            let mut norm = normalize_path_key(&f.path);
+            while norm.ends_with('/') {
+                norm.pop();
+            }
+            if norm.is_empty() {
+                None
+            } else {
+                Some(format!("{norm}/"))
+            }
+        })
+        .collect();
+
     // 清理隶属当前可访问监控目录、但磁盘文件已移除或被新 CUE 分轨替代的旧曲目记录
     let mut removed_ids: Vec<i64> = Vec::new();
     for t in &existing_tracks {
-        let under_accessible = accessible_folders
+        let file_key = normalize_path_key(&t.file_path);
+        let under_accessible = accessible_folder_prefixes
             .iter()
-            .any(|f| is_path_under_folder(&t.file_path, Path::new(&f.path)));
+            .any(|prefix| file_key.starts_with(prefix));
         if !under_accessible {
             continue;
         }
 
         if let Some(ref cue_path) = t.cue_sheet_path {
             let cue_key = normalize_path_key(cue_path);
-            let missing_file =
-                !Path::new(cue_path).is_file() || !Path::new(&t.file_path).is_file();
+            let cue_exists = visited_cue_keys.contains(&cue_key) || Path::new(cue_path).is_file();
+            let audio_exists =
+                discovered_audio_keys.contains(&file_key) || Path::new(&t.file_path).is_file();
+            let missing_file = !cue_exists || !audio_exists;
             let trimmed_by_cue = expected_cue_indices
                 .get(&cue_key)
                 .is_some_and(|set| !set.contains(&t.cue_index.unwrap_or(0)));
@@ -460,10 +502,11 @@ pub fn sync_monitored_folders_on_startup(db: &LibraryDatabase) -> StartupScanSum
                 removed_ids.push(t.id);
             }
         } else {
-            let audio_key = normalize_path_key(&t.file_path);
-            let missing_file = !Path::new(&t.file_path).is_file();
+            let audio_exists =
+                discovered_audio_keys.contains(&file_key) || Path::new(&t.file_path).is_file();
+            let missing_file = !audio_exists;
             let superseded_by_cue =
-                t.cue_index.unwrap_or(0) == 0 && cue_referenced_audio_keys.contains(&audio_key);
+                t.cue_index.unwrap_or(0) == 0 && cue_referenced_audio_keys.contains(&file_key);
             if missing_file || superseded_by_cue {
                 removed_ids.push(t.id);
             }
@@ -513,7 +556,7 @@ pub fn extract_audio_paths_from_args(args: &[String], cwd: Option<&Path>) -> Vec
             continue;
         };
 
-        if ext != "cue" && !is_supported_audio_ext(&ext) {
+        if ext != "cue" && !is_supported_audio_ext_ignore_case(&ext) {
             continue;
         }
 
@@ -727,6 +770,47 @@ mod tests {
         assert_eq!(all[0].cue_index, Some(3));
         assert_eq!(all[1].track_number, Some(5));
         assert_eq!(all[1].cue_index, Some(5));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_sync_monitored_folders_cue_shortcut_and_cleanup() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_dir = std::env::temp_dir().join(format!("rondo_cue_shortcut_{nanos}"));
+        let music_dir = tmp_dir.join("album");
+        std::fs::create_dir_all(&music_dir).unwrap();
+
+        let db = LibraryDatabase::new(tmp_dir.join("library.db")).unwrap();
+        db.add_monitored_folder(&music_dir.to_string_lossy()).unwrap();
+
+        let wav_path = music_dir.join("Album.wav");
+        let cue_path = music_dir.join("Album.cue");
+        write_minimal_wav(&wav_path);
+        std::fs::write(
+            &cue_path,
+            "TITLE \"Live\"\nPERFORMER \"Band\"\nFILE \"Album.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:01:00\n",
+        )
+        .unwrap();
+
+        assert_eq!(scan_directory(&music_dir, &db), 2);
+
+        // 二次无变动启动扫描应走 CUE 短路且不误删任何分轨
+        let summary = sync_monitored_folders_on_startup(&db);
+        assert_eq!(summary, StartupScanSummary::default());
+        assert_eq!(db.get_all_tracks().unwrap().len(), 2);
+
+        // 删除 .cue 后启动扫描应清理全部分轨并重扫底包整轨
+        std::fs::remove_file(&cue_path).unwrap();
+        let summary_after_del_cue = sync_monitored_folders_on_startup(&db);
+        assert_eq!(summary_after_del_cue.removed, 2);
+        assert_eq!(summary_after_del_cue.added_or_updated, 1);
+        let remain = db.get_all_tracks().unwrap();
+        assert_eq!(remain.len(), 1);
+        assert!(remain[0].cue_sheet_path.is_none());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

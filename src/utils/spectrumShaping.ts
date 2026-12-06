@@ -52,7 +52,7 @@ export function shapeOrderedSpectrum(
  * 避免跳点采样丢失中间窄带能量，同时抑制纯峰值毛刺。
  */
 export function poolSpectrumRange(
-  rawSpectrum: number[],
+  rawSpectrum: ArrayLike<number>,
   maxRawCount: number,
   targetCount: number,
   out: Float32Array

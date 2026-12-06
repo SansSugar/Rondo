@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::library::db::LibraryDatabase;
+use crate::library::load_thumb_cover_bytes_for_track;
 use crate::library::metadata::read_embedded_cover;
 use crate::library::models::Track;
 
@@ -135,6 +137,27 @@ fn read_cover_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+fn load_folder_sidecar_cover_bytes(audio_path: &Path) -> Option<Vec<u8>> {
+    let parent = audio_path.parent()?;
+    const SIDE_CAR_COVERS: &[&str] = &[
+        "cover.jpg",
+        "cover.jpeg",
+        "cover.png",
+        "folder.jpg",
+        "folder.jpeg",
+        "folder.png",
+        "front.jpg",
+        "front.png",
+    ];
+    for name in SIDE_CAR_COVERS {
+        let candidate = parent.join(name);
+        if let Some(bytes) = read_cover_file_bounded(&candidate, MAX_SMTC_COVER_BYTES) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
 fn load_cover_bytes_for_smtc(
     audio_path: &Path,
     custom_cover_path: Option<&Path>,
@@ -155,24 +178,7 @@ fn load_cover_bytes_for_smtc(
             return Some(bytes);
         }
     }
-    let parent = audio_path.parent()?;
-    const SIDE_CAR_COVERS: &[&str] = &[
-        "cover.jpg",
-        "cover.jpeg",
-        "cover.png",
-        "folder.jpg",
-        "folder.jpeg",
-        "folder.png",
-        "front.jpg",
-        "front.png",
-    ];
-    for name in SIDE_CAR_COVERS {
-        let candidate = parent.join(name);
-        if let Some(bytes) = read_cover_file_bounded(&candidate, MAX_SMTC_COVER_BYTES) {
-            return Some(bytes);
-        }
-    }
-    None
+    load_folder_sidecar_cover_bytes(audio_path)
 }
 
 #[cfg(target_os = "windows")]
@@ -229,6 +235,7 @@ mod imp {
 
     enum SmtcCmd {
         UpdateMetadata {
+            track_id: Option<i64>,
             title: String,
             artist: String,
             album: String,
@@ -246,19 +253,28 @@ mod imp {
         Shutdown,
     }
 
+    #[derive(Default)]
+    struct IntegrationRuntime {
+        taskbar: TaskbarThrottleState,
+        last_smtc_status: Option<(bool, bool)>,
+        last_smtc_timeline_at: Option<Instant>,
+    }
+
     pub struct WindowsIntegrationManager {
         app: AppHandle,
         main_hwnd: isize,
         main_thread_id: u32,
-        taskbar_state: Mutex<TaskbarThrottleState>,
+        runtime: Mutex<IntegrationRuntime>,
         smtc_tx: Mutex<Option<Sender<SmtcCmd>>>,
         smtc_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-        last_smtc_status: Mutex<Option<(bool, bool)>>,
-        last_smtc_timeline_at: Mutex<Option<Instant>>,
     }
 
     impl WindowsIntegrationManager {
-        pub fn new(app: AppHandle) -> Arc<Self> {
+        pub fn new(
+            app: AppHandle,
+            db: Arc<LibraryDatabase>,
+            covers_cache_dir: PathBuf,
+        ) -> Arc<Self> {
             let main_hwnd_val = app
                 .get_webview_window("main")
                 .and_then(|w| w.hwnd().ok())
@@ -274,7 +290,7 @@ mod imp {
                     std::thread::Builder::new()
                         .name("rondo-smtc-worker".to_string())
                         .spawn(move || {
-                            run_smtc_worker(app_for_smtc, main_hwnd_val, rx);
+                            run_smtc_worker(app_for_smtc, main_hwnd_val, db, covers_cache_dir, rx);
                         })
                         .expect("failed to spawn SMTC worker thread"),
                 )
@@ -286,11 +302,9 @@ mod imp {
                 app,
                 main_hwnd: main_hwnd_val,
                 main_thread_id,
-                taskbar_state: Mutex::new(TaskbarThrottleState::default()),
+                runtime: Mutex::new(IntegrationRuntime::default()),
                 smtc_tx: Mutex::new(if main_hwnd_val != 0 { Some(tx) } else { None }),
                 smtc_thread: Mutex::new(handle),
-                last_smtc_status: Mutex::new(None),
-                last_smtc_timeline_at: Mutex::new(None),
             });
 
             if main_hwnd_val != 0 {
@@ -314,11 +328,11 @@ mod imp {
                 .unwrap_or(false);
 
             if !is_visible {
-                let mut st = self.taskbar_state.lock();
-                st.latest_mode = mode;
-                st.latest_pos_ms = pos_ms;
-                st.latest_dur_ms = dur_ms;
-                st.dirty_while_hidden = true;
+                let mut rt = self.runtime.lock();
+                rt.taskbar.latest_mode = mode;
+                rt.taskbar.latest_pos_ms = pos_ms;
+                rt.taskbar.latest_dur_ms = dur_ms;
+                rt.taskbar.dirty_while_hidden = true;
                 return;
             }
 
@@ -326,28 +340,6 @@ mod imp {
             let _ = self.app.run_on_main_thread(move || {
                 apply_taskbar_progress_on_main_thread(&app_clone, mode, pos_ms, dur_ms);
             });
-        }
-
-        fn update_taskbar(&self, is_playing: bool, has_track: bool, pos_ms: u32, dur_ms: u32, force: bool) {
-            let mode = TaskbarThrottleState::compute_mode(is_playing, has_track);
-            let should_send = {
-                let mut st = self.taskbar_state.lock();
-                st.should_dispatch(mode, pos_ms, dur_ms, Instant::now(), force)
-            };
-            if should_send {
-                self.dispatch_taskbar_update(mode, pos_ms, dur_ms);
-            }
-        }
-
-        fn send_smtc_status_if_changed(&self, is_playing: bool, has_track: bool, force: bool) {
-            let mut last = self.last_smtc_status.lock();
-            if force || *last != Some((is_playing, has_track)) {
-                *last = Some((is_playing, has_track));
-                self.send_smtc(SmtcCmd::UpdatePlaybackStatus {
-                    is_playing,
-                    has_track,
-                });
-            }
         }
 
         fn resolve_media_texts(&self) -> crate::locale::MediaLocaleTexts {
@@ -376,6 +368,7 @@ mod imp {
         ) {
             let media = self.resolve_media_texts();
             self.send_smtc(SmtcCmd::UpdateMetadata {
+                track_id: Some(track.id),
                 title: Self::localize_meta_field(
                     &track.title,
                     &["未知歌曲", "Unknown Track"],
@@ -394,13 +387,25 @@ mod imp {
                 file_path: Some(PathBuf::from(&track.file_path)),
                 custom_cover_path,
             });
-            self.send_smtc_status_if_changed(is_playing, true, true);
-            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
+            let mode = TaskbarThrottleState::compute_mode(is_playing, true);
+            let now = Instant::now();
+            let should_dispatch_taskbar = {
+                let mut rt = self.runtime.lock();
+                rt.last_smtc_status = Some((is_playing, true));
+                rt.last_smtc_timeline_at = Some(now);
+                rt.taskbar.should_dispatch(mode, position_ms, duration_ms, now, true)
+            };
+            self.send_smtc(SmtcCmd::UpdatePlaybackStatus {
+                is_playing,
+                has_track: true,
+            });
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
             });
-            self.update_taskbar(is_playing, true, position_ms, duration_ms, true);
+            if should_dispatch_taskbar {
+                self.dispatch_taskbar_update(mode, position_ms, duration_ms);
+            }
         }
 
         pub fn on_raw_track_changed(
@@ -417,24 +422,38 @@ mod imp {
                 .unwrap_or(&media.unknown_track)
                 .to_string();
             self.send_smtc(SmtcCmd::UpdateMetadata {
+                track_id: None,
                 title,
                 artist: media.unknown_artist,
                 album: media.unknown_album,
                 file_path: Some(PathBuf::from(file_path)),
                 custom_cover_path: None,
             });
-            self.send_smtc_status_if_changed(is_playing, true, true);
-            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
+            let mode = TaskbarThrottleState::compute_mode(is_playing, true);
+            let now = Instant::now();
+            let should_dispatch_taskbar = {
+                let mut rt = self.runtime.lock();
+                rt.last_smtc_status = Some((is_playing, true));
+                rt.last_smtc_timeline_at = Some(now);
+                rt.taskbar.should_dispatch(mode, position_ms, duration_ms, now, true)
+            };
+            self.send_smtc(SmtcCmd::UpdatePlaybackStatus {
+                is_playing,
+                has_track: true,
+            });
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
             });
-            self.update_taskbar(is_playing, true, position_ms, duration_ms, true);
+            if should_dispatch_taskbar {
+                self.dispatch_taskbar_update(mode, position_ms, duration_ms);
+            }
         }
 
         pub fn on_cover_updated(&self, track: &Track, custom_cover_path: Option<PathBuf>) {
             let media = self.resolve_media_texts();
             self.send_smtc(SmtcCmd::UpdateMetadata {
+                track_id: Some(track.id),
                 title: Self::localize_meta_field(
                     &track.title,
                     &["未知歌曲", "Unknown Track"],
@@ -462,13 +481,25 @@ mod imp {
             position_ms: u32,
             duration_ms: u32,
         ) {
-            self.send_smtc_status_if_changed(is_playing, has_track, true);
-            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
+            let mode = TaskbarThrottleState::compute_mode(is_playing, has_track);
+            let now = Instant::now();
+            let should_dispatch_taskbar = {
+                let mut rt = self.runtime.lock();
+                rt.last_smtc_status = Some((is_playing, has_track));
+                rt.last_smtc_timeline_at = Some(now);
+                rt.taskbar.should_dispatch(mode, position_ms, duration_ms, now, true)
+            };
+            self.send_smtc(SmtcCmd::UpdatePlaybackStatus {
+                is_playing,
+                has_track,
+            });
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
             });
-            self.update_taskbar(is_playing, has_track, position_ms, duration_ms, true);
+            if should_dispatch_taskbar {
+                self.dispatch_taskbar_update(mode, position_ms, duration_ms);
+            }
         }
 
         pub fn on_seek(
@@ -478,12 +509,20 @@ mod imp {
             position_ms: u32,
             duration_ms: u32,
         ) {
-            *self.last_smtc_timeline_at.lock() = Some(Instant::now());
+            let mode = TaskbarThrottleState::compute_mode(is_playing, has_track);
+            let now = Instant::now();
+            let should_dispatch_taskbar = {
+                let mut rt = self.runtime.lock();
+                rt.last_smtc_timeline_at = Some(now);
+                rt.taskbar.should_dispatch(mode, position_ms, duration_ms, now, true)
+            };
             self.send_smtc(SmtcCmd::UpdateTimeline {
                 position_ms,
                 duration_ms,
             });
-            self.update_taskbar(is_playing, has_track, position_ms, duration_ms, true);
+            if should_dispatch_taskbar {
+                self.dispatch_taskbar_update(mode, position_ms, duration_ms);
+            }
         }
 
         pub fn on_realtime_tick(
@@ -493,31 +532,56 @@ mod imp {
             position_ms: u32,
             duration_ms: u32,
         ) {
-            self.update_taskbar(is_playing, has_track, position_ms, duration_ms, false);
-            self.send_smtc_status_if_changed(is_playing, has_track, false);
+            let mode = TaskbarThrottleState::compute_mode(is_playing, has_track);
+            let now = Instant::now();
+            let (should_dispatch_taskbar, should_send_status, should_send_timeline) = {
+                let mut rt = self.runtime.lock();
+                let dispatch_tb = rt.taskbar.should_dispatch(mode, position_ms, duration_ms, now, false);
+                let send_status = if rt.last_smtc_status != Some((is_playing, has_track)) {
+                    rt.last_smtc_status = Some((is_playing, has_track));
+                    true
+                } else {
+                    false
+                };
+                let send_tl = if is_playing && has_track {
+                    let elapsed_ok = rt
+                        .last_smtc_timeline_at
+                        .map(|t| now.duration_since(t) >= Duration::from_millis(SMTC_TIMELINE_SYNC_INTERVAL_MS))
+                        .unwrap_or(true);
+                    if elapsed_ok {
+                        rt.last_smtc_timeline_at = Some(now);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                (dispatch_tb, send_status, send_tl)
+            };
 
-            if is_playing && has_track {
-                let now = Instant::now();
-                let mut last_tl = self.last_smtc_timeline_at.lock();
-                let elapsed_ok = last_tl
-                    .map(|t| now.duration_since(t) >= Duration::from_millis(SMTC_TIMELINE_SYNC_INTERVAL_MS))
-                    .unwrap_or(true);
-                if elapsed_ok {
-                    *last_tl = Some(now);
-                    drop(last_tl);
-                    self.send_smtc(SmtcCmd::UpdateTimeline {
-                        position_ms,
-                        duration_ms,
-                    });
-                }
+            if should_dispatch_taskbar {
+                self.dispatch_taskbar_update(mode, position_ms, duration_ms);
+            }
+            if should_send_status {
+                self.send_smtc(SmtcCmd::UpdatePlaybackStatus {
+                    is_playing,
+                    has_track,
+                });
+            }
+            if should_send_timeline {
+                self.send_smtc(SmtcCmd::UpdateTimeline {
+                    position_ms,
+                    duration_ms,
+                });
             }
         }
 
         pub fn resync_taskbar(&self) {
             let (mode, pos_ms, dur_ms) = {
-                let mut st = self.taskbar_state.lock();
-                st.dirty_while_hidden = false;
-                (st.latest_mode, st.latest_pos_ms, st.latest_dur_ms)
+                let mut rt = self.runtime.lock();
+                rt.taskbar.dirty_while_hidden = false;
+                (rt.taskbar.latest_mode, rt.taskbar.latest_pos_ms, rt.taskbar.latest_dur_ms)
             };
             let app_clone = self.app.clone();
             let _ = self.app.run_on_main_thread(move || {
@@ -527,12 +591,12 @@ mod imp {
 
         pub fn resync_taskbar_if_dirty(&self) {
             let snapshot = {
-                let mut st = self.taskbar_state.lock();
-                if !st.dirty_while_hidden {
+                let mut rt = self.runtime.lock();
+                if !rt.taskbar.dirty_while_hidden {
                     None
                 } else {
-                    st.dirty_while_hidden = false;
-                    Some((st.latest_mode, st.latest_pos_ms, st.latest_dur_ms))
+                    rt.taskbar.dirty_while_hidden = false;
+                    Some((rt.taskbar.latest_mode, rt.taskbar.latest_pos_ms, rt.taskbar.latest_dur_ms))
                 }
             };
             if let Some((mode, pos_ms, dur_ms)) = snapshot {
@@ -630,9 +694,9 @@ mod imp {
                 });
                 if let Some(mgr) = ctx.manager.upgrade() {
                     let (mode, pos_ms, dur_ms) = {
-                        let mut st = mgr.taskbar_state.lock();
-                        st.dirty_while_hidden = false;
-                        (st.latest_mode, st.latest_pos_ms, st.latest_dur_ms)
+                        let mut rt = mgr.runtime.lock();
+                        rt.taskbar.dirty_while_hidden = false;
+                        (rt.taskbar.latest_mode, rt.taskbar.latest_pos_ms, rt.taskbar.latest_dur_ms)
                     };
                     apply_taskbar_progress_to_hwnd(hwnd, mode, pos_ms, dur_ms);
                 }
@@ -709,7 +773,13 @@ mod imp {
         });
     }
 
-    fn run_smtc_worker(app: AppHandle, main_hwnd_val: isize, rx: mpsc::Receiver<SmtcCmd>) {
+    fn run_smtc_worker(
+        app: AppHandle,
+        main_hwnd_val: isize,
+        db: Arc<LibraryDatabase>,
+        covers_cache_dir: PathBuf,
+        rx: mpsc::Receiver<SmtcCmd>,
+    ) {
         let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if com_hr.is_err() {
             tracing::warn!("SMTC 工作线程 COM MTA 初始化失败: {:?}", com_hr);
@@ -782,6 +852,7 @@ mod imp {
         while let Ok(cmd) = rx.recv() {
             match cmd {
                 SmtcCmd::UpdateMetadata {
+                    track_id,
                     title,
                     artist,
                     album,
@@ -790,6 +861,9 @@ mod imp {
                 } => {
                     if let Err(err) = apply_smtc_metadata(
                         &smtc,
+                        &db,
+                        &covers_cache_dir,
+                        track_id,
                         &title,
                         &artist,
                         &album,
@@ -847,6 +921,9 @@ mod imp {
 
     fn apply_smtc_metadata(
         smtc: &SystemMediaTransportControls,
+        db: &LibraryDatabase,
+        covers_cache_dir: &Path,
+        track_id: Option<i64>,
         title: &str,
         artist: &str,
         album: &str,
@@ -862,11 +939,15 @@ mod imp {
         music.SetArtist(&HSTRING::from(artist))?;
         music.SetAlbumTitle(&HSTRING::from(album))?;
 
-        if let Some(path) = file_path {
-            if let Some(bytes) = load_cover_bytes_for_smtc(path, custom_cover_path) {
-                if let Err(err) = apply_smtc_thumbnail(&updater, &bytes) {
-                    tracing::warn!("写入 SMTC 封面缩略图失败: {err}");
-                }
+        let cover_bytes = if let Some(tid) = track_id {
+            load_thumb_cover_bytes_for_track(db, covers_cache_dir, tid)
+                .or_else(|| file_path.and_then(load_folder_sidecar_cover_bytes))
+        } else {
+            file_path.and_then(|path| load_cover_bytes_for_smtc(path, custom_cover_path))
+        };
+        if let Some(bytes) = cover_bytes {
+            if let Err(err) = apply_smtc_thumbnail(&updater, &bytes) {
+                tracing::warn!("写入 SMTC 封面缩略图失败: {err}");
             }
         }
 
@@ -898,7 +979,11 @@ mod imp {
     pub struct WindowsIntegrationManager;
 
     impl WindowsIntegrationManager {
-        pub fn new(_app: AppHandle) -> Arc<Self> {
+        pub fn new(
+            _app: AppHandle,
+            _db: Arc<LibraryDatabase>,
+            _covers_cache_dir: PathBuf,
+        ) -> Arc<Self> {
             Arc::new(Self)
         }
 

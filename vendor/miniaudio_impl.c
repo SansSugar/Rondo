@@ -33,9 +33,11 @@
 #define RONDO_LIMITER_CEILING   0.99f
 #define RONDO_PREAMP_SMOOTH_SEC 0.015f
 #define RONDO_RING_BUFFER_SIZE 4096
+#define RONDO_RING_BUFFER_MASK (RONDO_RING_BUFFER_SIZE - 1u)
+#define RONDO_MAX_DSP_CHANNELS 8u
 #define RONDO_DEVICE_ID_MAX_LEN 256
 #define RONDO_DEVICE_NAME_MAX_LEN 256
-#define RONDO_MAX_WAVEFORM_BLOCKS 675000 /* 8kHz × 12 小时 / 512 帧封顶，防止畸形文件触发 OOM */
+#define RONDO_MAX_WAVEFORM_BLOCKS 675000 /* 12 小时块数封顶，防止畸形文件触发 OOM */
 
 #define RONDO_BACKEND_AUTO             0
 #define RONDO_BACKEND_WASAPI_SHARED    1
@@ -69,31 +71,19 @@ typedef struct {
     ma_atomic_uint32 write_idx;
 } rondo_ring_buffer_t;
 
-static void rondo_ring_buffer_write_mono(rondo_ring_buffer_t* rb, const float* pFrames, ma_uint32 frameCount, ma_uint32 channels) {
-    if (!rb || !pFrames) return;
-    ma_uint32 w = ma_atomic_uint32_get(&rb->write_idx);
-    for (ma_uint32 i = 0; i < frameCount; ++i) {
-        float sample = 0.0f;
-        if (channels == 1) {
-            sample = pFrames[i];
-        } else if (channels == 2) {
-            sample = (pFrames[i * 2] + pFrames[i * 2 + 1]) * 0.5f;
-        } else {
-            sample = pFrames[i * channels];
-        }
-        rb->buffer[w % RONDO_RING_BUFFER_SIZE] = sample;
-        w++;
-    }
-    ma_atomic_uint32_set(&rb->write_idx, w);
-}
+typedef struct {
+    float b0, b1, b2, a1, a2;
+    float s1[RONDO_MAX_DSP_CHANNELS];
+    float s2[RONDO_MAX_DSP_CHANNELS];
+} rondo_biquad_state_t;
 
 struct rondo_audio_engine;
 
-/* 频谱捕获节点：首字段必须为 ma_node_base，以兼容 miniaudio 节点指针强转 */
+/* 融合 DSP 与频谱捕获节点：首字段必须为 ma_node_base，以兼容 miniaudio 节点指针强转 */
 typedef struct {
     ma_node_base base;
     struct rondo_audio_engine* pEngine;
-} rondo_tap_node_t;
+} rondo_dsp_node_t;
 
 typedef enum {
     RONDO_DEVICE_HEALTH_UNINITIALIZED = 0,
@@ -138,10 +128,11 @@ typedef struct rondo_audio_engine {
     ma_uint32 last_polled_switch_seq;
     ma_atomic_uint64 active_end_frame;
     ma_atomic_uint64 next_end_frame;
+    ma_atomic_uint64 slot_length_frames[2];
     ma_bool32 is_paused;
 
-    ma_biquad_node eq_nodes[RONDO_EQ_BAND_COUNT];
-    ma_uint32 eq_nodes_initialized_count;
+    rondo_biquad_state_t eq_biquads[RONDO_EQ_BAND_COUNT];
+    ma_uint32 eq_active_mask;
     float eq_gains_db[RONDO_EQ_BAND_COUNT];
     ma_bool32 eq_enabled;
     ma_atomic_float eq_target_gains_db[RONDO_EQ_BAND_COUNT];
@@ -152,8 +143,8 @@ typedef struct rondo_audio_engine {
     float eq_preamp_target_linear;
     float eq_preamp_smooth_coeff;
 
-    rondo_tap_node_t tap_node;
-    ma_bool32 tap_node_initialized;
+    rondo_dsp_node_t dsp_node;
+    ma_bool32 dsp_node_initialized;
     rondo_ring_buffer_t spectrum_ring;
 
     ma_bool32 ab_active;
@@ -182,13 +173,13 @@ static float rondo_sanitize_replay_gain_linear(float linear) {
     return linear;
 }
 
-/* 保证正常电平零染色，同时防止多频段正增益叠加导致输出端硬削波 */
-static float rondo_soft_limit_sample(float x) {
-    if (!isfinite(x)) return 0.0f;
+/* 保证正常电平零染色，同时防止多频段正增益叠加导致输出端硬削波（IEEE-754 下 NaN <= 0.95f 为 false，自动进入 NaN 拦截分支） */
+static inline float rondo_soft_limit_fast(float x) {
     float ax = fabsf(x);
     if (ax <= RONDO_LIMITER_THRESHOLD) {
         return x;
     }
+    if (!isfinite(x)) return 0.0f;
     const float knee = RONDO_LIMITER_CEILING - RONDO_LIMITER_THRESHOLD;
     float limited = RONDO_LIMITER_THRESHOLD + knee * tanhf((ax - RONDO_LIMITER_THRESHOLD) / knee);
     return (x < 0.0f) ? -limited : limited;
@@ -264,31 +255,54 @@ static void rondo_calculate_peaking_biquad(float f0, float fs, float gain_db, fl
     *a2 = (float)(1.0 - alpha / A);
 }
 
-/* 仅在音频回调线程内消费脏掩码并原地更新 biquad 系数，避免跨线程滤波器系数撕裂 */
+/* 仅在音频回调线程内消费脏掩码并原地更新 biquad 系数与稀疏激活掩码，避免跨线程滤波器系数撕裂 */
 static void rondo_apply_pending_eq_in_audio_thread(rondo_audio_engine_t* pEngine) {
     ma_uint32 mask = ma_atomic_uint32_exchange(&pEngine->eq_dirty_mask, 0);
     if (mask == 0) return;
 
     ma_bool32 enabled = ma_atomic_bool32_get(&pEngine->eq_enabled_atomic);
-    ma_uint32 count = pEngine->eq_nodes_initialized_count;
-    if (count > RONDO_EQ_BAND_COUNT) count = RONDO_EQ_BAND_COUNT;
-
+    ma_uint32 new_active_mask = 0;
     float max_boost_db = 0.0f;
-    for (ma_uint32 band_idx = 0; band_idx < count; ++band_idx) {
+
+    for (ma_uint32 band_idx = 0; band_idx < RONDO_EQ_BAND_COUNT; ++band_idx) {
         float gain_db = enabled
             ? rondo_sanitize_eq_gain_db(ma_atomic_float_get(&pEngine->eq_target_gains_db[band_idx]))
             : 0.0f;
         if (gain_db > max_boost_db) {
             max_boost_db = gain_db;
         }
-        if ((mask & (1u << band_idx)) == 0) continue;
-        float f0 = g_rondo_eq_frequencies[band_idx];
-        float b0, b1, b2, a0, a1, a2;
-        rondo_calculate_peaking_biquad(f0, (float)pEngine->sample_rate, gain_db, 1.414f, &b0, &b1, &b2, &a0, &a1, &a2);
-        ma_biquad_config cfg = ma_biquad_config_init(ma_format_f32, pEngine->channels, b0 / a0, b1 / a0, b2 / a0, 1.0f, a1 / a0, a2 / a0);
-        ma_biquad_node_reinit(&cfg, &pEngine->eq_nodes[band_idx]);
+
+        ma_uint32 bit = (1u << band_idx);
+        ma_bool32 is_active = (enabled && fabsf(gain_db) >= 1e-4f) ? MA_TRUE : MA_FALSE;
+        if (is_active) {
+            new_active_mask |= bit;
+        }
+
+        if ((mask & bit) == 0) continue;
+
+        rondo_biquad_state_t* st = &pEngine->eq_biquads[band_idx];
+        if (!is_active) {
+            memset(st->s1, 0, sizeof(st->s1));
+            memset(st->s2, 0, sizeof(st->s2));
+        } else {
+            /* 仅从直通切入激活时清零延迟状态防瞬态噪声；拖动已激活频段保持状态连续防咔哒声 */
+            if ((pEngine->eq_active_mask & bit) == 0) {
+                memset(st->s1, 0, sizeof(st->s1));
+                memset(st->s2, 0, sizeof(st->s2));
+            }
+            float f0 = g_rondo_eq_frequencies[band_idx];
+            float b0, b1, b2, a0, a1, a2;
+            rondo_calculate_peaking_biquad(f0, (float)pEngine->sample_rate, gain_db, 1.414f, &b0, &b1, &b2, &a0, &a1, &a2);
+            float inv_a0 = 1.0f / a0;
+            st->b0 = b0 * inv_a0;
+            st->b1 = b1 * inv_a0;
+            st->b2 = b2 * inv_a0;
+            st->a1 = a1 * inv_a0;
+            st->a2 = a2 * inv_a0;
+        }
     }
 
+    pEngine->eq_active_mask = new_active_mask;
     pEngine->eq_preamp_target_linear = (max_boost_db > 0.0f)
         ? (float)pow(10.0, -(double)max_boost_db / 20.0)
         : 1.0f;
@@ -370,7 +384,7 @@ static void rondo_audio_data_callback(ma_device* pDevice, void* pFramesOut, cons
         ma_sound_is_playing(&p->sounds[cur_slot])) {
         ma_uint64 end_frame = ma_atomic_uint64_get(&p->active_end_frame);
         if (end_frame == 0) {
-            ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &end_frame);
+            end_frame = ma_atomic_uint64_get(&p->slot_length_frames[cur_slot]);
         }
         ma_uint64 cur_frame = 0;
         if (end_frame > 0 && ma_sound_get_cursor_in_pcm_frames(&p->sounds[cur_slot], &cur_frame) == MA_SUCCESS) {
@@ -813,39 +827,173 @@ static void rondo_uninit_device(rondo_audio_engine_t* p) {
     ma_atomic_bool32_set(&p->suppress_stop_notification, MA_FALSE);
 }
 
-static void rondo_tap_node_process(ma_node* pNode, const float** ppFramesIn, ma_uint32* pFrameCountIn, float** ppFramesOut, ma_uint32* pFrameCountOut) {
-    rondo_tap_node_t* pTap = (rondo_tap_node_t*)pNode;
+static void rondo_dsp_node_process(ma_node* pNode, const float** ppFramesIn, ma_uint32* pFrameCountIn, float** ppFramesOut, ma_uint32* pFrameCountOut) {
+    rondo_dsp_node_t* pDsp = (rondo_dsp_node_t*)pNode;
     ma_uint32 frames = *pFrameCountIn;
-    if (pTap && pTap->pEngine && ppFramesIn && ppFramesIn[0] && ppFramesOut && ppFramesOut[0]) {
-        rondo_audio_engine_t* pEngine = pTap->pEngine;
-        const float* pIn = ppFramesIn[0];
-        float* pOut = ppFramesOut[0];
-        ma_uint32 channels = pEngine->channels;
-        float cur = pEngine->eq_preamp_current_linear;
-        float target = pEngine->eq_preamp_target_linear;
-        float coeff = pEngine->eq_preamp_smooth_coeff;
+    if (!pDsp || !pDsp->pEngine || !ppFramesIn || !ppFramesIn[0] || !ppFramesOut || !ppFramesOut[0] || frames == 0) {
+        *pFrameCountOut = frames;
+        return;
+    }
 
-        /* 平滑过渡以避免拖动滑块或开关 EQ 时产生阶跃咔哒声 */
+    rondo_audio_engine_t* p = pDsp->pEngine;
+    const float* pIn = ppFramesIn[0];
+    float* pOut = ppFramesOut[0];
+    const ma_uint32 channels = p->channels;
+    if (channels == 0) {
+        *pFrameCountOut = frames;
+        return;
+    }
+
+    const ma_uint32 active_mask = p->eq_active_mask;
+    float cur = p->eq_preamp_current_linear;
+    const float target = p->eq_preamp_target_linear;
+    const float coeff = p->eq_preamp_smooth_coeff;
+
+    ma_uint32 w = ma_atomic_uint32_get(&p->spectrum_ring.write_idx);
+    float* ring = p->spectrum_ring.buffer;
+
+    /* 极速直通路径：立体声 + 无激活 EQ 频段 + 预衰减稳态在 1.0 */
+    if (channels == 2 && active_mask == 0 && cur == 1.0f && target == 1.0f) {
         for (ma_uint32 i = 0; i < frames; ++i) {
-            if (cur != target) {
-                cur += (target - cur) * coeff;
-                if (fabsf(target - cur) < 1e-6f) {
-                    cur = target;
+            float l = rondo_soft_limit_fast(pIn[i * 2]);
+            float r = rondo_soft_limit_fast(pIn[i * 2 + 1]);
+            pOut[i * 2] = l;
+            pOut[i * 2 + 1] = r;
+            ring[w & RONDO_RING_BUFFER_MASK] = (l + r) * 0.5f;
+            w++;
+        }
+        ma_atomic_uint32_set(&p->spectrum_ring.write_idx, w);
+        *pFrameCountOut = frames;
+        return;
+    }
+
+    if (channels == 2) {
+        if (active_mask != 0) {
+            /* 按频段外循环使滤波器系数与 s1/s2 延迟状态全程驻留寄存器 */
+            ma_bool32 first_band = MA_TRUE;
+            for (ma_uint32 b = 0; b < RONDO_EQ_BAND_COUNT; ++b) {
+                if ((active_mask & (1u << b)) == 0) continue;
+                rondo_biquad_state_t* st = &p->eq_biquads[b];
+                const float* src = first_band ? pIn : pOut;
+                first_band = MA_FALSE;
+
+                const float b0 = st->b0;
+                const float b1 = st->b1;
+                const float b2 = st->b2;
+                const float a1 = st->a1;
+                const float a2 = st->a2;
+                float s1L = st->s1[0];
+                float s2L = st->s2[0];
+                float s1R = st->s1[1];
+                float s2R = st->s2[1];
+
+                for (ma_uint32 i = 0; i < frames; ++i) {
+                    float xL = src[i * 2];
+                    float yL = b0 * xL + s1L;
+                    s1L = b1 * xL - a1 * yL + s2L;
+                    s2L = b2 * xL - a2 * yL;
+                    pOut[i * 2] = yL;
+
+                    float xR = src[i * 2 + 1];
+                    float yR = b0 * xR + s1R;
+                    s1R = b1 * xR - a1 * yR + s2R;
+                    s2R = b2 * xR - a2 * yR;
+                    pOut[i * 2 + 1] = yR;
                 }
-            }
-            ma_uint32 base = i * channels;
-            for (ma_uint32 c = 0; c < channels; ++c) {
-                pOut[base + c] = rondo_soft_limit_sample(pIn[base + c] * cur);
+
+                /* 块尾清除次正规浮点数，避免长时间静音后触发 CPU 降频 */
+                st->s1[0] = (fabsf(s1L) < 1e-20f) ? 0.0f : s1L;
+                st->s2[0] = (fabsf(s2L) < 1e-20f) ? 0.0f : s2L;
+                st->s1[1] = (fabsf(s1R) < 1e-20f) ? 0.0f : s1R;
+                st->s2[1] = (fabsf(s2R) < 1e-20f) ? 0.0f : s2R;
             }
         }
-        pEngine->eq_preamp_current_linear = cur;
-        rondo_ring_buffer_write_mono(&pEngine->spectrum_ring, pOut, frames, channels);
+
+        const float* src = (active_mask != 0) ? pOut : pIn;
+        if (cur == 1.0f && target == 1.0f) {
+            for (ma_uint32 i = 0; i < frames; ++i) {
+                float l = rondo_soft_limit_fast(src[i * 2]);
+                float r = rondo_soft_limit_fast(src[i * 2 + 1]);
+                pOut[i * 2] = l;
+                pOut[i * 2 + 1] = r;
+                ring[w & RONDO_RING_BUFFER_MASK] = (l + r) * 0.5f;
+                w++;
+            }
+        } else {
+            for (ma_uint32 i = 0; i < frames; ++i) {
+                if (cur != target) {
+                    cur += (target - cur) * coeff;
+                    if (fabsf(target - cur) < 1e-6f) {
+                        cur = target;
+                    }
+                }
+                float l = rondo_soft_limit_fast(src[i * 2] * cur);
+                float r = rondo_soft_limit_fast(src[i * 2 + 1] * cur);
+                pOut[i * 2] = l;
+                pOut[i * 2 + 1] = r;
+                ring[w & RONDO_RING_BUFFER_MASK] = (l + r) * 0.5f;
+                w++;
+            }
+            p->eq_preamp_current_linear = cur;
+        }
+        ma_atomic_uint32_set(&p->spectrum_ring.write_idx, w);
+        *pFrameCountOut = frames;
+        return;
     }
+
+    /* 非立体声兜底路径（单声道或多声道，最高支持 RONDO_MAX_DSP_CHANNELS 声道 EQ） */
+    ma_uint32 dsp_ch = (channels > RONDO_MAX_DSP_CHANNELS) ? RONDO_MAX_DSP_CHANNELS : channels;
+    if (active_mask != 0) {
+        ma_bool32 first_band = MA_TRUE;
+        for (ma_uint32 b = 0; b < RONDO_EQ_BAND_COUNT; ++b) {
+            if ((active_mask & (1u << b)) == 0) continue;
+            rondo_biquad_state_t* st = &p->eq_biquads[b];
+            const float* src = first_band ? pIn : pOut;
+            for (ma_uint32 i = 0; i < frames; ++i) {
+                ma_uint32 base = i * channels;
+                for (ma_uint32 c = 0; c < dsp_ch; ++c) {
+                    float x = src[base + c];
+                    float y = st->b0 * x + st->s1[c];
+                    st->s1[c] = st->b1 * x - st->a1 * y + st->s2[c];
+                    st->s2[c] = st->b2 * x - st->a2 * y;
+                    pOut[base + c] = y;
+                }
+                if (first_band) {
+                    for (ma_uint32 c = dsp_ch; c < channels; ++c) {
+                        pOut[base + c] = src[base + c];
+                    }
+                }
+            }
+            first_band = MA_FALSE;
+            for (ma_uint32 c = 0; c < dsp_ch; ++c) {
+                if (fabsf(st->s1[c]) < 1e-20f) st->s1[c] = 0.0f;
+                if (fabsf(st->s2[c]) < 1e-20f) st->s2[c] = 0.0f;
+            }
+        }
+    }
+
+    const float* src = (active_mask != 0) ? pOut : pIn;
+    for (ma_uint32 i = 0; i < frames; ++i) {
+        if (cur != target) {
+            cur += (target - cur) * coeff;
+            if (fabsf(target - cur) < 1e-6f) {
+                cur = target;
+            }
+        }
+        ma_uint32 base = i * channels;
+        for (ma_uint32 c = 0; c < channels; ++c) {
+            pOut[base + c] = rondo_soft_limit_fast(src[base + c] * cur);
+        }
+        ring[w & RONDO_RING_BUFFER_MASK] = pOut[base];
+        w++;
+    }
+    p->eq_preamp_current_linear = cur;
+    ma_atomic_uint32_set(&p->spectrum_ring.write_idx, w);
     *pFrameCountOut = frames;
 }
 
-static ma_node_vtable g_rondo_tap_node_vtable = {
-    rondo_tap_node_process,
+static ma_node_vtable g_rondo_dsp_node_vtable = {
+    rondo_dsp_node_process,
     NULL,
     1, /* 输入总线数 */
     1, /* 输出总线数 */
@@ -891,6 +1039,7 @@ MA_API void rondo_audio_engine_clear_next(rondo_audio_engine_t* p) {
             if (was_loaded) {
                 ma_sound_uninit(&p->sounds[standby]);
             }
+            ma_atomic_uint64_set(&p->slot_length_frames[standby], 0);
             ma_atomic_uint64_set(&p->next_end_frame, 0);
             return;
         }
@@ -916,6 +1065,7 @@ MA_API void rondo_audio_engine_clear_next(rondo_audio_engine_t* p) {
         if (was_loaded) {
             ma_sound_uninit(&p->sounds[old_slot]);
         }
+        ma_atomic_uint64_set(&p->slot_length_frames[old_slot], 0);
         ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_EMPTY);
     }
 
@@ -1035,46 +1185,25 @@ MA_API rondo_audio_engine_t* rondo_audio_engine_create_ex(
         : 0.0014f;
     ma_engine_set_volume(&p->engine, p->user_volume);
 
-    /* 节点图拓扑（由输出端逆向挂载）：sounds[0/1] (ReplayGain) -> eq_nodes[0..9] -> tap_node -> endpoint (user_volume) */
+    /* 节点图拓扑：sounds[0/1] (ReplayGain) -> dsp_node (稀疏 EQ + 预衰减 + 软限幅 + 频谱采样) -> endpoint (user_volume) */
     ma_node_graph* pGraph = ma_engine_get_node_graph(&p->engine);
-    ma_node* pPrevNode = (ma_node*)ma_engine_get_endpoint(&p->engine);
+    ma_node* pEndpoint = (ma_node*)ma_engine_get_endpoint(&p->engine);
 
     ma_uint32 channels = p->channels;
-    ma_node_config tap_cfg = ma_node_config_init();
-    tap_cfg.vtable = &g_rondo_tap_node_vtable;
-    tap_cfg.pInputChannels = &channels;
-    tap_cfg.pOutputChannels = &channels;
-    if (ma_node_init(pGraph, &tap_cfg, NULL, &p->tap_node.base) != MA_SUCCESS) {
+    ma_node_config dsp_cfg = ma_node_config_init();
+    dsp_cfg.vtable = &g_rondo_dsp_node_vtable;
+    dsp_cfg.pInputChannels = &channels;
+    dsp_cfg.pOutputChannels = &channels;
+    if (ma_node_init(pGraph, &dsp_cfg, NULL, &p->dsp_node.base) != MA_SUCCESS) {
         rondo_audio_engine_destroy(p);
         return NULL;
     }
-    p->tap_node_initialized = MA_TRUE;
-    p->tap_node.pEngine = p;
+    p->dsp_node_initialized = MA_TRUE;
+    p->dsp_node.pEngine = p;
 
-    if (ma_node_attach_output_bus(&p->tap_node, 0, pPrevNode, 0) != MA_SUCCESS) {
+    if (ma_node_attach_output_bus(&p->dsp_node, 0, pEndpoint, 0) != MA_SUCCESS) {
         rondo_audio_engine_destroy(p);
         return NULL;
-    }
-    pPrevNode = (ma_node*)&p->tap_node;
-
-    for (int i = 0; i < RONDO_EQ_BAND_COUNT; ++i) {
-        float f0 = g_rondo_eq_frequencies[i];
-        float b0, b1, b2, a0, a1, a2;
-        rondo_calculate_peaking_biquad(f0, (float)p->sample_rate, 0.0f, 1.414f, &b0, &b1, &b2, &a0, &a1, &a2);
-        ma_biquad_node_config bq_cfg = ma_biquad_node_config_init(p->channels, b0 / a0, b1 / a0, b2 / a0, 1.0f, a1 / a0, a2 / a0);
-        if (ma_biquad_node_init(pGraph, &bq_cfg, NULL, &p->eq_nodes[i]) != MA_SUCCESS) {
-            rondo_audio_engine_destroy(p);
-            return NULL;
-        }
-        p->eq_nodes_initialized_count++;
-    }
-
-    for (int i = RONDO_EQ_BAND_COUNT - 1; i >= 0; --i) {
-        if (ma_node_attach_output_bus(&p->eq_nodes[i], 0, pPrevNode, 0) != MA_SUCCESS) {
-            rondo_audio_engine_destroy(p);
-            return NULL;
-        }
-        pPrevNode = (ma_node*)&p->eq_nodes[i];
     }
 
     ma_atomic_bool32_set(&p->engine_ready, MA_TRUE);
@@ -1100,13 +1229,9 @@ MA_API void rondo_audio_engine_destroy(rondo_audio_engine_t* p) {
             ma_atomic_bool32_set(&p->sound_loaded[i], MA_FALSE);
         }
     }
-    for (ma_uint32 i = 0; i < p->eq_nodes_initialized_count && i < RONDO_EQ_BAND_COUNT; ++i) {
-        ma_biquad_node_uninit(&p->eq_nodes[i], NULL);
-    }
-    p->eq_nodes_initialized_count = 0;
-    if (p->tap_node_initialized) {
-        ma_node_uninit(&p->tap_node.base, NULL);
-        p->tap_node_initialized = MA_FALSE;
+    if (p->dsp_node_initialized) {
+        ma_node_uninit(&p->dsp_node.base, NULL);
+        p->dsp_node_initialized = MA_FALSE;
     }
     if (p->engine_initialized) {
         ma_engine_uninit(&p->engine);
@@ -1319,23 +1444,30 @@ MA_API ma_result rondo_audio_engine_load_file(rondo_audio_engine_t* p, const cha
         ma_sound_stop(&p->sounds[cur_slot]);
         ma_sound_uninit(&p->sounds[cur_slot]);
     }
+    ma_atomic_uint64_set(&p->slot_length_frames[cur_slot], 0);
 
     ma_result res = rondo_sound_init_from_utf8_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[cur_slot]);
     if (res != MA_SUCCESS) {
         return res;
     }
 
-    res = ma_node_attach_output_bus(&p->sounds[cur_slot], 0, &p->eq_nodes[0], 0);
+    res = ma_node_attach_output_bus(&p->sounds[cur_slot], 0, &p->dsp_node, 0);
     if (res != MA_SUCCESS) {
         ma_sound_uninit(&p->sounds[cur_slot]);
         return res;
     }
 
-    /* 仅在音源侧应用当前槽位 ReplayGain，用户音量由 endpoint 在 tap_node 之后施加 */
+    ma_uint64 total_frames = 0;
+    if (ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &total_frames) != MA_SUCCESS) {
+        total_frames = 0;
+    }
+
+    /* 仅在音源侧应用当前槽位 ReplayGain，用户音量由 endpoint 在 dsp_node 之后施加 */
     p->slot_replay_gain_linear[cur_slot] = 1.0f;
     ma_sound_set_volume(&p->sounds[cur_slot], 1.0f);
 
     if (rondo_ctrl_acquire_sound_access(p)) {
+        ma_atomic_uint64_set(&p->slot_length_frames[cur_slot], total_frames);
         ma_atomic_bool32_set(&p->sound_loaded[cur_slot], MA_TRUE);
         p->is_paused = MA_TRUE;
         rondo_ctrl_release_sound_access(p);
@@ -1378,16 +1510,22 @@ MA_API ma_result rondo_audio_engine_preload_next(
     if (was_loaded) {
         ma_sound_uninit(&p->sounds[next_slot]);
     }
+    ma_atomic_uint64_set(&p->slot_length_frames[next_slot], 0);
 
     ma_result res = rondo_sound_init_from_utf8_file(&p->engine, pFilePath, MA_SOUND_FLAG_STREAM, NULL, NULL, &p->sounds[next_slot]);
     if (res != MA_SUCCESS) {
         return res;
     }
 
-    res = ma_node_attach_output_bus(&p->sounds[next_slot], 0, &p->eq_nodes[0], 0);
+    res = ma_node_attach_output_bus(&p->sounds[next_slot], 0, &p->dsp_node, 0);
     if (res != MA_SUCCESS) {
         ma_sound_uninit(&p->sounds[next_slot]);
         return res;
+    }
+
+    ma_uint64 next_total_frames = 0;
+    if (ma_sound_get_length_in_pcm_frames(&p->sounds[next_slot], &next_total_frames) != MA_SUCCESS) {
+        next_total_frames = 0;
     }
 
     float clean_rg = rondo_sanitize_replay_gain_linear(replay_gain_linear);
@@ -1408,6 +1546,7 @@ MA_API ma_result rondo_audio_engine_preload_next(
         : 0ULL;
 
     if (rondo_ctrl_acquire_sound_access(p)) {
+        ma_atomic_uint64_set(&p->slot_length_frames[next_slot], next_total_frames);
         ma_atomic_bool32_set(&p->sound_loaded[next_slot], MA_TRUE);
         ma_atomic_uint64_set(&p->next_end_frame, next_end);
         ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_READY);
@@ -1437,6 +1576,7 @@ MA_API ma_uint32 rondo_audio_engine_poll_gapless_transition(rondo_audio_engine_t
         if (was_loaded) {
             ma_sound_uninit(&p->sounds[old_slot]);
         }
+        ma_atomic_uint64_set(&p->slot_length_frames[old_slot], 0);
         ma_atomic_uint32_set(&p->next_state, RONDO_NEXT_EMPTY);
     }
 
@@ -1509,9 +1649,12 @@ MA_API ma_uint32 rondo_audio_engine_get_duration_ms(rondo_audio_engine_t* p) {
     if (!p || p->sample_rate == 0) return 0;
     ma_uint32 cur_slot = ma_atomic_uint32_get(&p->active_slot);
     if (cur_slot >= 2 || !ma_atomic_bool32_get(&p->sound_loaded[cur_slot])) return 0;
-    ma_uint64 length_frames = 0;
-    if (ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &length_frames) != MA_SUCCESS) {
-        return 0;
+    ma_uint64 length_frames = ma_atomic_uint64_get(&p->slot_length_frames[cur_slot]);
+    if (length_frames == 0) {
+        if (ma_sound_get_length_in_pcm_frames(&p->sounds[cur_slot], &length_frames) != MA_SUCCESS || length_frames == 0) {
+            return 0;
+        }
+        ma_atomic_uint64_set(&p->slot_length_frames[cur_slot], length_frames);
     }
     return (ma_uint32)(length_frames * 1000ULL / p->sample_rate);
 }
@@ -1603,7 +1746,7 @@ MA_API void rondo_audio_engine_get_fft_samples(rondo_audio_engine_t* p, float* p
     ma_uint32 n = count > RONDO_RING_BUFFER_SIZE ? RONDO_RING_BUFFER_SIZE : count;
     ma_uint32 w = ma_atomic_uint32_get(&p->spectrum_ring.write_idx);
     for (ma_uint32 i = 0; i < n; ++i) {
-        ma_uint32 read_idx = (w - n + i) % RONDO_RING_BUFFER_SIZE;
+        ma_uint32 read_idx = (w - n + i) & RONDO_RING_BUFFER_MASK;
         pOut[i] = p->spectrum_ring.buffer[read_idx];
     }
     for (ma_uint32 i = n; i < count; ++i) {
@@ -1611,8 +1754,23 @@ MA_API void rondo_audio_engine_get_fft_samples(rondo_audio_engine_t* p, float* p
     }
 }
 
-/* 离线以 8kHz 单声道解码音频文件 [start_ms, end_ms] 区间，提取 num_bins 段归一化波形包络至 out_bins（值域 [0.0, 1.0]）。
- * end_ms <= start_ms 时解码至文件尾；无可读帧时降级填充 0.35，全静音时降级填充 0.25。 */
+static void rondo_normalize_waveform_bins(float* out_bins, ma_uint32 num_bins, float max_val) {
+    if (max_val > 1e-6f) {
+        for (ma_uint32 i = 0; i < num_bins; ++i) {
+            float norm = out_bins[i] / max_val;
+            if (norm < 0.0f) norm = 0.0f;
+            if (norm > 1.0f) norm = 1.0f;
+            out_bins[i] = powf(norm, 0.75f);
+        }
+    } else {
+        for (ma_uint32 i = 0; i < num_bins; ++i) {
+            out_bins[i] = 0.25f;
+        }
+    }
+}
+
+/* 离线以原生采样率单声道解码音频文件 [start_ms, end_ms] 区间，提取 num_bins 段归一化波形包络至 out_bins（值域 [0.0, 1.0]）。
+ * 长音频采用每段 3 窗 × 512 帧单调前向 Seek 稀疏采样；不支持精确长度/Seek 或短音频自动回退自适应块长线性扫描。 */
 MA_API ma_result rondo_extract_waveform_peaks(
     const char* pFilePath,
     ma_uint32 start_ms,
@@ -1622,17 +1780,119 @@ MA_API ma_result rondo_extract_waveform_peaks(
 ) {
     if (!pFilePath || num_bins == 0 || !out_bins) return MA_INVALID_ARGS;
 
-    const ma_uint32 sample_rate = 8000;
-    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, sample_rate);
+    /* sampleRate = 0 保持解码器原生采样率，避免触发 96k/48k -> 8k 高开销重采样 */
+    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, 0);
     ma_decoder decoder;
     ma_result res = rondo_decoder_init_utf8_file(pFilePath, &cfg, &decoder);
     if (res != MA_SUCCESS) {
         return res;
     }
 
-    if (start_ms > 0) {
-        ma_uint64 start_frame = (ma_uint64)start_ms * (ma_uint64)sample_rate / 1000ULL;
-        if (ma_decoder_seek_to_pcm_frame(&decoder, start_frame) != MA_SUCCESS) {
+    ma_uint32 native_sr = 0;
+    if (ma_decoder_get_data_format(&decoder, NULL, NULL, &native_sr, NULL, 0) != MA_SUCCESS || native_sr == 0) {
+        native_sr = 48000;
+    }
+
+    ma_uint64 total_frames = 0;
+    if (ma_decoder_get_length_in_pcm_frames(&decoder, &total_frames) != MA_SUCCESS) {
+        total_frames = 0;
+    }
+
+    ma_uint64 range_start = (start_ms > 0)
+        ? ((ma_uint64)start_ms * (ma_uint64)native_sr / 1000ULL)
+        : 0ULL;
+    ma_uint64 range_end = 0ULL;
+    if (end_ms > start_ms) {
+        range_end = (ma_uint64)end_ms * (ma_uint64)native_sr / 1000ULL;
+        if (total_frames > 0 && range_end > total_frames) {
+            range_end = total_frames;
+        }
+    } else {
+        range_end = total_frames;
+    }
+
+    /* 长音频快路径：稀疏跳跃采样（每段 3 窗 × 512 帧，严格单调前向 Seek） */
+    if (range_end > range_start && (range_end - range_start) >= (ma_uint64)num_bins * 4096ULL) {
+        const ma_uint64 span = range_end - range_start;
+        const ma_uint32 win_count = 3;
+        const ma_uint64 win_frames = 512;
+        float win_buf[512];
+        ma_bool32 fast_ok = MA_TRUE;
+        float max_val = 0.0f;
+
+        for (ma_uint32 i = 0; i < num_bins; ++i) {
+            ma_uint64 bin_start = range_start + (ma_uint64)((double)i * (double)span / (double)num_bins);
+            ma_uint64 bin_end = range_start + (ma_uint64)((double)(i + 1) * (double)span / (double)num_bins);
+            if (bin_end > range_end) bin_end = range_end;
+            ma_uint64 bin_len = (bin_end > bin_start) ? (bin_end - bin_start) : 1ULL;
+
+            double rms_sum = 0.0;
+            float peak = 0.0f;
+            ma_uint32 valid_wins = 0;
+
+            for (ma_uint32 w = 0; w < win_count; ++w) {
+                ma_uint64 pos = bin_start + (bin_len * (ma_uint64)(2u * w + 1u)) / (ma_uint64)(2u * win_count);
+                if (bin_len > win_frames) {
+                    ma_uint64 max_pos = bin_end - win_frames;
+                    if (pos > max_pos) pos = max_pos;
+                }
+                ma_uint64 to_read = (pos < bin_end) ? (bin_end - pos) : 0ULL;
+                if (to_read > win_frames) to_read = win_frames;
+                if (to_read == 0) continue;
+
+                if (ma_decoder_seek_to_pcm_frame(&decoder, pos) != MA_SUCCESS) {
+                    if (i == 0 && w == 0) {
+                        fast_ok = MA_FALSE;
+                        break;
+                    }
+                    continue;
+                }
+
+                ma_uint64 frames_read = 0;
+                ma_decoder_read_pcm_frames(&decoder, win_buf, to_read, &frames_read);
+                if (frames_read == 0) {
+                    if (i == 0 && w == 0) {
+                        fast_ok = MA_FALSE;
+                        break;
+                    }
+                    continue;
+                }
+
+                double sum_sq = 0.0;
+                for (ma_uint64 k = 0; k < frames_read; ++k) {
+                    double s = (double)win_buf[k];
+                    sum_sq += s * s;
+                }
+                float rms = (float)sqrt(sum_sq / (double)frames_read);
+                rms_sum += (double)rms;
+                if (rms > peak) peak = rms;
+                valid_wins++;
+            }
+
+            if (!fast_ok) {
+                break;
+            }
+
+            if (valid_wins > 0) {
+                float avg = (float)(rms_sum / (double)valid_wins);
+                float blended = avg * 0.7f + peak * 0.3f;
+                out_bins[i] = blended;
+                if (blended > max_val) max_val = blended;
+            } else {
+                out_bins[i] = 0.0f;
+            }
+        }
+
+        if (fast_ok) {
+            ma_decoder_uninit(&decoder);
+            rondo_normalize_waveform_bins(out_bins, num_bins, max_val);
+            return MA_SUCCESS;
+        }
+    }
+
+    /* 兜底线性扫描路径（短音频、总帧数未知的 OGG 流或 Seek 失败） */
+    if (range_start > 0) {
+        if (ma_decoder_seek_to_pcm_frame(&decoder, range_start) != MA_SUCCESS) {
             ma_decoder_uninit(&decoder);
             for (ma_uint32 i = 0; i < num_bins; ++i) {
                 out_bins[i] = 0.35f;
@@ -1643,7 +1903,7 @@ MA_API ma_result rondo_extract_waveform_peaks(
 
     ma_bool32 has_end = (end_ms > start_ms);
     ma_uint64 max_frames = has_end
-        ? ((ma_uint64)(end_ms - start_ms) * (ma_uint64)sample_rate / 1000ULL)
+        ? ((ma_uint64)(end_ms - start_ms) * (ma_uint64)native_sr / 1000ULL)
         : 0ULL;
 
     size_t capacity = 4096;
@@ -1654,14 +1914,18 @@ MA_API ma_result rondo_extract_waveform_peaks(
         return MA_OUT_OF_MEMORY;
     }
 
-    float chunk[512];
+    ma_uint64 block_frames = (ma_uint64)(native_sr / 16u);
+    if (block_frames < 512ULL) block_frames = 512ULL;
+    if (block_frames > 4096ULL) block_frames = 4096ULL;
+
+    float chunk[4096];
     ma_uint64 total_read = 0;
 
     for (;;) {
         if (block_count >= RONDO_MAX_WAVEFORM_BLOCKS) {
             break;
         }
-        ma_uint64 to_read = 512;
+        ma_uint64 to_read = block_frames;
         if (has_end) {
             if (total_read >= max_frames) break;
             if (max_frames - total_read < to_read) {
@@ -1738,19 +2002,7 @@ MA_API ma_result rondo_extract_waveform_peaks(
     }
 
     free(blocks);
-
-    if (max_val > 1e-6f) {
-        for (ma_uint32 i = 0; i < num_bins; ++i) {
-            float norm = out_bins[i] / max_val;
-            if (norm < 0.0f) norm = 0.0f;
-            if (norm > 1.0f) norm = 1.0f;
-            out_bins[i] = powf(norm, 0.75f);
-        }
-    } else {
-        for (ma_uint32 i = 0; i < num_bins; ++i) {
-            out_bins[i] = 0.25f;
-        }
-    }
+    rondo_normalize_waveform_bins(out_bins, num_bins, max_val);
 
     return MA_SUCCESS;
 }

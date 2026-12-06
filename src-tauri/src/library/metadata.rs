@@ -1,4 +1,5 @@
 use std::path::Path;
+use lofty::config::ParseOptions;
 use lofty::file::TaggedFile;
 use lofty::picture::PictureType;
 use lofty::prelude::*;
@@ -74,7 +75,10 @@ fn detect_embedded_image_mime(bytes: &[u8]) -> &'static str {
 
 /// 遍历全部可用标签区并按字段回退读取音频标签信息与技术属性；空字符串自动视为缺失。
 pub fn read_audio_metadata(path: &Path) -> Option<AudioMetadata> {
-    let tagged_file = Probe::open(path).ok()?.read().ok()?;
+    let opts = ParseOptions::new()
+        .read_properties(true)
+        .read_cover_art(false);
+    let tagged_file = Probe::open(path).ok()?.options(opts).read().ok()?;
     let ordered_tags = collect_ordered_tags(&tagged_file);
     let properties = tagged_file.properties();
 
@@ -136,7 +140,10 @@ pub fn read_audio_metadata(path: &Path) -> Option<AudioMetadata> {
 
 /// 遍历全部标签区提取内嵌封面，优先选择 `CoverFront`，缺失 MIME 时结合图片魔数识别后降级为 `image/jpeg`。
 pub fn read_embedded_cover(path: &Path) -> Option<CoverArt> {
-    let tagged_file = Probe::open(path).ok()?.read().ok()?;
+    let opts = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(true);
+    let tagged_file = Probe::open(path).ok()?.options(opts).read().ok()?;
     let ordered_tags = collect_ordered_tags(&tagged_file);
 
     let mut fallback_pic = None;
@@ -172,7 +179,10 @@ pub fn read_embedded_cover(path: &Path) -> Option<CoverArt> {
 
 /// 从音频标签中提取内嵌歌词文本（支持标准 `Lyrics` 及常见 `LYRICS` / `UNSYNCEDLYRICS` / `USLT` 标签）。
 pub fn read_embedded_lyrics(path: &Path) -> Option<String> {
-    let tagged_file = Probe::open(path).ok()?.read().ok()?;
+    let opts = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    let tagged_file = Probe::open(path).ok()?.options(opts).read().ok()?;
     let ordered_tags = collect_ordered_tags(&tagged_file);
 
     for tag in ordered_tags {
@@ -231,7 +241,10 @@ fn parse_r128_gain_db_str(raw: &str) -> Option<f32> {
 
 /// 从音频标签读取 ReplayGain 响度增益（优先 Track，其次 R128 Track，最后 Album）。
 pub fn read_replay_gain_info(path: &Path) -> Option<ReplayGainInfo> {
-    let tagged_file = Probe::open(path).ok()?.read().ok()?;
+    let opts = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    let tagged_file = Probe::open(path).ok()?.options(opts).read().ok()?;
     let ordered_tags = collect_ordered_tags(&tagged_file);
 
     let mut track_gain: Option<f32> = None;

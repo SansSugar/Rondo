@@ -10,6 +10,20 @@ import {
 import { getActiveLocaleBcp47, translate } from "../i18n";
 
 const collatorCache = new Map<string, Intl.Collator>();
+const trackSearchKeyCache = new WeakMap<Track, string>();
+const sortedViewCache = new WeakMap<readonly Track[], Map<string, Track[]>>();
+const MAX_SORT_CACHE_PER_ARRAY = 12;
+
+/** 懒建并缓存单曲的小写检索键，避免每次搜索过滤对万曲重复拼接与 .toLowerCase()。 */
+export function matchesTrackSearch(track: Track, lowerQuery: string): boolean {
+  if (!lowerQuery) return true;
+  let searchKey = trackSearchKeyCache.get(track);
+  if (searchKey === undefined) {
+    searchKey = `${track.title}\0${track.artist}\0${track.album}`.toLowerCase();
+    trackSearchKeyCache.set(track, searchKey);
+  }
+  return searchKey.includes(lowerQuery);
+}
 
 function getLocaleCollator(): Intl.Collator {
   const bcp47 = getActiveLocaleBcp47();
@@ -112,8 +126,8 @@ function compareNullableTrackNumberAsc(a: Track, b: Track): number {
   return (a.track_number as number) - (b.track_number as number);
 }
 
-function compareStableTail(a: Track, b: Track): number {
-  const titleCmp = getLocaleCollator().compare(a.title, b.title);
+function compareStableTail(a: Track, b: Track, collator: Intl.Collator): number {
+  const titleCmp = collator.compare(a.title, b.title);
   if (titleCmp !== 0) return titleCmp;
   return a.id - b.id;
 }
@@ -160,13 +174,13 @@ export function sortTracksByBaseOrder<T extends Track>(
     if (trkCmp !== 0) return trkCmp;
     const albumCmp = collator.compare(a.album, b.album);
     if (albumCmp !== 0) return albumCmp;
-    return compareStableTail(a, b);
+    return compareStableTail(a, b, collator);
   });
   return copy;
 }
 
 /**
- * 第二层（显示层双层排序）：先按数据层基准序排列，再叠加可选表头列排序（不修改原数组）。
+ * 第二层（显示层双层排序）：无表头排序时走数据层基准序；开启表头排序时各分支均含完整稳定尾序，单趟排序即可等价完成（不修改原数组）。
  */
 export function sortTracksForView<T extends Track>(
   tracks: T[],
@@ -177,57 +191,78 @@ export function sortTracksForView<T extends Track>(
     return tracks.slice();
   }
 
-  const baseSorted = sortTracksByBaseOrder(tracks, sortState.baseOrder, category);
   const visual = sortState.visualSort;
-  if (!visual) {
-    return baseSorted;
+  const cacheKey = `${getActiveLocaleBcp47()}|${category}|${sortState.baseOrder}|${
+    visual ? `${visual.field}:${visual.direction}` : "none"
+  }`;
+  let perArrayCache = sortedViewCache.get(tracks);
+  const hit = perArrayCache?.get(cacheKey);
+  if (hit) {
+    return hit as T[];
   }
 
-  const dirFactor = visual.direction === "desc" ? -1 : 1;
-  const collator = getLocaleCollator();
+  let result: T[];
+  if (!visual) {
+    result = sortTracksByBaseOrder(tracks, sortState.baseOrder, category);
+  } else {
+    result = tracks.slice();
+    const dirFactor = visual.direction === "desc" ? -1 : 1;
+    const collator = getLocaleCollator();
 
-  baseSorted.sort((a, b) => {
-    switch (visual.field) {
-      case "title": {
-        const cmp = collator.compare(a.title, b.title) * dirFactor;
-        if (cmp !== 0) return cmp;
-        const artistCmp = collator.compare(a.artist, b.artist);
-        if (artistCmp !== 0) return artistCmp;
-        const albumCmp = collator.compare(a.album, b.album);
-        if (albumCmp !== 0) return albumCmp;
-        const trkCmp = compareNullableTrackNumberAsc(a, b);
-        if (trkCmp !== 0) return trkCmp;
-        return a.id - b.id;
+    result.sort((a, b) => {
+      switch (visual.field) {
+        case "title": {
+          const cmp = collator.compare(a.title, b.title) * dirFactor;
+          if (cmp !== 0) return cmp;
+          const artistCmp = collator.compare(a.artist, b.artist);
+          if (artistCmp !== 0) return artistCmp;
+          const albumCmp = collator.compare(a.album, b.album);
+          if (albumCmp !== 0) return albumCmp;
+          const trkCmp = compareNullableTrackNumberAsc(a, b);
+          if (trkCmp !== 0) return trkCmp;
+          return a.id - b.id;
+        }
+
+        case "album": {
+          const albumCmp = collator.compare(a.album, b.album) * dirFactor;
+          if (albumCmp !== 0) return albumCmp;
+          const trkCmp = compareNullableTrackNumberAsc(a, b);
+          if (trkCmp !== 0) return trkCmp;
+          return compareStableTail(a, b, collator);
+        }
+
+        case "artist": {
+          const artistCmp = collator.compare(a.artist, b.artist) * dirFactor;
+          if (artistCmp !== 0) return artistCmp;
+          const albumCmp = collator.compare(a.album, b.album);
+          if (albumCmp !== 0) return albumCmp;
+          const trkCmp = compareNullableTrackNumberAsc(a, b);
+          if (trkCmp !== 0) return trkCmp;
+          return compareStableTail(a, b, collator);
+        }
+
+        case "duration": {
+          const durCmp = (a.duration_ms - b.duration_ms) * dirFactor;
+          if (durCmp !== 0) return durCmp;
+          return compareStableTail(a, b, collator);
+        }
+
+        default:
+          return 0;
       }
+    });
+  }
 
-      case "album": {
-        const albumCmp = collator.compare(a.album, b.album) * dirFactor;
-        if (albumCmp !== 0) return albumCmp;
-        const trkCmp = compareNullableTrackNumberAsc(a, b);
-        if (trkCmp !== 0) return trkCmp;
-        return compareStableTail(a, b);
-      }
-
-      case "artist": {
-        const artistCmp = collator.compare(a.artist, b.artist) * dirFactor;
-        if (artistCmp !== 0) return artistCmp;
-        const albumCmp = collator.compare(a.album, b.album);
-        if (albumCmp !== 0) return albumCmp;
-        const trkCmp = compareNullableTrackNumberAsc(a, b);
-        if (trkCmp !== 0) return trkCmp;
-        return compareStableTail(a, b);
-      }
-
-      case "duration": {
-        const durCmp = (a.duration_ms - b.duration_ms) * dirFactor;
-        if (durCmp !== 0) return durCmp;
-        return compareStableTail(a, b);
-      }
-
-      default:
-        return 0;
+  if (!perArrayCache) {
+    perArrayCache = new Map<string, Track[]>();
+    sortedViewCache.set(tracks, perArrayCache);
+  } else if (perArrayCache.size >= MAX_SORT_CACHE_PER_ARRAY) {
+    const oldestKey = perArrayCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      perArrayCache.delete(oldestKey);
     }
-  });
+  }
+  perArrayCache.set(cacheKey, result);
 
-  return baseSorted;
+  return result;
 }

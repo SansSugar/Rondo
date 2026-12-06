@@ -323,6 +323,7 @@ struct RuntimeInternal {
     toolbar_style_initialized: bool,
     win_hook_installed: bool,
     win_event_hooks: Vec<isize>,
+    hooked_explorer_pid: u32,
     last_anchored_slot: Option<PhysicalRect>,
     last_taskbar_al: Option<bool>,
     last_taskbar_edge: Option<TaskbarEdge>,
@@ -429,6 +430,7 @@ impl RuntimeInternal {
             toolbar_style_initialized: false,
             win_hook_installed: false,
             win_event_hooks: Vec::new(),
+            hooked_explorer_pid: 0,
             last_anchored_slot: None,
             last_taskbar_al: None,
             last_taskbar_edge: None,
@@ -475,6 +477,7 @@ pub struct LyricWindowManager {
     env_dirty: Arc<AtomicBool>,
     force_win32_resync: Arc<AtomicBool>,
     wake_pair: Arc<(Mutex<bool>, Condvar)>,
+    main_thread_id: std::thread::ThreadId,
 }
 
 impl LyricWindowManager {
@@ -494,7 +497,28 @@ impl LyricWindowManager {
             env_dirty: Arc::new(AtomicBool::new(false)),
             force_win32_resync: Arc::new(AtomicBool::new(false)),
             wake_pair: Arc::new((Mutex::new(false), Condvar::new())),
+            main_thread_id: std::thread::current().id(),
         }
+    }
+
+    fn ensure_lyric_windows_created(&self, app: &AppHandle) -> Result<(), String> {
+        if app.get_webview_window("desktop-lyric").is_some()
+            && app.get_webview_window("lyric-toolbar").is_some()
+        {
+            return Ok(());
+        }
+        if std::thread::current().id() == self.main_thread_id {
+            return crate::build_lyric_windows_on_main_thread(app);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let app_clone = app.clone();
+        app.run_on_main_thread(move || {
+            let res = crate::build_lyric_windows_on_main_thread(&app_clone);
+            let _ = tx.send(res);
+        })
+        .map_err(|e| format!("投递歌词副窗创建任务失败: {e}"))?;
+        rx.recv()
+            .map_err(|_| "歌词副窗创建线程响应通道意外关闭".to_string())?
     }
 
     /// 绑定配置管理器，用于持久化桌面歌词落位坐标。
@@ -520,8 +544,13 @@ impl LyricWindowManager {
         let cfg_opt = self.config_mgr.lock().clone();
         if let Some(cfg_mgr) = cfg_opt {
             let next_arr = pos.map(|(x, y)| [x, y]);
-            cfg_mgr.update(|cfg| {
-                cfg.desktop_lyric_pos = next_arr;
+            cfg_mgr.update_fast(|cfg| {
+                if cfg.desktop_lyric_pos != next_arr {
+                    cfg.desktop_lyric_pos = next_arr;
+                    true
+                } else {
+                    false
+                }
             });
         }
     }
@@ -610,7 +639,7 @@ impl LyricWindowManager {
                 let mut slow_tick_counter: u32 = 0;
                 while !mgr.monitor_stop.load(Ordering::Acquire) {
                     let env_triggered = mgr.env_dirty.swap(false, Ordering::AcqRel);
-                    let sleep_ms =
+                    let sleep_opt =
                         mgr.tick_monitor(&app, env_triggered || slow_tick_counter % 8 == 0);
                     slow_tick_counter = slow_tick_counter.wrapping_add(1);
 
@@ -620,7 +649,7 @@ impl LyricWindowManager {
 
                     #[cfg(target_os = "windows")]
                     {
-                        let want_high_res = sleep_ms <= 16;
+                        let want_high_res = sleep_opt.map(|ms| ms <= 16).unwrap_or(false);
                         if want_high_res && high_res_timer.is_none() {
                             high_res_timer = Some(win32_impl::HighResTimerGuard::begin_1ms());
                         } else if !want_high_res && high_res_timer.is_some() {
@@ -631,7 +660,12 @@ impl LyricWindowManager {
                     let (lock, cvar) = &*mgr.wake_pair;
                     let mut signaled = lock.lock();
                     if !*signaled && !mgr.monitor_stop.load(Ordering::Acquire) {
-                        cvar.wait_for(&mut signaled, Duration::from_millis(sleep_ms));
+                        if let Some(sleep_ms) = sleep_opt {
+                            cvar.wait_for(&mut signaled, Duration::from_millis(sleep_ms));
+                        } else {
+                            // 歌词窗口完全隐藏且无待完成退场动画/拖拽时，无限期休眠直到 wake_monitor 唤醒
+                            cvar.wait(&mut signaled);
+                        }
                     }
                     *signaled = false;
                 }
@@ -660,6 +694,7 @@ impl LyricWindowManager {
             let (hooks, lyric_hwnd, had_owner) = {
                 let mut rt = self.inner.lock();
                 rt.win_hook_installed = false;
+                rt.hooked_explorer_pid = 0;
                 let hooks = std::mem::take(&mut rt.win_event_hooks);
                 let l_hwnd = rt.lyric_hwnd;
                 let had = rt.last_lyric_owner_hwnd != 0;
@@ -887,6 +922,8 @@ impl LyricWindowManager {
         self.ui_apply_queued.store(false, Ordering::Release);
 
         let Some(lyric_win) = app.get_webview_window("desktop-lyric") else {
+            let snap = self.inner.lock().state.clone();
+            self.apply_tray_labels_on_main_thread(&snap);
             return;
         };
         let toolbar_win = app.get_webview_window("lyric-toolbar");
@@ -944,7 +981,13 @@ impl LyricWindowManager {
 
         // 收集初始化标记后立即释放锁，避免持锁期间调用 Win32 API
         let mut reclamped_desktop_pos: Option<(i32, i32)> = None;
-        let (need_init_lyric_style, need_init_toolbar_style, need_install_hook) = {
+        let (
+            need_init_lyric_style,
+            need_init_toolbar_style,
+            want_hooks,
+            win_hook_installed,
+            hooked_explorer_pid,
+        ) = {
             let mut rt = self.inner.lock();
             rt.state.desktop_display_scale = mon_display_scale;
             if rt.state.effective_mode == "desktop" {
@@ -979,7 +1022,9 @@ impl LyricWindowManager {
             (
                 !rt.lyric_style_initialized,
                 !rt.toolbar_style_initialized,
-                !rt.win_hook_installed,
+                rt.state.visible || rt.visibility_exit_deadline.is_some(),
+                rt.win_hook_installed,
+                rt.hooked_explorer_pid,
             )
         };
 
@@ -988,14 +1033,39 @@ impl LyricWindowManager {
         }
 
         #[cfg(target_os = "windows")]
-        if need_install_hook {
-            let hooks = win32_impl::install_zorder_event_hook(self, app);
-            if !hooks.is_empty() {
+        if !want_hooks && win_hook_installed {
+            let old_hooks = {
                 let mut rt = self.inner.lock();
-                rt.win_hook_installed = true;
-                rt.win_event_hooks = hooks;
+                rt.win_hook_installed = false;
+                rt.hooked_explorer_pid = 0;
+                std::mem::take(&mut rt.win_event_hooks)
+            };
+            win32_impl::unhook_zorder_event_hooks(&old_hooks);
+        } else if want_hooks {
+            let cur_explorer_pid = win32_impl::find_taskbar_process_id();
+            let need_reinstall = !win_hook_installed
+                || (cur_explorer_pid != 0 && cur_explorer_pid != hooked_explorer_pid);
+            if need_reinstall {
+                if win_hook_installed {
+                    let old_hooks = {
+                        let mut rt = self.inner.lock();
+                        rt.win_hook_installed = false;
+                        rt.hooked_explorer_pid = 0;
+                        std::mem::take(&mut rt.win_event_hooks)
+                    };
+                    win32_impl::unhook_zorder_event_hooks(&old_hooks);
+                }
+                let (hooks, installed_pid) = win32_impl::install_zorder_event_hook(self, app);
+                if !hooks.is_empty() {
+                    let mut rt = self.inner.lock();
+                    rt.win_hook_installed = true;
+                    rt.win_event_hooks = hooks;
+                    rt.hooked_explorer_pid = installed_pid;
+                }
             }
         }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (want_hooks, win_hook_installed, hooked_explorer_pid);
 
         #[cfg(target_os = "windows")]
         if need_init_lyric_style {
@@ -1558,12 +1628,27 @@ impl LyricWindowManager {
     }
 
     /// 刷新任务栏槽位探测、重算模式与可见性，并异步投递主线程同步窗口状态。
-    /// 未找到 `desktop-lyric` 窗口时返回 `Err`；非 Windows 平台跳过任务栏探测并回退桌面模式。
+    /// 若副窗尚未创建且处于隐藏态，仅同步内存状态与托盘文案，不提前实例化 WebView2。
     pub fn sync_now(&self, app: &AppHandle) -> Result<LyricWindowState, String> {
         if app.get_webview_window("desktop-lyric").is_none() {
-            return Err("未找到 desktop-lyric 窗口实例".to_string());
+            let want_visible = self.inner.lock().state.visible;
+            if want_visible {
+                self.ensure_lyric_windows_created(app)?;
+            } else {
+                let next_state = {
+                    let mut rt = self.inner.lock();
+                    Self::recompute_mode_and_layout(&mut rt, None);
+                    Self::recompute_visibility(&mut rt);
+                    rt.state.clone()
+                };
+                self.emit_state_if_needed(app);
+                self.request_ui_apply(app);
+                return Ok(next_state);
+            }
         }
 
+        #[cfg(target_os = "windows")]
+        win32_impl::invalidate_taskbar_theme_cache();
         let probe = Self::probe_cached_or_fresh(&self.inner, true);
         let next_state;
 
@@ -1602,6 +1687,9 @@ impl LyricWindowManager {
 
     /// 设置用户期望的歌词窗口可见状态；若当前处于可见态且转为隐藏，先进入 150ms 退场收拢期再执行原生隐藏。
     pub fn set_visible(&self, app: &AppHandle, visible: bool) -> Result<LyricWindowState, String> {
+        if visible {
+            self.ensure_lyric_windows_created(app)?;
+        }
         let mut delayed_exit_state: Option<LyricWindowState> = None;
         {
             let mut rt = self.inner.lock();
@@ -3118,8 +3206,8 @@ impl LyricWindowManager {
         still_animating
     }
 
-    // 后台监护单步执行（不阻塞 UI 线程），返回下一周期建议休眠毫秒数
-    fn tick_monitor(&self, app: &AppHandle, run_slow_checks: bool) -> u64 {
+    // 后台监护单步执行（不阻塞 UI 线程），返回下一周期建议休眠毫秒数；None 表示进入无超时深度休眠
+    fn tick_monitor(&self, app: &AppHandle, run_slow_checks: bool) -> Option<u64> {
         let (visible_flag, is_exiting_visibility) = {
             let rt = self.inner.lock();
             (rt.state.visible, rt.visibility_exit_deadline.is_some())
@@ -3132,7 +3220,10 @@ impl LyricWindowManager {
                     let _ = self.finish_drag(app, false);
                 }
             }
-            return 55;
+            if self.inner.lock().is_dragging {
+                return Some(55);
+            }
+            return None;
         }
 
         // 退场收拢期间仅监听全屏恢复与定时器到期，工具栏先到期时先行隐藏，总截止到期后再隐藏歌词窗口
@@ -3167,24 +3258,24 @@ impl LyricWindowManager {
             };
             if exit_finished {
                 self.request_ui_apply(app);
-                return 55;
+                return Some(55);
             }
             if toolbar_exit_finished {
                 self.request_ui_apply(app);
             }
             if still_exiting {
-                return 16;
+                return Some(16);
             }
         }
 
         // 拖拽期间以 4ms 步进追踪指针并跳过悬停与低频采样
         if self.step_active_drag(app) {
-            return 4;
+            return Some(4);
         }
 
         let animating_snap_dock = self.step_snap_dock_animation(app);
         if animating_snap_dock {
-            return 16;
+            return Some(16);
         }
 
         // 跨模式切换离场收拢期到期后原子切换至目标模式
@@ -3234,7 +3325,7 @@ impl LyricWindowManager {
             }
             // 先由主线程原子落位 HWND，再在 run_main_thread_ui_sync 末尾广播状态触发前端入场
             self.request_ui_apply(app);
-            return 16;
+            return Some(16);
         }
 
         self.check_fullscreen_fast(app);
@@ -3365,11 +3456,11 @@ impl LyricWindowManager {
         // 悬停检测与原生左键拖拽兜底（仅通过只读 GetWindowRect 查询坐标，避免主线程互锁）
         let near = self.update_hover_state(app);
         if animating_slide || in_transition || has_pending_timers {
-            16
+            Some(16)
         } else if near {
-            35
+            Some(35)
         } else {
-            55
+            Some(55)
         }
     }
 
@@ -4262,10 +4353,12 @@ mod win32_impl {
         DESKTOP_VISIBLE_PAD_V_DP, TASKBAR_IDEAL_SLOT_DP, TASKBAR_MIN_SLOT_DP,
         TASKBAR_VERTICAL_IDEAL_SLOT_DP, TASKBAR_VERTICAL_MIN_SLOT_DP,
     };
+    use parking_lot::Mutex;
     use std::ffi::c_void;
     use std::mem::size_of;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
     use tauri::{AppHandle, WebviewWindow};
     use windows::core::{w, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -4332,13 +4425,12 @@ mod win32_impl {
             return;
         };
 
-        // 捕获浏览器页内/F11 全屏缩放与任务栏位移
+        // 捕获来自 explorer.exe 的任务栏位移事件
         if event == EVENT_OBJECT_LOCATIONCHANGE {
             if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.0.is_null() {
                 return;
             }
-            let raw = hwnd.0 as isize;
-            if raw == get_foreground_hwnd_raw() || is_taskbar_hwnd_raw(raw) {
+            if is_taskbar_hwnd_raw(hwnd.0 as isize) {
                 mgr.env_dirty.store(true, Ordering::Release);
                 mgr.wake_monitor();
             }
@@ -4430,54 +4522,66 @@ mod win32_impl {
         }
     }
 
-    // 在主线程消息循环安装 OUTOFCONTEXT WinEvent 钩子，监听前台、最小化、重排与位置变化，返回已安装句柄列表以便退出卸载
-    pub fn install_zorder_event_hook(mgr: &LyricWindowManager, _app: &AppHandle) -> Vec<isize> {
+    pub fn find_taskbar_process_id() -> u32 {
+        unsafe {
+            let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), None) else {
+                return 0;
+            };
+            if hwnd.0.is_null() {
+                return 0;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            pid
+        }
+    }
+
+    // 在主线程消息循环安装 OUTOFCONTEXT WinEvent 钩子：前台与最小化监听全局，重排与位置变化严格限定为任务栏所在 explorer.exe PID
+    pub fn install_zorder_event_hook(mgr: &LyricWindowManager, _app: &AppHandle) -> (Vec<isize>, u32) {
         let _ = HOOK_MANAGER.set(mgr.clone());
+        let explorer_pid = find_taskbar_process_id();
         unsafe {
             let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-            let raw_handles = [
-                SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_FOREGROUND,
-                    None,
-                    Some(zorder_win_event_proc),
-                    0,
-                    0,
-                    flags,
-                ),
-                SetWinEventHook(
-                    EVENT_SYSTEM_MINIMIZESTART,
-                    EVENT_SYSTEM_MINIMIZEEND,
-                    None,
-                    Some(zorder_win_event_proc),
-                    0,
-                    0,
-                    flags,
-                ),
-                SetWinEventHook(
-                    EVENT_OBJECT_REORDER,
-                    EVENT_OBJECT_REORDER,
-                    None,
-                    Some(zorder_win_event_proc),
-                    0,
-                    0,
-                    flags,
-                ),
-                SetWinEventHook(
-                    EVENT_OBJECT_LOCATIONCHANGE,
-                    EVENT_OBJECT_LOCATIONCHANGE,
-                    None,
-                    Some(zorder_win_event_proc),
-                    0,
-                    0,
-                    flags,
-                ),
+            let mut hooks = Vec::with_capacity(4);
+            let global_specs = [
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             ];
-            raw_handles
-                .into_iter()
-                .filter(|h| !h.0.is_null())
-                .map(|h| h.0 as isize)
-                .collect()
+            for (ev_min, ev_max) in global_specs {
+                let h = SetWinEventHook(
+                    ev_min,
+                    ev_max,
+                    None,
+                    Some(zorder_win_event_proc),
+                    0,
+                    0,
+                    flags,
+                );
+                if !h.0.is_null() {
+                    hooks.push(h.0 as isize);
+                }
+            }
+            if explorer_pid != 0 {
+                let explorer_specs = [
+                    (EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER),
+                    (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+                ];
+                for (ev_min, ev_max) in explorer_specs {
+                    let h = SetWinEventHook(
+                        ev_min,
+                        ev_max,
+                        None,
+                        Some(zorder_win_event_proc),
+                        explorer_pid,
+                        0,
+                        flags,
+                    );
+                    if !h.0.is_null() {
+                        hooks.push(h.0 as isize);
+                    }
+                }
+            }
+            (hooks, explorer_pid)
         }
     }
 
@@ -4676,6 +4780,9 @@ mod win32_impl {
             || msg == WM_DISPLAYCHANGE
             || (tb_created != 0 && msg == tb_created)
         {
+            if msg == WM_SETTINGCHANGE || (tb_created != 0 && msg == tb_created) {
+                invalidate_taskbar_theme_cache();
+            }
             if let Some(mgr) = HOOK_MANAGER.get() {
                 mgr.force_win32_resync.store(true, Ordering::Release);
                 mgr.env_dirty.store(true, Ordering::Release);
@@ -5495,8 +5602,15 @@ mod win32_impl {
         .map(|v| v != 0)
     }
 
-    /// 综合 `SystemUsesLightTheme` 与任务栏强调色（`ColorPrevalence` + `AccentColor` ABGR 相对亮度）判定任务栏背景亮暗。
-    pub fn detect_taskbar_is_light() -> bool {
+    static TASKBAR_THEME_DIRTY: AtomicBool = AtomicBool::new(true);
+    static TASKBAR_THEME_CACHE: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+    const TASKBAR_THEME_CACHE_TTL: Duration = Duration::from_secs(3);
+
+    pub fn invalidate_taskbar_theme_cache() {
+        TASKBAR_THEME_DIRTY.store(true, Ordering::Release);
+    }
+
+    fn detect_taskbar_is_light_uncached() -> bool {
         if read_system_uses_light_theme().unwrap_or(false) {
             return true;
         }
@@ -5525,6 +5639,20 @@ mod win32_impl {
             }
         }
         false
+    }
+
+    /// 综合 `SystemUsesLightTheme` 与任务栏强调色（`ColorPrevalence` + `AccentColor` ABGR 相对亮度）判定任务栏背景亮暗（3 秒 TTL 缓存 + 系统设置变更即时失效）。
+    pub fn detect_taskbar_is_light() -> bool {
+        if !TASKBAR_THEME_DIRTY.swap(false, Ordering::AcqRel) {
+            if let Some((cached, at)) = *TASKBAR_THEME_CACHE.lock() {
+                if at.elapsed() < TASKBAR_THEME_CACHE_TTL {
+                    return cached;
+                }
+            }
+        }
+        let fresh = detect_taskbar_is_light_uncached();
+        *TASKBAR_THEME_CACHE.lock() = Some((fresh, Instant::now()));
+        fresh
     }
 
     pub fn read_taskbar_centered_pref() -> bool {

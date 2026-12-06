@@ -1,4 +1,6 @@
 use std::f32::consts::PI;
+use std::sync::Arc;
+use realfft::{num_complex::Complex, RealFftPlanner, RealToComplex};
 
 pub const FFT_SIZE: usize = 2048;
 pub const SPECTRUM_BANDS: usize = 128;
@@ -14,11 +16,33 @@ const TILT_MIN_DB: f32 = -9.0;
 const TILT_MAX_DB: f32 = 10.5;
 const ATTACK_ALPHA: f32 = 0.66;
 const DECAY_ALPHA: f32 = 0.26;
+const SETTLED_THRESHOLD: f32 = 1e-4;
 
-/// 2048 点实时 FFT 频谱处理器，按 ISO 对数频率分桶并施加高频斜率补偿与涨快落慢平滑。
+#[derive(Clone, Copy)]
+enum BandMapping {
+    AboveNyquist,
+    Interpolate { lo: usize, hi: usize, frac: f32 },
+    Range { start: usize, end: usize, inv_count: f32 },
+}
+
+#[derive(Clone, Copy)]
+struct BandLutEntry {
+    mapping: BandMapping,
+    tilt_minus_min_db: f32,
+}
+
+/// 2048 点实时 FFT 频谱处理器，基于 SIMD 实数 FFT 与按采样率缓存的对数分桶查表。
 pub struct SpectrumProcessor {
     hann_window: [f32; FFT_SIZE],
     smoothed_bands: [f32; SPECTRUM_BANDS],
+    settled: bool,
+    r2c: Arc<dyn RealToComplex<f32>>,
+    fft_in: Vec<f32>,
+    fft_out: Vec<Complex<f32>>,
+    fft_scratch: Vec<Complex<f32>>,
+    power_buf: [f32; FFT_SIZE / 2],
+    cached_sample_rate: u32,
+    band_lut: [BandLutEntry; SPECTRUM_BANDS],
 }
 
 impl SpectrumProcessor {
@@ -28,157 +52,203 @@ impl SpectrumProcessor {
             hann_window[i] = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE as f32 - 1.0)).cos());
         }
 
-        Self {
+        let mut planner = RealFftPlanner::<f32>::new();
+        let r2c = planner.plan_fft_forward(FFT_SIZE);
+        let fft_in = r2c.make_input_vec();
+        let fft_out = r2c.make_output_vec();
+        let fft_scratch = r2c.make_scratch_vec();
+
+        let mut proc = Self {
             hann_window,
             smoothed_bands: [0.0f32; SPECTRUM_BANDS],
-        }
+            settled: true,
+            r2c,
+            fft_in,
+            fft_out,
+            fft_scratch,
+            power_buf: [0.0f32; FFT_SIZE / 2],
+            cached_sample_rate: 0,
+            band_lut: [BandLutEntry {
+                mapping: BandMapping::AboveNyquist,
+                tilt_minus_min_db: 0.0,
+            }; SPECTRUM_BANDS],
+        };
+        proc.ensure_band_lut(48000);
+        proc
     }
 
-    /// 对 2048 点单声道 PCM 样本加汉宁窗执行 FFT，按实际采样率映射为 31.25Hz–16kHz 128 段对数频谱能量（值域 `[0.0, 1.0]`）。
-    pub fn compute_spectrum(
-        &mut self,
-        samples: &[f32; FFT_SIZE],
-        sample_rate: u32,
-    ) -> [f32; SPECTRUM_BANDS] {
-        let mut real = [0.0f32; FFT_SIZE];
-        let mut imag = [0.0f32; FFT_SIZE];
+    pub fn is_settled(&self) -> bool {
+        self.settled
+    }
 
-        for i in 0..FFT_SIZE {
-            real[i] = samples[i] * self.hann_window[i];
-            imag[i] = 0.0;
+    /// 立即清零频谱平滑状态（用于主窗口隐藏且暂停时清除残余能量）。
+    pub fn reset(&mut self) {
+        self.smoothed_bands.fill(0.0);
+        self.settled = true;
+    }
+
+    /// 暂停或静音时的零 FFT 衰减路径；返回 `(bands, settled)`，`settled == true` 表示已完全归零静止。
+    pub fn decay_only(&mut self) -> ([f32; SPECTRUM_BANDS], bool) {
+        if self.settled {
+            return (self.smoothed_bands, true);
         }
-
-        radix2_fft(&mut real, &mut imag);
-
-        let nyquist_len = FFT_SIZE / 2;
-        let nyquist_idx = nyquist_len - 1;
-        // 汉宁窗相干增益为 0.5，单边幅度乘子为 2/N，故 N*0.25 可将满幅正弦波归一化至 ~1.0 (0 dBFS)
-        let norm_scale = 1.0 / (FFT_SIZE as f32 * 0.25);
-        let mut magnitudes = [0.0f32; FFT_SIZE / 2];
-        for i in 0..nyquist_len {
-            magnitudes[i] = (real[i] * real[i] + imag[i] * imag[i]).sqrt() * norm_scale;
+        let decay_mul = 1.0 - DECAY_ALPHA;
+        let mut any_nonzero = false;
+        for b in &mut self.smoothed_bands {
+            let next = *b * decay_mul;
+            if next < SETTLED_THRESHOLD {
+                *b = 0.0;
+            } else {
+                *b = next;
+                any_nonzero = true;
+            }
         }
+        self.settled = !any_nonzero;
+        (self.smoothed_bands, self.settled)
+    }
 
-        let fs = if sample_rate >= 8000 {
-            sample_rate as f32
-        } else {
-            48000.0
-        };
+    fn ensure_band_lut(&mut self, sample_rate: u32) {
+        let fs_u32 = if sample_rate >= 8000 { sample_rate } else { 48000 };
+        if self.cached_sample_rate == fs_u32 {
+            return;
+        }
+        self.cached_sample_rate = fs_u32;
+
+        let fs = fs_u32 as f32;
         let bin_hz = fs / FFT_SIZE as f32;
+        let nyquist_idx = FFT_SIZE / 2 - 1;
         let total_octaves = (F_MAX / F_MIN).log2();
         let step_oct = total_octaves / (SPECTRUM_BANDS - 1) as f32;
+        let half_step_down = 2.0f32.powf(-0.5 * step_oct);
+        let half_step_up = 2.0f32.powf(0.5 * step_oct);
 
-        let mut current_bands = [0.0f32; SPECTRUM_BANDS];
         for b in 0..SPECTRUM_BANDS {
             let f_center = F_MIN * 2.0f32.powf(b as f32 * step_oct);
             if f_center > fs * 0.495 {
-                current_bands[b] = 0.0;
+                self.band_lut[b] = BandLutEntry {
+                    mapping: BandMapping::AboveNyquist,
+                    tilt_minus_min_db: 0.0,
+                };
                 continue;
             }
-            let f_low = (f_center * 2.0f32.powf(-0.5 * step_oct)).max(bin_hz);
-            let f_high = (f_center * 2.0f32.powf(0.5 * step_oct)).min(fs * 0.495);
+            let f_low = (f_center * half_step_down).max(bin_hz);
+            let f_high = (f_center * half_step_up).min(fs * 0.495);
 
             let bin_center = (f_center / bin_hz).clamp(1.0, nyquist_idx as f32);
             let bin_low = (f_low / bin_hz).clamp(1.0, nyquist_idx as f32);
             let bin_high = (f_high / bin_hz).clamp(bin_low, nyquist_idx as f32);
 
-            let mag = if bin_high - bin_low < 1.0 {
+            let mapping = if bin_high - bin_low < 1.0 {
                 let lo = bin_center.floor() as usize;
                 let hi = (lo + 1).min(nyquist_idx);
-                let frac = bin_center - lo as f32;
-                magnitudes[lo] * (1.0 - frac) + magnitudes[hi] * frac
-            } else {
-                let start_idx = bin_low.floor() as usize;
-                let end_idx = (bin_high.ceil() as usize).min(nyquist_idx);
-                let mut sum_sq = 0.0f32;
-                let mut peak = 0.0f32;
-                let count = (end_idx - start_idx + 1) as f32;
-                for i in start_idx..=end_idx {
-                    let m = magnitudes[i];
-                    sum_sq += m * m;
-                    if m > peak {
-                        peak = m;
-                    }
+                BandMapping::Interpolate {
+                    lo,
+                    hi,
+                    frac: bin_center - lo as f32,
                 }
-                let rms = (sum_sq / count).sqrt();
-                0.50 * rms + 0.50 * peak
+            } else {
+                let start = bin_low.floor() as usize;
+                let end = (bin_high.ceil() as usize).min(nyquist_idx);
+                BandMapping::Range {
+                    start,
+                    end,
+                    inv_count: 1.0 / (end - start + 1) as f32,
+                }
             };
 
-            let db = 20.0 * mag.max(1e-7).log10();
-            if db <= NOISE_GATE_DBFS {
-                current_bands[b] = 0.0;
-            } else {
-                let tilt_db = (TILT_DB_PER_OCTAVE * (f_center / TILT_REF_HZ).log2())
-                    .clamp(TILT_MIN_DB, TILT_MAX_DB);
-                current_bands[b] =
-                    ((db + tilt_db - MIN_DISPLAY_DB) / (MAX_DISPLAY_DB - MIN_DISPLAY_DB)).clamp(0.0, 1.0);
-            }
+            let tilt_db = (TILT_DB_PER_OCTAVE * (f_center / TILT_REF_HZ).log2())
+                .clamp(TILT_MIN_DB, TILT_MAX_DB);
+            self.band_lut[b] = BandLutEntry {
+                mapping,
+                tilt_minus_min_db: tilt_db - MIN_DISPLAY_DB,
+            };
         }
+    }
+
+    /// 对 2048 点单声道 PCM 样本加汉宁窗执行实数 FFT，按实际采样率映射为 31.25Hz–16kHz 128 段对数频谱能量（值域 `[0.0, 1.0]`）。
+    pub fn compute_spectrum(
+        &mut self,
+        samples: &[f32; FFT_SIZE],
+        sample_rate: u32,
+    ) -> [f32; SPECTRUM_BANDS] {
+        self.ensure_band_lut(sample_rate);
+
+        for i in 0..FFT_SIZE {
+            self.fft_in[i] = samples[i] * self.hann_window[i];
+        }
+
+        let _ = self.r2c.process_with_scratch(
+            &mut self.fft_in,
+            &mut self.fft_out,
+            &mut self.fft_scratch,
+        );
+
+        let nyquist_len = FFT_SIZE / 2;
+        // 汉宁窗相干增益为 0.5，单边幅度乘子为 2/N，故 N*0.25 可将满幅正弦波归一化至 ~1.0 (0 dBFS)
+        let norm_scale = 1.0 / (FFT_SIZE as f32 * 0.25);
+        let norm_scale_sq = norm_scale * norm_scale;
+        for i in 0..nyquist_len {
+            let c = self.fft_out[i];
+            self.power_buf[i] = (c.re * c.re + c.im * c.im) * norm_scale_sq;
+        }
+
+        let inv_span = 1.0 / (MAX_DISPLAY_DB - MIN_DISPLAY_DB);
+        let mut any_nonzero = false;
 
         for b in 0..SPECTRUM_BANDS {
-            let target = current_bands[b];
-            if target > self.smoothed_bands[b] {
-                self.smoothed_bands[b] =
-                    self.smoothed_bands[b] * (1.0 - ATTACK_ALPHA) + target * ATTACK_ALPHA;
+            let entry = self.band_lut[b];
+            let target = match entry.mapping {
+                BandMapping::AboveNyquist => 0.0,
+                BandMapping::Interpolate { lo, hi, frac } => {
+                    let mag =
+                        self.power_buf[lo].sqrt() * (1.0 - frac) + self.power_buf[hi].sqrt() * frac;
+                    let db = 20.0 * mag.max(1e-7).log10();
+                    if db <= NOISE_GATE_DBFS {
+                        0.0
+                    } else {
+                        ((db + entry.tilt_minus_min_db) * inv_span).clamp(0.0, 1.0)
+                    }
+                }
+                BandMapping::Range {
+                    start,
+                    end,
+                    inv_count,
+                } => {
+                    let mut sum_sq = 0.0f32;
+                    let mut peak_sq = 0.0f32;
+                    for i in start..=end {
+                        let p = self.power_buf[i];
+                        sum_sq += p;
+                        if p > peak_sq {
+                            peak_sq = p;
+                        }
+                    }
+                    let mag = 0.50 * (sum_sq * inv_count).sqrt() + 0.50 * peak_sq.sqrt();
+                    let db = 20.0 * mag.max(1e-7).log10();
+                    if db <= NOISE_GATE_DBFS {
+                        0.0
+                    } else {
+                        ((db + entry.tilt_minus_min_db) * inv_span).clamp(0.0, 1.0)
+                    }
+                }
+            };
+
+            let prev = self.smoothed_bands[b];
+            let next = if target > prev {
+                prev * (1.0 - ATTACK_ALPHA) + target * ATTACK_ALPHA
             } else {
-                self.smoothed_bands[b] =
-                    self.smoothed_bands[b] * (1.0 - DECAY_ALPHA) + target * DECAY_ALPHA;
+                prev * (1.0 - DECAY_ALPHA) + target * DECAY_ALPHA
+            };
+            if next < SETTLED_THRESHOLD {
+                self.smoothed_bands[b] = 0.0;
+            } else {
+                self.smoothed_bands[b] = next;
+                any_nonzero = true;
             }
         }
 
+        self.settled = !any_nonzero;
         self.smoothed_bands
-    }
-}
-
-fn radix2_fft(real: &mut [f32; FFT_SIZE], imag: &mut [f32; FFT_SIZE]) {
-    // 码位倒序置换
-    let mut j = 0;
-    for i in 0..FFT_SIZE - 1 {
-        if i < j {
-            real.swap(i, j);
-            imag.swap(i, j);
-        }
-        let mut k = FFT_SIZE / 2;
-        while k <= j {
-            j -= k;
-            k /= 2;
-        }
-        j += k;
-    }
-
-    // 原位蝶形运算
-    let mut len = 2;
-    while len <= FFT_SIZE {
-        let half_len = len / 2;
-        let angle = -2.0 * PI / len as f32;
-        let w_step_re = angle.cos();
-        let w_step_im = angle.sin();
-
-        let mut i = 0;
-        while i < FFT_SIZE {
-            let mut w_re = 1.0;
-            let mut w_im = 0.0;
-
-            for k in 0..half_len {
-                let u_re = real[i + k];
-                let u_im = imag[i + k];
-
-                let v_re = real[i + k + half_len] * w_re - imag[i + k + half_len] * w_im;
-                let v_im = real[i + k + half_len] * w_im + imag[i + k + half_len] * w_re;
-
-                real[i + k] = u_re + v_re;
-                imag[i + k] = u_im + v_im;
-                real[i + k + half_len] = u_re - v_re;
-                imag[i + k + half_len] = u_im - v_im;
-
-                let next_w_re = w_re * w_step_re - w_im * w_step_im;
-                let next_w_im = w_re * w_step_im + w_im * w_step_re;
-                w_re = next_w_re;
-                w_im = next_w_im;
-            }
-            i += len;
-        }
-        len *= 2;
     }
 }
 
@@ -247,6 +317,76 @@ mod tests {
             let f_center = F_MIN * 2.0f32.powf(b as f32 * step_oct);
             if f_center > sample_rate as f32 * 0.495 {
                 assert_eq!(bands[b], 0.0, "band {b} ({f_center}Hz) should be 0 above Nyquist");
+            }
+        }
+    }
+
+    #[test]
+    fn test_decay_only_reaches_settled_zero() {
+        let sample_rate = 48000u32;
+        let mut sp = SpectrumProcessor::new();
+        let mut samples = [0.0f32; FFT_SIZE];
+        for i in 0..FFT_SIZE {
+            samples[i] = 0.5 * (2.0 * PI * 1000.0 * i as f32 / sample_rate as f32).sin();
+        }
+        let initial = sp.compute_spectrum(&samples, sample_rate);
+        assert!(!sp.is_settled());
+        let mut prev_max = initial.iter().copied().fold(0.0f32, f32::max);
+        assert!(prev_max > 0.3);
+
+        let mut reached_settled = false;
+        for _ in 0..64 {
+            let (bands, settled) = sp.decay_only();
+            let cur_max = bands.iter().copied().fold(0.0f32, f32::max);
+            assert!(cur_max <= prev_max + 1e-6);
+            prev_max = cur_max;
+            if settled {
+                assert!(bands.iter().all(|&v| v == 0.0));
+                reached_settled = true;
+                break;
+            }
+        }
+        assert!(reached_settled, "decay_only should converge to settled zero within 64 frames");
+    }
+
+    #[test]
+    fn test_dynamic_sample_rate_switch_rebuilds_lut() {
+        let mut sp = SpectrumProcessor::new();
+
+        let mut s_48k = [0.0f32; FFT_SIZE];
+        for i in 0..FFT_SIZE {
+            s_48k[i] = 0.5 * (2.0 * PI * 8000.0 * i as f32 / 48000.0).sin();
+        }
+        let bands_48k = sp.compute_spectrum(&s_48k, 48000);
+        let peak_8k = bands_48k
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        assert!((peak_8k as isize - 113).abs() <= 1, "peak_8k={peak_8k}");
+
+        // 同一实例切换至 16kHz 采样率，1kHz 峰值应重新对齐且 >7.92kHz 频段应归零
+        sp.reset();
+        let mut s_16k = [0.0f32; FFT_SIZE];
+        for i in 0..FFT_SIZE {
+            s_16k[i] = 0.5 * (2.0 * PI * 1000.0 * i as f32 / 16000.0).sin();
+        }
+        let bands_16k = sp.compute_spectrum(&s_16k, 16000);
+        let peak_1k = bands_16k
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        assert!((peak_1k as isize - 71).abs() <= 1, "peak_1k={peak_1k}");
+
+        let total_octaves = (F_MAX / F_MIN).log2();
+        let step_oct = total_octaves / (SPECTRUM_BANDS - 1) as f32;
+        for b in 0..SPECTRUM_BANDS {
+            let f_center = F_MIN * 2.0f32.powf(b as f32 * step_oct);
+            if f_center > 16000.0 * 0.495 {
+                assert_eq!(bands_16k[b], 0.0, "band {b} ({f_center}Hz) should be 0 above 16kHz Nyquist");
             }
         }
     }

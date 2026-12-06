@@ -1,17 +1,22 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { motion, AnimatePresence, useMotionValue, useSpring, useMotionTemplate, animate } from "framer-motion";
 import { Track } from "../../types/library";
-import { usePlayerStore } from "../../stores/usePlayerStore";
+import { realtimeBus } from "../../stores/realtimeBus";
 import { useLibraryStore } from "../../stores/useLibraryStore";
+import { toThumbCoverUrl } from "../../utils/coverCache";
 import {
   analyzeCoverCrop,
   CoverCropResult,
   getCachedCoverCrop,
 } from "../../utils/coverEdgeAnalyzer";
 import {
-  getTonearmAssets,
-  getVinylMicroSpinDataUrl,
-  getVinylSurfaceDataUrl,
+  getCachedTonearmAssets,
+  getCachedVinylMicroSpinUrl,
+  getCachedVinylSurfaceUrl,
+  loadTonearmAssets,
+  loadVinylDiscAssets,
+  preloadOtherTonearmTheme,
+  TonearmAssetPair,
   TurntableTheme,
 } from "../../utils/vinylTexture";
 
@@ -35,32 +40,29 @@ const TONEARM_START_ANGLE = -7.2;
 const TONEARM_END_ANGLE = 14.5;
 const TONEARM_SWEEP_SPAN = TONEARM_END_ANGLE - TONEARM_START_ANGLE;
 
-// 仅 next/prev 切歌启用位移与模糊过渡，direct 切换保持原位淡入
+// 仅 next/prev 切歌启用位移过渡，direct 切换保持原位淡入；纯合成属性避免低端核显模糊重绘
 const coverSleeveVariants = {
   initial: (dir: string) => ({
     opacity: 0,
     scale: dir === "direct" ? 1.0 : 1.12,
     x: dir === "next" ? 8 : dir === "prev" ? -8 : 0,
-    filter: dir === "direct" ? "blur(0px)" : "blur(5px)",
   }),
   animate: {
     opacity: 1,
     scale: 1.0,
     x: 0,
-    filter: "blur(0px)",
     transition: { type: "spring" as const, stiffness: 360, damping: 30, mass: 0.8 },
   },
   exit: (dir: string) => ({
     opacity: 0,
     scale: dir === "direct" ? 1.0 : 1.06,
     x: dir === "next" ? -8 : dir === "prev" ? 8 : 0,
-    filter: dir === "direct" ? "blur(0px)" : "blur(4px)",
     transition: { duration: 0.24, ease: "easeOut" as const },
   }),
 };
 
 /** 黑胶唱机舞台组件，支持封套展开与居中裸盘双形态切换、角速度惯性旋转与唱臂循迹。 */
-export const TurntableDeck: React.FC<TurntableDeckProps> = ({
+const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   track,
   coverUrl,
   isPlaying,
@@ -84,6 +86,7 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
   const [isDiscSwapping, setIsDiscSwapping] = useState<boolean>(false);
 
   const cardRef = useRef<HTMLDivElement>(null);
+  const cardRectRef = useRef<DOMRect | null>(null);
 
   const springConfig = { stiffness: 260, damping: 22 };
   const rotateX = useSpring(0, springConfig);
@@ -95,7 +98,18 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
   const glareBackground = useMotionTemplate`radial-gradient(circle at ${glareX}% ${glareY}%, rgba(255,255,255,0.45) 0%, transparent 68%)`;
 
   useEffect(() => {
+    const clearRect = () => {
+      cardRectRef.current = null;
+    };
+    window.addEventListener("resize", clearRect);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && cardRef.current) {
+      ro = new ResizeObserver(clearRect);
+      ro.observe(cardRef.current);
+    }
     return () => {
+      window.removeEventListener("resize", clearRect);
+      ro?.disconnect();
       glareOpacityCtrlRef.current?.stop();
     };
   }, []);
@@ -107,9 +121,21 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     []
   );
 
+  const handlePointerEnter = useCallback(() => {
+    if (cardRef.current) {
+      cardRectRef.current = cardRef.current.getBoundingClientRect();
+    }
+  }, []);
+
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!cardRef.current) return;
-    const rect = cardRef.current.getBoundingClientRect();
+    let rect = cardRectRef.current;
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      rect = cardRef.current.getBoundingClientRect();
+      cardRectRef.current = rect;
+    }
+    if (rect.width <= 0 || rect.height <= 0) return;
+
     const nx = (e.clientX - rect.left) / rect.width - 0.5; // [-0.5, 0.5]
     const ny = (e.clientY - rect.top) / rect.height - 0.5; // [-0.5, 0.5]
 
@@ -148,17 +174,8 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
         offsetYPercent: 0,
       }
   );
-  const [labelCoverUrl, setLabelCoverUrl] = useState<string | null>(coverUrl);
-  const blobUrlRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (blobUrlRef.current) {
-        URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = null;
-      }
-    };
-  }, []);
+  // 盘标直接复用后端 256×256 缩略图协议，消除主线程重复解码与 PNG 重编码
+  const labelCoverUrl = useMemo(() => toThumbCoverUrl(coverUrl), [coverUrl]);
 
   useEffect(() => {
     if (!coverUrl) {
@@ -168,67 +185,10 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
         offsetXPercent: 0,
         offsetYPercent: 0,
       });
-      setLabelCoverUrl(null);
-      if (blobUrlRef.current) {
-        URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = null;
-      }
       return;
     }
 
     let isMounted = true;
-
-    // 居中 1:1 降采样至 256x256 Blob，避免原图旋转抗锯齿失真与大图解码开销
-    const img = new Image();
-    if (coverUrl.startsWith("http://") || coverUrl.startsWith("https://")) {
-      img.crossOrigin = "Anonymous";
-    }
-    img.src = coverUrl;
-
-    img.onload = () => {
-      if (!isMounted) return;
-      try {
-        const nw = img.naturalWidth || img.width;
-        const nh = img.naturalHeight || img.height;
-        const side = Math.min(nw, nh);
-        if (side <= 0) {
-          setLabelCoverUrl(coverUrl);
-          return;
-        }
-        const sx = (nw - side) / 2;
-        const sy = (nh - side) / 2;
-
-        const resampleCanvas = document.createElement("canvas");
-        resampleCanvas.width = 256;
-        resampleCanvas.height = 256;
-        const rCtx = resampleCanvas.getContext("2d");
-        if (rCtx) {
-          rCtx.imageSmoothingEnabled = true;
-          rCtx.imageSmoothingQuality = "high";
-          rCtx.drawImage(img, sx, sy, side, side, 0, 0, 256, 256);
-          resampleCanvas.toBlob(
-            (blob) => {
-              if (!isMounted || !blob) return;
-              if (blobUrlRef.current) {
-                URL.revokeObjectURL(blobUrlRef.current);
-              }
-              const newUrl = URL.createObjectURL(blob);
-              blobUrlRef.current = newUrl;
-              setLabelCoverUrl(newUrl);
-            },
-            "image/png"
-          );
-        }
-      } catch (err) {
-        console.warn("Label texture generation fallback:", err);
-        setLabelCoverUrl(coverUrl);
-      }
-    };
-
-    img.onerror = () => {
-      if (!isMounted) return;
-      setLabelCoverUrl(coverUrl);
-    };
 
     // 复用全局封面白边分析缓存（默认缩放 1.02），未命中时高优先级入队分析
     const cached = getCachedCoverCrop(coverUrl, 1.02);
@@ -429,16 +389,38 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     };
   }, [track?.id, isPlaying, cancelCueSequence, awaitMotionBeat, runAutoReturnSequence]);
 
-  const [liveRatio, setLiveRatio] = useState<number>(() => {
+  const initialRatio = (() => {
     const dur = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
-    const pos = positionMs ?? usePlayerStore.getState().positionMs;
+    const pos = positionMs ?? realtimeBus.positionMs;
     return dur > 0 ? Math.min(Math.max(pos / dur, 0), 1) : 0;
-  });
-  const lastRatioRef = useRef<number>(liveRatio);
+  })();
+  const lastRatioRef = useRef<number>(initialRatio);
+  const overrideAngleRef = useRef<number | null>(overrideAngle);
+  overrideAngleRef.current = overrideAngle;
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const suspendedRef = useRef<boolean>(suspended);
+  suspendedRef.current = suspended;
+  const durationMsRef = useRef<number>(durationMs);
+  durationMsRef.current = durationMs;
+  const trackDurationRef = useRef<number>(track?.duration_ms ?? 0);
+  trackDurationRef.current = track?.duration_ms ?? 0;
+
+  // 唱臂循迹角度几何标定（统一 248×248 坐标系，轴承圆心 213, 35，黑胶 196×196）：
+  // 引入槽 -7.2° (r ≈ 92.4px 盘径，rn ≈ 0.943) -> 引出槽 +14.5° (r ≈ 46.1px 盘径，唱头左缘稳居未收起封套右侧)
+  const initialArmAngle =
+    overrideAngle !== null
+      ? overrideAngle
+      : !isPlaying
+      ? TONEARM_PARK_ANGLE
+      : TONEARM_START_ANGLE + initialRatio * TONEARM_SWEEP_SPAN;
+
+  const armSpringAngle = useSpring(initialArmAngle, { stiffness: 120, damping: 20 });
+  const prevSuspendedForArmRef = useRef<boolean>(suspended);
 
   useEffect(() => {
-    const unsubscribe = usePlayerStore.subscribe((state) => {
-      const dur = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
+    const unsubscribe = realtimeBus.subscribe((state) => {
+      const dur = durationMsRef.current > 0 ? durationMsRef.current : trackDurationRef.current;
       if (dur <= 0) return;
       const currentR = Math.min(Math.max(state.positionMs / dur, 0), 1);
 
@@ -448,54 +430,40 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
       }
       prevPositionRef.current = state.positionMs;
 
-      // 进度变化 >= 0.001 才触发更新，节流唱臂重渲染频率
+      // 直驱 MotionValue 弹簧目标角，播放期间零 React 组件重渲染
       if (Math.abs(currentR - lastRatioRef.current) >= 0.001) {
         lastRatioRef.current = currentR;
-        setLiveRatio(currentR);
+        if (!suspendedRef.current && overrideAngleRef.current === null && isPlayingRef.current) {
+          armSpringAngle.set(TONEARM_START_ANGLE + currentR * TONEARM_SWEEP_SPAN);
+        }
       }
     });
     return unsubscribe;
-  }, [durationMs, track?.duration_ms, runAutoReturnSequence]);
-
-  // 唱臂循迹角度几何标定（统一 248×248 坐标系，轴承圆心 213, 35，黑胶 196×196）：
-  // 引入槽 -7.2° (r ≈ 92.4px 盘径，rn ≈ 0.943) -> 引出槽 +14.5° (r ≈ 46.1px 盘径，唱头左缘稳居未收起封套右侧)
-  const targetArmAngle = useMemo(() => {
-    if (overrideAngle !== null) {
-      return overrideAngle;
-    }
-    if (!isPlaying) {
-      return TONEARM_PARK_ANGLE; // 休止停靠角：臂管卡入底座右侧唱臂支架凹槽，唱头与挑针柄稳收于底座圆角内侧
-    }
-    return TONEARM_START_ANGLE + liveRatio * TONEARM_SWEEP_SPAN;
-  }, [isPlaying, overrideAngle, liveRatio]);
-
-  const armSpringAngle = useSpring(targetArmAngle, { stiffness: 120, damping: 20 });
-  const prevSuspendedForArmRef = useRef<boolean>(suspended);
+  }, [armSpringAngle, runAutoReturnSequence]);
 
   useEffect(() => {
     const justRestored = prevSuspendedForArmRef.current && !suspended;
     prevSuspendedForArmRef.current = suspended;
 
+    const dur = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
+    const pos = realtimeBus.positionMs;
+    const freshRatio = dur > 0 ? Math.min(Math.max(pos / dur, 0), 1) : lastRatioRef.current;
+    lastRatioRef.current = freshRatio;
+
+    const target =
+      overrideAngle !== null
+        ? overrideAngle
+        : !isPlaying
+        ? TONEARM_PARK_ANGLE
+        : TONEARM_START_ANGLE + freshRatio * TONEARM_SWEEP_SPAN;
+
     if (justRestored) {
-      const dur = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
-      const pos = usePlayerStore.getState().positionMs;
-      const freshRatio = dur > 0 ? Math.min(Math.max(pos / dur, 0), 1) : 0;
-      if (Math.abs(freshRatio - lastRatioRef.current) >= 0.001) {
-        lastRatioRef.current = freshRatio;
-        setLiveRatio(freshRatio);
-      }
-      const snapAngle =
-        overrideAngle !== null
-          ? overrideAngle
-          : !isPlaying
-          ? TONEARM_PARK_ANGLE
-          : TONEARM_START_ANGLE + freshRatio * TONEARM_SWEEP_SPAN;
-      armSpringAngle.jump(snapAngle);
+      armSpringAngle.jump(target);
       return;
     }
 
-    armSpringAngle.set(targetArmAngle);
-  }, [targetArmAngle, armSpringAngle, suspended, durationMs, track?.duration_ms, overrideAngle, isPlaying]);
+    armSpringAngle.set(target);
+  }, [armSpringAngle, suspended, durationMs, track?.duration_ms, overrideAngle, isPlaying]);
 
   // 监听根节点明暗主题变化，驱动 4× 金属唱臂贴图同步切换
   const [themeMode, setThemeMode] = useState<TurntableTheme>(() => {
@@ -523,9 +491,53 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  const vinylSurfaceUrl = useMemo(() => getVinylSurfaceDataUrl(), []);
-  const vinylSpinUrl = useMemo(() => getVinylMicroSpinDataUrl(), []);
-  const tonearmAssets = useMemo(() => getTonearmAssets(themeMode), [themeMode]);
+  const [vinylSurfaceUrl, setVinylSurfaceUrl] = useState<string>(
+    () => getCachedVinylSurfaceUrl() ?? ""
+  );
+  const [vinylSpinUrl, setVinylSpinUrl] = useState<string>(
+    () => getCachedVinylMicroSpinUrl() ?? ""
+  );
+  const [tonearmAssets, setTonearmAssets] = useState<TonearmAssetPair>(
+    () =>
+      getCachedTonearmAssets(themeMode) ?? {
+        metalUrl: "",
+        shadowUrl: "",
+        contactShadowUrl: "",
+      }
+  );
+
+  useEffect(() => {
+    let active = true;
+    void loadVinylDiscAssets().then((assets) => {
+      if (!active) return;
+      setVinylSurfaceUrl(assets.surfaceUrl);
+      setVinylSpinUrl(assets.microSpinUrl);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const cached = getCachedTonearmAssets(themeMode);
+    if (cached) {
+      setTonearmAssets(cached);
+      preloadOtherTonearmTheme(themeMode);
+      return;
+    }
+
+    // 未缓存主题在后台生成完成前保留旧贴图，避免切主题瞬间唱臂闪空
+    void loadTonearmAssets(themeMode).then((assets) => {
+      if (!active) return;
+      setTonearmAssets(assets);
+      preloadOtherTonearmTheme(themeMode);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [themeMode]);
 
   // 优先通过 CSS 变量 --bass-energy 驱动阴影缩放，避免 60fps 触发 React 重渲染
   const dynamicGlow = useMemo(() => {
@@ -539,6 +551,7 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
   return (
     <div
       ref={cardRef}
+      onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onClick={() => setIsFullVinylMode((prev) => !prev)}
@@ -1049,3 +1062,5 @@ export const TurntableDeck: React.FC<TurntableDeckProps> = ({
     </div>
   );
 };
+
+export const TurntableDeck = React.memo(TurntableDeckInner);

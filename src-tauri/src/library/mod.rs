@@ -1,3 +1,4 @@
+pub mod cover_cache;
 pub mod cue;
 pub mod db;
 pub mod lyrics;
@@ -7,6 +8,7 @@ pub mod online_match;
 pub mod playlist;
 pub mod scanner;
 
+pub use cover_cache::*;
 pub use cue::*;
 pub use db::*;
 pub use lyrics::*;

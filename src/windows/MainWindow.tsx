@@ -4,16 +4,28 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { motion, AnimatePresence } from "framer-motion";
 import { usePlayerStore } from "../stores/usePlayerStore";
+import { realtimeBus } from "../stores/realtimeBus";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { useSettingsStore } from "../stores/useSettingsStore";
 import { useEqStore } from "../stores/useEqStore";
 import { AppConfig } from "../types/settings";
 import { Track } from "../types/library";
 import { ControlIsland } from "../components/dock/ControlIsland";
-import { LibraryPanel } from "../components/panels/LibraryPanel";
 import { LibraryHeaderControls } from "../components/panels/LibraryHeaderControls";
-import { EqPanel } from "../components/panels/EqPanel";
-import { SettingsPanel } from "../components/panels/SettingsPanel";
+
+const preloadLibraryPanel = () => import("../components/panels/LibraryPanel");
+const preloadEqPanel = () => import("../components/panels/EqPanel");
+const preloadSettingsPanel = () => import("../components/panels/SettingsPanel");
+
+const LibraryPanel = React.lazy(() =>
+  preloadLibraryPanel().then((m) => ({ default: m.LibraryPanel }))
+);
+const EqPanel = React.lazy(() =>
+  preloadEqPanel().then((m) => ({ default: m.EqPanel }))
+);
+const SettingsPanel = React.lazy(() =>
+  preloadSettingsPanel().then((m) => ({ default: m.SettingsPanel }))
+);
 import { UnifiedStageModal, ModalMorphEndpoint } from "../components/panels/UnifiedStageModal";
 import {
   MORPH_CURVES,
@@ -296,15 +308,16 @@ export const MainWindow: React.FC = () => {
   }, [setWindowSuspended]);
 
   useEffect(() => {
-    const unsubscribe = usePlayerStore.subscribe((state) => {
+    const unsubscribe = realtimeBus.subscribe((state) => {
       // 二级面板打开或窗口最小化/托盘隐藏时暂停写入，减少主舞台离屏重绘开销
       if (activePanel || isWindowSuspended) return;
 
       const spectrum = state.spectrum;
+      const specLen = state.spectrumLength;
       const playing = state.isPlaying;
       let energy = 0;
-      if (spectrum && spectrum.length > 0 && playing) {
-        const sampleCount = Math.min(20, spectrum.length);
+      if (specLen > 0 && playing) {
+        const sampleCount = Math.min(20, specLen);
         let sum = 0;
         for (let i = 0; i < sampleCount; i++) {
           sum += spectrum[i] || 0;
@@ -523,22 +536,32 @@ export const MainWindow: React.FC = () => {
       fetchPlaylists();
       useLibraryStore.getState().fetchRecentTracks();
 
-      let appConfig: AppConfig | null = null;
-      try {
-        appConfig = await invoke<AppConfig>("get_app_config");
-        if (!active || !appConfig) return;
-        useSettingsStore.getState().hydrateFromAppConfig(appConfig);
-        useEqStore.getState().hydrateFromConfig(appConfig.eq);
-        useLibraryStore.getState().hydrateSortConfig(appConfig.librarySort);
-        useSettingsStore.getState().refreshGlobalHotkeyStatus();
-      } catch (err) {
-        console.warn("加载持久化配置失败:", err);
-      }
+      const appConfigPromise = invoke<AppConfig>("get_app_config")
+        .then((cfg) => {
+          if (active && cfg) {
+            useSettingsStore.getState().hydrateFromAppConfig(cfg);
+            useEqStore.getState().hydrateFromConfig(cfg.eq);
+            useLibraryStore.getState().hydrateSortConfig(cfg.librarySort);
+            useSettingsStore.getState().refreshGlobalHotkeyStatus();
+          }
+          return cfg;
+        })
+        .catch((err) => {
+          console.warn("加载持久化配置失败:", err);
+          return null as AppConfig | null;
+        });
 
-      const launchTracks = await invoke<Track[]>("take_pending_launch_tracks").catch(
+      const launchTracksPromise = invoke<Track[]>("take_pending_launch_tracks").catch(
         () => [] as Track[]
       );
-      await fetchTracks();
+
+      const tracksPromise = fetchTracks();
+
+      const [appConfig, launchTracks] = await Promise.all([
+        appConfigPromise,
+        launchTracksPromise,
+        tracksPromise,
+      ]);
       if (!active) return;
 
       if (launchTracks.length > 0) {
@@ -555,6 +578,39 @@ export const MainWindow: React.FC = () => {
       active = false;
     };
   }, [initStream, fetchTracks, fetchPlaylists, restoreSession]);
+
+  // 首帧渲染后空闲预热三大弹出面板 chunk，兼顾冷启动速度与首次点开即开
+  useEffect(() => {
+    let idleId: number | null = null;
+    let fallbackTimer: number | null = null;
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const startTimer = window.setTimeout(() => {
+      const warm = () => {
+        void preloadLibraryPanel();
+        void preloadEqPanel();
+        void preloadSettingsPanel();
+      };
+      if (typeof w.requestIdleCallback === "function") {
+        idleId = w.requestIdleCallback(warm, { timeout: 1500 });
+      } else {
+        fallbackTimer = window.setTimeout(warm, 60);
+      }
+    }, 800);
+
+    return () => {
+      window.clearTimeout(startTimer);
+      if (idleId !== null && typeof w.cancelIdleCallback === "function") {
+        w.cancelIdleCallback(idleId);
+      }
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+      }
+    };
+  }, []);
 
   // 窗口内快捷键分发器 + Windows 全局热键后台事件监听
   useEffect(() => {
@@ -701,20 +757,67 @@ export const MainWindow: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
+    let active = true;
+    let resizeTimer: number | null = null;
+    let unlistenResize: (() => void) | undefined;
+    let usingDomResize = false;
+
     const checkMaximized = async () => {
       try {
         const win = WebviewWindow.getCurrent();
         const max = await win.isMaximized();
-        setIsMaximized(max);
+        if (active) {
+          setIsMaximized(max);
+        }
       } catch {
         // 忽略窗口状态查询异常
       }
     };
-    checkMaximized();
 
-    window.addEventListener("resize", checkMaximized);
+    const scheduleCheck = () => {
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        void checkMaximized();
+      }, 100);
+    };
+
+    void checkMaximized();
+
+    try {
+      WebviewWindow.getCurrent()
+        .onResized(() => {
+          scheduleCheck();
+        })
+        .then((fn) => {
+          if (active) {
+            unlistenResize = fn;
+          } else {
+            fn();
+          }
+        })
+        .catch(() => {
+          if (active && !usingDomResize) {
+            usingDomResize = true;
+            window.addEventListener("resize", scheduleCheck);
+          }
+        });
+    } catch {
+      usingDomResize = true;
+      window.addEventListener("resize", scheduleCheck);
+    }
+
     return () => {
-      window.removeEventListener("resize", checkMaximized);
+      active = false;
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      unlistenResize?.();
+      if (usingDomResize) {
+        window.removeEventListener("resize", scheduleCheck);
+      }
     };
   }, []);
 
@@ -985,19 +1088,21 @@ export const MainWindow: React.FC = () => {
             onRestoreTooltipInstant={handleRestoreTooltipInstant}
             onHandoffToPopoverInstant={handleHandoffToPopoverInstant}
           >
-            {activePanel === "library" && (
-              <LibraryPanel headless onClose={handleClosePanel} />
-            )}
-            {activePanel === "eq" && (
-              <EqPanel headless suspended={isWindowSuspended} onClose={handleClosePanel} />
-            )}
-            {activePanel === "settings" && (
-              <SettingsPanel
-                headless
-                launchIntent={settingsLaunchIntent}
-                onClose={handleClosePanel}
-              />
-            )}
+            <React.Suspense fallback={null}>
+              {activePanel === "library" && (
+                <LibraryPanel headless onClose={handleClosePanel} />
+              )}
+              {activePanel === "eq" && (
+                <EqPanel headless suspended={isWindowSuspended} onClose={handleClosePanel} />
+              )}
+              {activePanel === "settings" && (
+                <SettingsPanel
+                  headless
+                  launchIntent={settingsLaunchIntent}
+                  onClose={handleClosePanel}
+                />
+              )}
+            </React.Suspense>
           </UnifiedStageModal>
         )}
       </AnimatePresence>

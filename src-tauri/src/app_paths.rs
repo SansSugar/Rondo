@@ -28,6 +28,10 @@ impl AppPaths {
     pub fn panic_log_path(&self) -> PathBuf {
         self.data_dir.join("panic.log")
     }
+
+    pub fn covers_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("cache").join("covers")
+    }
 }
 
 /// 判定当前是否应当进入便携模式。
@@ -133,6 +137,10 @@ mod tests {
         assert_eq!(paths.db_path(), PathBuf::from("D:/Rondo/data/library.db"));
         assert_eq!(paths.playlists_dir(), PathBuf::from("D:/Rondo/data/playlists"));
         assert_eq!(paths.panic_log_path(), PathBuf::from("D:/Rondo/data/panic.log"));
+        assert_eq!(
+            paths.covers_cache_dir(),
+            PathBuf::from("D:/Rondo/data/cache/covers")
+        );
     }
 
     #[test]

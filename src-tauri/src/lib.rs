@@ -101,9 +101,17 @@ pub(crate) fn persist_and_flush_on_exit(app: &tauri::AppHandle) {
             (eng.current_track_id(), eng.position_ms())
         };
         if let Some(tid) = track_id {
-            audio_state.config_mgr.update(|cfg| {
-                cfg.playback.last_track_id = Some(tid);
-                cfg.playback.last_position_ms = pos_ms;
+            audio_state.config_mgr.update_fast(|cfg| {
+                let mut changed = false;
+                if cfg.playback.last_track_id != Some(tid) {
+                    cfg.playback.last_track_id = Some(tid);
+                    changed = true;
+                }
+                if cfg.playback.last_position_ms != pos_ms {
+                    cfg.playback.last_position_ms = pos_ms;
+                    changed = true;
+                }
+                changed
             });
         }
         audio_state.config_mgr.flush();
@@ -345,9 +353,17 @@ fn handle_forwarded_instance_args(app: &tauri::AppHandle, argv: &[String], cwd: 
         let mut eng = audio_state.engine.lock();
         if eng.current_track_id().is_none() {
             if let Some((_, loaded, pos_ms, dur_ms)) = try_load_first_playable_track(&mut eng, &tracks) {
-                audio_state.config_mgr.update(|cfg| {
-                    cfg.playback.last_track_id = Some(loaded.id);
-                    cfg.playback.last_position_ms = 0;
+                audio_state.config_mgr.update_fast(|cfg| {
+                    let mut changed = false;
+                    if cfg.playback.last_track_id != Some(loaded.id) {
+                        cfg.playback.last_track_id = Some(loaded.id);
+                        changed = true;
+                    }
+                    if cfg.playback.last_position_ms != 0 {
+                        cfg.playback.last_position_ms = 0;
+                        changed = true;
+                    }
+                    changed
                 });
                 newly_loaded = Some((loaded, pos_ms, dur_ms));
             }
@@ -395,7 +411,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 static PANIC_LOG_PATH: OnceLock<Mutex<PathBuf>> = OnceLock::new();
 
 #[cfg(target_os = "windows")]
-fn apply_native_window_icon_raw(raw_hwnd: isize) {
+pub(crate) fn apply_native_window_icon_raw(raw_hwnd: isize) {
     if raw_hwnd == 0 {
         return;
     }
@@ -471,9 +487,9 @@ fn apply_native_window_icon_raw(raw_hwnd: isize) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn apply_native_window_icon_raw(_raw_hwnd: isize) {}
+pub(crate) fn apply_native_window_icon_raw(_raw_hwnd: isize) {}
 
-fn build_app_windows(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()> {
+fn build_main_window(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()> {
     let webview_dir = &app_paths.webview_dir;
 
     let main_window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
@@ -491,39 +507,72 @@ fn build_app_windows(app: &tauri::App, app_paths: &AppPaths) -> tauri::Result<()
     let _ = main_window.set_shadow(false);
     apply_native_window_icon_raw(main_window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
 
-    let desktop_lyric = WebviewWindowBuilder::new(app, "desktop-lyric", WebviewUrl::default())
-        .title("Rondo 桌面/任务栏歌词")
-        .inner_size(440.0, 48.0)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .focusable(false)
-        .shadow(false)
-        .visible(false)
-        .data_directory(webview_dir.clone())
-        .build()?;
-    apply_native_window_icon_raw(desktop_lyric.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
+    Ok(())
+}
 
-    let lyric_toolbar = WebviewWindowBuilder::new(app, "lyric-toolbar", WebviewUrl::default())
-        .title("Rondo 歌词悬浮控制栏")
-        .inner_size(236.0, 44.0)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .focusable(false)
-        .shadow(false)
-        .visible(false)
-        .data_directory(webview_dir.clone())
-        .build()?;
-    apply_native_window_icon_raw(lyric_toolbar.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
+/// 在主线程按需幂等创建 `desktop-lyric` 与 `lyric-toolbar` 副窗（严禁在未开启桌面歌词时冷启动预创建）。
+pub(crate) fn build_lyric_windows_on_main_thread(app: &tauri::AppHandle) -> Result<(), String> {
+    let app_paths = app
+        .try_state::<AppPaths>()
+        .ok_or_else(|| "应用路径尚未初始化，无法创建歌词副窗".to_string())?;
+    let webview_dir = app_paths.webview_dir.clone();
+
+    if app.get_webview_window("desktop-lyric").is_none() {
+        let desktop_lyric = WebviewWindowBuilder::new(app, "desktop-lyric", WebviewUrl::default())
+            .title("Rondo 桌面/任务栏歌词")
+            .inner_size(440.0, 48.0)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .focusable(false)
+            .shadow(false)
+            .visible(false)
+            .data_directory(webview_dir.clone())
+            .build()
+            .map_err(|e| format!("创建 desktop-lyric 窗口失败: {e}"))?;
+        apply_native_window_icon_raw(desktop_lyric.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
+    }
+
+    if app.get_webview_window("lyric-toolbar").is_none() {
+        let lyric_toolbar = WebviewWindowBuilder::new(app, "lyric-toolbar", WebviewUrl::default())
+            .title("Rondo 歌词悬浮控制栏")
+            .inner_size(236.0, 44.0)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .focusable(false)
+            .shadow(false)
+            .visible(false)
+            .data_directory(webview_dir)
+            .build()
+            .map_err(|e| format!("创建 lyric-toolbar 窗口失败: {e}"))?;
+        apply_native_window_icon_raw(lyric_toolbar.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
+    }
 
     Ok(())
+}
+
+fn build_cover_http_response(
+    status: u16,
+    mime: &str,
+    cache_control: &str,
+    body: Vec<u8>,
+) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
+        .header("Cache-Control", cache_control)
+        .body(body)
+        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
 
 pub fn run() {
@@ -543,6 +592,67 @@ pub fn run() {
     tracing_subscriber::fmt::init();
 
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("rondo-cover", move |ctx, request, responder| {
+            if request.method() == tauri::http::Method::OPTIONS {
+                responder.respond(build_cover_http_response(
+                    204,
+                    "text/plain",
+                    "public, max-age=31536000",
+                    Vec::new(),
+                ));
+                return;
+            }
+
+            let path = request.uri().path().trim_matches('/');
+            let mut parts = path.split('/');
+            let parsed = match (parts.next(), parts.next(), parts.next()) {
+                (Some(hash), Some(tier_str), None) if library::is_valid_cover_hash(hash) => {
+                    library::CoverSizeTier::from_str_strict(tier_str)
+                        .map(|tier| (hash.to_string(), tier))
+                }
+                _ => None,
+            };
+
+            let Some((hash, tier)) = parsed else {
+                responder.respond(build_cover_http_response(
+                    404,
+                    "text/plain",
+                    "no-store",
+                    Vec::new(),
+                ));
+                return;
+            };
+
+            let app_handle = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let Some(app_paths) = app_handle.try_state::<AppPaths>() else {
+                    responder.respond(build_cover_http_response(
+                        404,
+                        "text/plain",
+                        "no-store",
+                        Vec::new(),
+                    ));
+                    return;
+                };
+                let cache_dir = app_paths.covers_cache_dir();
+                let audio_state = app_handle.try_state::<AppAudioState>();
+                let db_ref = audio_state.as_ref().map(|st| st.db.as_ref());
+                match library::load_cached_cover_response(&cache_dir, db_ref, &hash, tier) {
+                    Some((mime, bytes)) => responder.respond(build_cover_http_response(
+                        200,
+                        mime,
+                        "public, max-age=31536000, immutable",
+                        bytes,
+                    )),
+                    None => responder.respond(build_cover_http_response(
+                        404,
+                        "text/plain",
+                        "no-store",
+                        Vec::new(),
+                    )),
+                }
+            });
+        })
         .setup(|app| {
             let app_paths = resolve_app_paths(app.handle());
             let early_forwarded_args: Arc<Mutex<Vec<(Vec<String>, String)>>> =
@@ -617,95 +727,224 @@ pub fn run() {
             let db_path = app_paths.db_path();
             let config_path = app_paths.config_path();
             let config_mgr = Arc::new(ConfigManager::new(config_path));
-            let mut startup_cfg = config_mgr.snapshot();
+            let initial_cfg = config_mgr.snapshot_core();
 
-            let req_backend_code = backend_str_to_code(&startup_cfg.settings.audio_backend);
-            let req_latency_ms = startup_cfg.settings.buffer_latency_ms;
-            let req_gapless = startup_cfg.settings.gapless_playback;
-            let req_device_id = startup_cfg.settings.audio_device_id.clone();
+            let raw_cli_args: Vec<String> = std::env::args().skip(1).collect();
+            let current_dir = std::env::current_dir().ok();
 
-            // 在独立线程按持久化输出配置初始化 miniaudio，避免干扰 Windows 主线程 STA COM 模式
-            let engine_join = std::thread::spawn(move || {
-                AudioEngine::new_with_config(
-                    req_backend_code,
-                    req_latency_ms,
-                    req_gapless,
-                    req_device_id.as_deref(),
-                )
-            })
-            .join();
-            let engine = match engine_join {
-                Ok(Ok(e)) => Arc::new(Mutex::new(e)),
-                Ok(Err(err)) => {
-                    show_startup_fatal_error(
-                        app.handle(),
-                        &app_paths.panic_log_path(),
-                        &if is_zh_sys {
+            struct StartupInitBundle {
+                engine: Arc<Mutex<AudioEngine>>,
+                db: Arc<LibraryDatabase>,
+                startup_cfg: config::AppConfig,
+                launch_pending: Vec<Track>,
+                initial_integration_track: Option<(Track, u32, u32, bool)>,
+            }
+
+            let config_mgr_bg = config_mgr.clone();
+            let db_path_bg = db_path.clone();
+            let bg_init_handle = std::thread::Builder::new()
+                .name("rondo-startup-init".to_string())
+                .spawn(move || -> Result<StartupInitBundle, String> {
+                    let mut startup_cfg = initial_cfg;
+                    let req_backend_code = backend_str_to_code(&startup_cfg.settings.audio_backend);
+                    let req_latency_ms = startup_cfg.settings.buffer_latency_ms;
+                    let req_gapless = startup_cfg.settings.gapless_playback;
+                    let req_device_id = startup_cfg.settings.audio_device_id.clone();
+
+                    // 并行初始化音频引擎与 SQLite 曲库，并与主线程 WebView2 创建形成三路并发
+                    let db_join_handle = std::thread::Builder::new()
+                        .name("rondo-db-init".to_string())
+                        .spawn(move || LibraryDatabase::new(&db_path_bg));
+
+                    let engine = AudioEngine::new_with_config(
+                        req_backend_code,
+                        req_latency_ms,
+                        req_gapless,
+                        req_device_id.as_deref(),
+                    )
+                    .map(|e| Arc::new(Mutex::new(e)))
+                    .map_err(|err| {
+                        if is_zh_sys {
                             format!("音频引擎初始化失败: {err}")
                         } else {
                             format!("Failed to initialize audio engine: {err}")
-                        },
-                    );
-                }
-                Err(_) => {
-                    show_startup_fatal_error(
-                        app.handle(),
-                        &app_paths.panic_log_path(),
-                        if is_zh_sys {
-                            "音频引擎初始化线程异常中止"
-                        } else {
-                            "Audio engine initialization thread terminated unexpectedly"
-                        },
-                    );
-                }
-            };
-
-            {
-                let status = engine.lock().output_status();
-                if status.exclusive_fallback
-                    || status.device_fallback
-                    || status.effective_backend != startup_cfg.settings.audio_backend
-                    || status.effective_device_id != startup_cfg.settings.audio_device_id
-                {
-                    tracing::warn!(
-                        "音频输出 {:?}/{:?} 初始化受限，已切换至 {} / {:?} (exclusive_fallback={}, device_fallback={})",
-                        startup_cfg.settings.audio_backend,
-                        startup_cfg.settings.audio_device_id,
-                        status.effective_backend,
-                        status.effective_device_id,
-                        status.exclusive_fallback,
-                        status.device_fallback
-                    );
-                    startup_cfg = config_mgr.update(|cfg| {
-                        if status.effective_backend != "Null" {
-                            cfg.settings.audio_backend = status.effective_backend.clone();
                         }
-                        cfg.settings.buffer_latency_ms = status.buffer_latency_ms;
-                        cfg.settings.audio_device_id = status.effective_device_id.clone();
-                    });
-                }
-            }
+                    })?;
 
-            let db = match LibraryDatabase::new(&db_path) {
-                Ok(d) => Arc::new(d),
-                Err(err) => {
-                    show_startup_fatal_error(
-                        app.handle(),
-                        &app_paths.panic_log_path(),
-                        &if is_zh_sys {
+                    {
+                        let status = engine.lock().output_status();
+                        if status.exclusive_fallback
+                            || status.device_fallback
+                            || status.effective_backend != startup_cfg.settings.audio_backend
+                            || status.effective_device_id != startup_cfg.settings.audio_device_id
+                        {
+                            tracing::warn!(
+                                "音频输出 {:?}/{:?} 初始化受限，已切换至 {} / {:?} (exclusive_fallback={}, device_fallback={})",
+                                startup_cfg.settings.audio_backend,
+                                startup_cfg.settings.audio_device_id,
+                                status.effective_backend,
+                                status.effective_device_id,
+                                status.exclusive_fallback,
+                                status.device_fallback
+                            );
+                            startup_cfg = config_mgr_bg.update(|cfg| {
+                                if status.effective_backend != "Null" {
+                                    cfg.settings.audio_backend = status.effective_backend.clone();
+                                }
+                                cfg.settings.buffer_latency_ms = status.buffer_latency_ms;
+                                cfg.settings.audio_device_id = status.effective_device_id.clone();
+                            });
+                        }
+                    }
+
+                    let db_res = match db_join_handle {
+                        Ok(h) => h.join().map_err(|_| {
+                            if is_zh_sys {
+                                "曲库数据库初始化线程异常中止".to_string()
+                            } else {
+                                "Library database initialization thread terminated unexpectedly"
+                                    .to_string()
+                            }
+                        })?,
+                        Err(_) => LibraryDatabase::new(&db_path),
+                    };
+                    let db = db_res.map(Arc::new).map_err(|err| {
+                        if is_zh_sys {
                             format!("曲库数据库初始化失败 ({}): {err}", db_path.display())
                         } else {
                             format!(
                                 "Failed to initialize library database ({}): {err}",
                                 db_path.display()
                             )
-                        },
-                    );
-                }
-            };
+                        }
+                    })?;
 
-            // 先于 WindowsIntegrationManager 创建全部 WebView 窗口并注入 data_directory，确保 HWND 就绪且缓存目录隔离
-            if let Err(err) = build_app_windows(app, &app_paths) {
+                    let cli_audio_paths =
+                        extract_audio_paths_from_args(&raw_cli_args, current_dir.as_deref());
+                    let launch_tracks = if !cli_audio_paths.is_empty() {
+                        import_audio_paths(&cli_audio_paths, &db)
+                    } else {
+                        Vec::new()
+                    };
+
+                    let mut launch_pending = Vec::new();
+                    let mut initial_integration_track: Option<(Track, u32, u32, bool)> = None;
+                    {
+                        let mut eng = engine.lock();
+                        eng.set_volume(startup_cfg.volume);
+                        eng.set_muted(startup_cfg.muted);
+                        eng.set_eq_enabled(startup_cfg.eq.enabled);
+                        for (i, &gain) in startup_cfg.eq.bands.iter().enumerate() {
+                            eng.set_eq_band(i, gain);
+                        }
+                        eng.set_replay_gain_enabled(startup_cfg.eq.replay_gain_enabled);
+
+                        let loaded_from_launch = if !launch_tracks.is_empty() {
+                            if let Some((ordered, loaded, pos_ms, dur_ms)) =
+                                try_load_first_playable_track(&mut eng, &launch_tracks)
+                            {
+                                launch_pending = ordered;
+                                config_mgr_bg.update_fast(|cfg| {
+                                    let mut changed = false;
+                                    if cfg.playback.last_track_id != Some(loaded.id) {
+                                        cfg.playback.last_track_id = Some(loaded.id);
+                                        changed = true;
+                                    }
+                                    if cfg.playback.last_position_ms != 0 {
+                                        cfg.playback.last_position_ms = 0;
+                                        changed = true;
+                                    }
+                                    changed
+                                });
+                                initial_integration_track = Some((loaded, pos_ms, dur_ms, true));
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+
+                        if !loaded_from_launch {
+                            if let Some(track_id) = startup_cfg.playback.last_track_id {
+                                match db.get_track_by_id(track_id) {
+                                    Ok(Some(track))
+                                        if std::path::Path::new(&track.file_path).is_file() =>
+                                    {
+                                        match load_library_track_into_engine(
+                                            &mut eng,
+                                            &track,
+                                            Some(startup_cfg.playback.last_position_ms),
+                                            false,
+                                        ) {
+                                            Ok(snap) => {
+                                                initial_integration_track = Some((
+                                                    track,
+                                                    snap.position_ms,
+                                                    snap.duration_ms,
+                                                    false,
+                                                ));
+                                            }
+                                            Err(err) => {
+                                                tracing::warn!(
+                                                    "启动恢复上次曲目失败 (id={track_id}): {err}"
+                                                );
+                                                config_mgr_bg.update_fast(|cfg| {
+                                                    let changed = cfg.playback.last_track_id.is_some()
+                                                        || cfg.playback.last_position_ms != 0;
+                                                    cfg.playback.last_track_id = None;
+                                                    cfg.playback.last_position_ms = 0;
+                                                    changed
+                                                });
+                                            }
+                                        }
+                                    }
+                                    Ok(Some(track)) => {
+                                        tracing::warn!(
+                                            "启动恢复跳过缺失文件: {}",
+                                            track.file_path
+                                        );
+                                        config_mgr_bg.update_fast(|cfg| {
+                                            let changed = cfg.playback.last_track_id.is_some()
+                                                || cfg.playback.last_position_ms != 0;
+                                            cfg.playback.last_track_id = None;
+                                            cfg.playback.last_position_ms = 0;
+                                            changed
+                                        });
+                                    }
+                                    Ok(None) => {
+                                        tracing::warn!(
+                                            "启动恢复未找到曲目记录 (id={track_id})，清除失效断点"
+                                        );
+                                        config_mgr_bg.update_fast(|cfg| {
+                                            let changed = cfg.playback.last_track_id.is_some()
+                                                || cfg.playback.last_position_ms != 0;
+                                            cfg.playback.last_track_id = None;
+                                            cfg.playback.last_position_ms = 0;
+                                            changed
+                                        });
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            "启动查询上次曲目失败 (id={track_id}): {err}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Ok(StartupInitBundle {
+                        engine,
+                        db,
+                        startup_cfg,
+                        launch_pending,
+                        initial_integration_track,
+                    })
+                });
+
+            // 主线程并行创建主 WebView2 窗口并注入 data_directory，副窗（desktop-lyric / lyric-toolbar）按需懒创建
+            if let Err(err) = build_main_window(app, &app_paths) {
                 #[cfg(target_os = "windows")]
                 {
                     let err_lower = err.to_string().to_ascii_lowercase();
@@ -727,97 +966,50 @@ pub fn run() {
                 );
             }
 
-            let win_integration = WindowsIntegrationManager::new(app.handle().clone());
-            let pending_launch_tracks: Arc<Mutex<Vec<Track>>> = Arc::new(Mutex::new(Vec::new()));
-            let frontend_ready = Arc::new(AtomicBool::new(false));
-            let mut initial_integration_track: Option<(Track, u32, u32, bool)> = None;
-
-            let raw_cli_args: Vec<String> = std::env::args().skip(1).collect();
-            let current_dir = std::env::current_dir().ok();
-            let cli_audio_paths =
-                extract_audio_paths_from_args(&raw_cli_args, current_dir.as_deref());
-            let launch_tracks = if !cli_audio_paths.is_empty() {
-                import_audio_paths(&cli_audio_paths, &db)
-            } else {
-                Vec::new()
+            let StartupInitBundle {
+                engine,
+                db,
+                startup_cfg,
+                launch_pending,
+                initial_integration_track,
+            } = match bg_init_handle {
+                Ok(handle) => match handle.join() {
+                    Ok(Ok(bundle)) => bundle,
+                    Ok(Err(msg)) => {
+                        show_startup_fatal_error(app.handle(), &app_paths.panic_log_path(), &msg);
+                    }
+                    Err(_) => {
+                        show_startup_fatal_error(
+                            app.handle(),
+                            &app_paths.panic_log_path(),
+                            if is_zh_sys {
+                                "启动初始化线程异常中止"
+                            } else {
+                                "Startup initialization thread terminated unexpectedly"
+                            },
+                        );
+                    }
+                },
+                Err(err) => {
+                    show_startup_fatal_error(
+                        app.handle(),
+                        &app_paths.panic_log_path(),
+                        &if is_zh_sys {
+                            format!("启动初始化线程创建失败: {err}")
+                        } else {
+                            format!("Failed to spawn startup initialization thread: {err}")
+                        },
+                    );
+                }
             };
 
-            {
-                let mut eng = engine.lock();
-                eng.set_volume(startup_cfg.volume);
-                eng.set_muted(startup_cfg.muted);
-                eng.set_eq_enabled(startup_cfg.eq.enabled);
-                for (i, &gain) in startup_cfg.eq.bands.iter().enumerate() {
-                    eng.set_eq_band(i, gain);
-                }
-                eng.set_replay_gain_enabled(startup_cfg.eq.replay_gain_enabled);
-
-                let loaded_from_launch = if !launch_tracks.is_empty() {
-                    if let Some((ordered, loaded, pos_ms, dur_ms)) =
-                        try_load_first_playable_track(&mut eng, &launch_tracks)
-                    {
-                        *pending_launch_tracks.lock() = ordered;
-                        config_mgr.update(|cfg| {
-                            cfg.playback.last_track_id = Some(loaded.id);
-                            cfg.playback.last_position_ms = 0;
-                        });
-                        initial_integration_track = Some((loaded, pos_ms, dur_ms, true));
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-
-                if !loaded_from_launch {
-                    if let Some(track_id) = startup_cfg.playback.last_track_id {
-                        match db.get_track_by_id(track_id) {
-                            Ok(Some(track)) if std::path::Path::new(&track.file_path).is_file() => {
-                                match load_library_track_into_engine(
-                                    &mut eng,
-                                    &track,
-                                    Some(startup_cfg.playback.last_position_ms),
-                                    false,
-                                ) {
-                                    Ok(snap) => {
-                                        initial_integration_track = Some((
-                                            track,
-                                            snap.position_ms,
-                                            snap.duration_ms,
-                                            false,
-                                        ));
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!("启动恢复上次曲目失败 (id={track_id}): {err}");
-                                        config_mgr.update(|cfg| {
-                                            cfg.playback.last_track_id = None;
-                                            cfg.playback.last_position_ms = 0;
-                                        });
-                                    }
-                                }
-                            }
-                            Ok(Some(track)) => {
-                                tracing::warn!("启动恢复跳过缺失文件: {}", track.file_path);
-                                config_mgr.update(|cfg| {
-                                    cfg.playback.last_track_id = None;
-                                    cfg.playback.last_position_ms = 0;
-                                });
-                            }
-                            Ok(None) => {
-                                tracing::warn!("启动恢复未找到曲目记录 (id={track_id})，清除失效断点");
-                                config_mgr.update(|cfg| {
-                                    cfg.playback.last_track_id = None;
-                                    cfg.playback.last_position_ms = 0;
-                                });
-                            }
-                            Err(err) => {
-                                tracing::warn!("启动查询上次曲目失败 (id={track_id}): {err}");
-                            }
-                        }
-                    }
-                }
-            }
+            let win_integration = WindowsIntegrationManager::new(
+                app.handle().clone(),
+                db.clone(),
+                app_paths.covers_cache_dir(),
+            );
+            let pending_launch_tracks: Arc<Mutex<Vec<Track>>> = Arc::new(Mutex::new(launch_pending));
+            let frontend_ready = Arc::new(AtomicBool::new(false));
 
             let config_mgr_for_lyric = config_mgr.clone();
             let stream_mgr = Arc::new(StreamManager::new());
@@ -999,10 +1191,16 @@ pub fn run() {
 
             let _tray = builder.build(app)?;
 
-            let _ = lyric_mgr.sync_now(app.handle());
             lyric_mgr.start_monitor(app.handle().clone());
 
-            file_associations::repair_association_path_if_needed();
+            if let Err(err) = std::thread::Builder::new()
+                .name("repair-file-assoc".to_string())
+                .spawn(|| {
+                    file_associations::repair_association_path_if_needed();
+                })
+            {
+                tracing::warn!("启动文件关联自修线程创建失败: {err}");
+            }
 
             Ok(())
         })

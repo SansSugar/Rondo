@@ -158,10 +158,11 @@ mod imp {
         pending_probes: VecDeque<(String, mpsc::Sender<GlobalHotkeyProbeResult>)>,
     }
 
+    #[derive(Clone)]
     pub struct GlobalHotkeyManager {
-        thread_id: AtomicU32,
+        thread_id: Arc<AtomicU32>,
         shared: Arc<Mutex<SharedState>>,
-        thread_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+        thread_handle: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
     }
 
     impl GlobalHotkeyManager {
@@ -263,9 +264,9 @@ mod imp {
             let thread_id = ready_rx.recv().unwrap_or(0);
 
             Self {
-                thread_id: AtomicU32::new(thread_id),
+                thread_id: Arc::new(AtomicU32::new(thread_id)),
                 shared,
-                thread_handle: Mutex::new(Some(handle)),
+                thread_handle: Arc::new(Mutex::new(Some(handle))),
             }
         }
 
@@ -537,8 +538,9 @@ mod imp {
     use super::*;
     use parking_lot::Mutex;
 
+    #[derive(Clone)]
     pub struct GlobalHotkeyManager {
-        statuses: Mutex<Vec<GlobalHotkeyEntryStatus>>,
+        statuses: Arc<Mutex<Vec<GlobalHotkeyEntryStatus>>>,
     }
 
     impl GlobalHotkeyManager {
@@ -554,7 +556,7 @@ mod imp {
                 })
                 .collect();
             Self {
-                statuses: Mutex::new(statuses),
+                statuses: Arc::new(Mutex::new(statuses)),
             }
         }
 

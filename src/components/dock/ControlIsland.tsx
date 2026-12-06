@@ -4,6 +4,7 @@ import { motion, AnimatePresence, useMotionValue, usePresence, animate } from "f
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { usePlayerStore } from "../../stores/usePlayerStore";
+import { realtimeBus } from "../../stores/realtimeBus";
 import { useLibraryStore, getPlayModeLabel, PlayMode } from "../../stores/useLibraryStore";
 import { useTranslation } from "../../i18n";
 import { useSettingsStore } from "../../stores/useSettingsStore";
@@ -1015,16 +1016,16 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     };
     applyShadow(0);
 
-    const unsubscribe = usePlayerStore.subscribe((state) => {
+    const unsubscribe = realtimeBus.subscribe((state) => {
       if (!islandRef.current) return;
-      if (!state.isPlaying || !state.spectrum || state.spectrum.length === 0) {
+      if (!state.isPlaying || state.spectrumLength === 0) {
         if (lastPulse !== 0) {
           lastPulse = 0;
           applyShadow(0);
         }
         return;
       }
-      const count = Math.min(20, state.spectrum.length);
+      const count = Math.min(20, state.spectrumLength);
       let sum = 0;
       for (let i = 0; i < count; i++) sum += state.spectrum[i] || 0;
       const energy = Math.min(sum / count, 1);

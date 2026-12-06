@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Track, LyricLine } from "../../types/library";
 import { PoetryQuote } from "../../utils/poetryQuotes";
-import { usePlayerStore } from "../../stores/usePlayerStore";
+import { realtimeBus, RealtimeTelemetry } from "../../stores/realtimeBus";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import {
   clearLyricMeasureCache,
@@ -126,9 +126,9 @@ const KaraokeFocusText: React.FC<{
     };
 
     // 同步首帧样式，消除切行瞬间残留上一行渐变
-    updateProgress(usePlayerStore.getState());
+    updateProgress({ positionMs: realtimeBus.positionMs });
 
-    const unsubscribe = usePlayerStore.subscribe(updateProgress);
+    const unsubscribe = realtimeBus.subscribe(updateProgress);
 
     return unsubscribe;
   }, [lineTimeMs, nextLineTimeMs, accentColor, isDark, playedColor, isScrubbing, hasMultipleLines, lineCount, lines]);
@@ -316,7 +316,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     outroSilenceStartRef.current = null;
 
     const syncAtPosition = (
-      state: { positionMs: number; isPlaying: boolean; spectrum: number[] },
+      state: Pick<RealtimeTelemetry, "positionMs" | "isPlaying" | "spectrum" | "spectrumLength">,
       force: boolean = false
     ) => {
       const pos = state.positionMs;
@@ -361,8 +361,11 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
       let nextInterlude = resolveInterludeStateFromStructure(lyricStructure, pos);
 
-      if (nextInterlude.isInterlude && state.isPlaying && state.spectrum.length > 0) {
-        const { vocalMean, overallPeak } = computeVocalBandEnergy(state.spectrum);
+      if (nextInterlude.isInterlude && state.isPlaying && state.spectrumLength > 0) {
+        const { vocalMean, overallPeak } = computeVocalBandEnergy(
+          state.spectrum,
+          state.spectrumLength
+        );
         const spanStartMs = nextInterlude.spanStartMs ?? pos;
 
         // 仅对字数估算起点启用人声延后保护，避免慢歌长拖音期间提前弹胶囊且不影响显式标记行
@@ -405,9 +408,17 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
       }
     };
 
-    syncAtPosition(usePlayerStore.getState(), true);
+    syncAtPosition(
+      {
+        positionMs: realtimeBus.positionMs,
+        isPlaying: realtimeBus.isPlaying,
+        spectrum: realtimeBus.spectrum,
+        spectrumLength: realtimeBus.spectrumLength,
+      },
+      true
+    );
 
-    const unsubscribe = usePlayerStore.subscribe((state) => {
+    const unsubscribe = realtimeBus.subscribe((state) => {
       syncAtPosition(state, false);
     });
 
