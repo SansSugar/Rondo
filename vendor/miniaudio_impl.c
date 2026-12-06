@@ -1191,8 +1191,8 @@ MA_API rondo_audio_engine_t* rondo_audio_engine_create_ex(
     p->user_volume = 1.0f;
     p->eq_enabled = MA_TRUE;
     ma_atomic_bool32_set(&p->eq_enabled_atomic, MA_TRUE);
-    p->eq_preamp_enabled = MA_FALSE;
-    ma_atomic_bool32_set(&p->eq_preamp_enabled_atomic, MA_FALSE);
+    p->eq_preamp_enabled = MA_TRUE;
+    ma_atomic_bool32_set(&p->eq_preamp_enabled_atomic, MA_TRUE);
     ma_atomic_uint32_set(&p->eq_dirty_mask, 0);
     p->eq_preamp_current_linear = 1.0f;
     p->eq_preamp_target_linear = 1.0f;

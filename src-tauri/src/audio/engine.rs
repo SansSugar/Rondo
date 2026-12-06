@@ -237,7 +237,7 @@ impl AudioEngine {
             buffer_latency_ms: clamped_latency,
             gapless_enabled,
             eq_enabled: true,
-            eq_preamp_enabled: false,
+            eq_preamp_enabled: true,
             eq_gains_db: [0.0; EQ_BAND_COUNT],
             replay_gain_enabled: false,
             current_replay_gain: None,

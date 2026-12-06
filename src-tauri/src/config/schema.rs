@@ -366,7 +366,7 @@ impl SettingsConfig {
 pub struct EqConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub preamp_enabled: bool,
     #[serde(default)]
     pub replay_gain_enabled: bool,
@@ -382,7 +382,7 @@ impl Default for EqConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            preamp_enabled: false,
+            preamp_enabled: true,
             replay_gain_enabled: false,
             active_preset: default_eq_active_preset(),
             bands: default_eq_bands(),

@@ -20,10 +20,10 @@ export const PRESET_GAINS: Record<EqPreset, number[]> = {
   Flat: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
   Electronic: [4.5, 4.0, 2.0, 0.0, -1.5, 0.5, 2.0, 3.5, 4.0, 3.0],
   Pop: [1.5, 2.5, 2.5, 1.0, -0.5, 0.5, 2.0, 3.0, 2.5, 1.5],
-  Rock: [4.0, 3.5, 2.0, -0.5, -1.5, 0.0, 2.0, 3.5, 4.0, 2.5],
+  Rock: [2.0, 3.5, 2.5, 0.0, -1.0, 0.5, 3.0, 3.5, 2.0, 1.5],
   Classical: [2.5, 2.0, 1.5, 0.5, -0.5, -0.5, 0.5, 2.0, 3.0, 2.5],
-  Vocal: [-2.0, -1.5, -0.5, 1.5, 3.0, 4.0, 3.0, 1.5, 0.0, -1.5],
-  DeepBass: [6.0, 5.5, 4.0, 2.0, 0.5, -0.5, -1.0, -1.0, -0.5, 0.0],
+  Vocal: [-2.0, -1.5, -0.5, 0.5, 1.0, 2.0, 3.5, 3.0, 1.0, 0.5],
+  DeepBass: [6.0, 5.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
 };
 
 const isBandsMatching = (a: number[], b: number[]): boolean => {
@@ -101,7 +101,7 @@ interface EqState {
 
 export const useEqStore = create<EqState>((set, get) => ({
   enabled: true,
-  preampEnabled: false,
+  preampEnabled: true,
   replayGainEnabled: false,
   activePreset: "Flat",
   bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
