@@ -109,6 +109,33 @@ const getItemWidth = (id: DockItemId): number => {
   return id === "playback" ? ITEM_WIDTH_PLAYBACK : ITEM_WIDTH_SINGLE;
 };
 
+/** 构建控制岛多层光学阴影，保留顶沿高光、亚像素切边与底部环境折射，同时承接低频能量呼吸脉冲。 */
+const buildIslandBoxShadow = (dark: boolean, pulse: number): string => {
+  if (dark) {
+    const outerAlpha = (0.5 + pulse * 0.16).toFixed(3);
+    const glowSpread = (22 * (1 + pulse)).toFixed(1);
+    return [
+      `0 24px 50px -12px rgba(0, 0, 0, ${outerAlpha})`,
+      "0 6px 16px -4px rgba(0, 0, 0, 0.34)",
+      `0 0 ${glowSpread}px var(--ambient-glow, rgba(217, 119, 6, 0.12))`,
+      "0 0 0 0.5px rgba(0, 0, 0, 0.45)",
+      "inset 0 1px 0.5px rgba(255, 255, 255, 0.20)",
+      "inset 0 -1px 2px hsla(var(--ambient-hue, 38), calc(44% * var(--ambient-sat, 1)), 58%, 0.14)",
+    ].join(", ");
+  }
+
+  const outerAlpha = (0.095 + pulse * 0.08).toFixed(3);
+  const glowSpread = (20 * (1 + pulse)).toFixed(1);
+  return [
+    `0 22px 46px -12px rgba(15, 23, 42, ${outerAlpha})`,
+    "0 6px 16px -4px rgba(15, 23, 42, 0.06)",
+    `0 0 ${glowSpread}px var(--ambient-glow, rgba(217, 119, 6, 0.10))`,
+    "0 0 0 0.5px rgba(15, 23, 42, 0.08)",
+    "inset 0 1.25px 0.5px rgba(255, 255, 255, 0.96)",
+    "inset 0 -1.5px 2px hsla(var(--ambient-hue, 38), calc(40% * var(--ambient-sat, 1)), 78%, 0.09)",
+  ].join(", ");
+};
+
 const computeSlotHoverOffset = (
   contentX: number,
   mouseY: number,
@@ -190,7 +217,7 @@ const MeasuredTooltipBubble: React.FC<{ text: string; instant?: boolean }> = ({
         position: "absolute",
         left: -120,
         right: -120,
-        bottom: "calc(100% + 44px)",
+        bottom: "calc(100% + 45px)",
         display: "flex",
         justifyContent: "center",
         zIndex: 70,
@@ -736,7 +763,7 @@ const MorphableSmallMenuBubble: React.FC<{
       style={{
         position: "absolute",
         left: leftMv,
-        bottom: "calc(100% + 44px)",
+        bottom: "calc(100% + 45px)",
         width: 0,
         display: "flex",
         justifyContent: "center",
@@ -1006,13 +1033,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     let lastPulse = -1;
     const applyShadow = (pulse: number) => {
       if (!islandRef.current) return;
-      const darkNow = isDarkRef.current;
-      const shadowRgb = darkNow ? "0, 0, 0" : "15, 23, 42";
-      const baseAlpha = darkNow ? 0.42 : 0.1;
-      islandRef.current.style.boxShadow =
-        pulse === 0
-          ? `0 20px 48px -10px rgba(${shadowRgb}, ${baseAlpha}), 0 0 20px var(--ambient-glow, rgba(217, 119, 6, 0.08))`
-          : `0 20px 48px -10px rgba(${shadowRgb}, ${baseAlpha + pulse * (darkNow ? 0.16 : 0.08)}), 0 0 ${20 * (1 + pulse)}px var(--ambient-glow, rgba(217, 119, 6, 0.08))`;
+      islandRef.current.style.boxShadow = buildIslandBoxShadow(isDarkRef.current, pulse);
     };
     applyShadow(0);
 
@@ -2136,20 +2157,43 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     [volume, setVolume, checkPointerInThumb]
   );
 
-  const renderSpeakerIcon = (mutedState: boolean, size: number) =>
-    mutedState ? (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
-        <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" />
+  const renderSpeakerIcon = (mutedState: boolean, size: number) => {
+    const sw = size <= 14 ? 1.95 : 1.8;
+    return mutedState ? (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={sw}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+        <line x1="22" y1="9.5" x2="16" y2="15.5" />
+        <line x1="16" y1="9.5" x2="22" y2="15.5" />
       </svg>
     ) : (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
-        {/* 原始路径 x 范围 [2, 21] 偏左 0.5 单位，右移 0.5 使其在圆钮内水平居中 */}
-        <path
-          transform="translate(0.5, 0)"
-          d="M11 5L6 9H2v6h4l5 4V5zm4.5 7c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"
-        />
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={sw}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {/* 原始路径 x 范围 [2, 21.5]，右移 0.25 使其在圆钮内水平居中 */}
+        <g transform="translate(0.25, 0)">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+        </g>
       </svg>
     );
+  };
 
   useEffect(() => {
     if (!isVolumeOpen) {
@@ -2284,7 +2328,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           style={{
             position: "absolute",
             left: centerX,
-            bottom: "calc(100% + 44px)",
+            bottom: "calc(100% + 45px)",
             transform: "translateX(-50%)",
             zIndex: 70,
             pointerEvents: "none",
@@ -2943,30 +2987,29 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   const renderDesktopLyricIcon = (active: boolean, withMotion = false) => {
     const svgProps = active
       ? {
-          width: 17,
-          height: 17,
+          width: 16.5,
+          height: 16.5,
           viewBox: "0 0 24 24",
           fill: "var(--ambient-accent, #0F172A)",
         }
       : {
-          width: 17,
-          height: 17,
+          width: 16.5,
+          height: 16.5,
           viewBox: "0 0 24 24",
           fill: "none",
           stroke: "currentColor",
-          strokeWidth: 1.9,
+          strokeWidth: 1.8,
           strokeLinecap: "round" as const,
           strokeLinejoin: "round" as const,
         };
 
     const content = active ? (
-      <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z" />
+      <path d="M19.5 3h-15A2.5 2.5 0 0 0 2 5.5v15.2a.8.8 0 0 0 1.36.57L6.8 18h12.7A2.5 2.5 0 0 0 22 15.5v-10A2.5 2.5 0 0 0 19.5 3Zm-3 9.75h-9a.9.9 0 0 1 0-1.8h9a.9.9 0 0 1 0 1.8Zm2-3.75h-11a.9.9 0 0 1 0-1.8h11a.9.9 0 0 1 0 1.8Z" />
     ) : (
       <>
-        <path d="M20 3H4a1.5 1.5 0 0 0-1.5 1.5v16.5L6.5 17.5H20a1.5 1.5 0 0 0 1.5-1.5V4.5A1.5 1.5 0 0 0 20 3Z" />
-        <line x1="6.8" y1="7" x2="17.2" y2="7" strokeWidth="1.55" />
-        <line x1="6.8" y1="10.25" x2="17.2" y2="10.25" strokeWidth="1.55" />
-        <line x1="6.8" y1="13.5" x2="14.2" y2="13.5" strokeWidth="1.55" />
+        <path d="M21 14a2 2 0 0 1-2 2H7.5L3.5 20V5.5a2 2 0 0 1 2-2H19a2 2 0 0 1 2 2Z" />
+        <line x1="8" y1="8.5" x2="16.5" y2="8.5" strokeWidth="1.65" />
+        <line x1="8" y1="12" x2="13.5" y2="12" strokeWidth="1.65" />
       </>
     );
 
@@ -2992,12 +3035,12 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       case "repeat-all":
         return (
           <svg
-            width="17"
-            height="17"
+            width="16.5"
+            height="16.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.8"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
@@ -3010,12 +3053,12 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       case "repeat-one":
         return (
           <svg
-            width="17"
-            height="17"
+            width="16.5"
+            height="16.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.8"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
@@ -3023,18 +3066,18 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
             <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
             <path d="m7 22-4-4 4-4" />
             <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-            <path d="M11 9.5h1.5v5" strokeWidth="2.2" />
+            <path d="M11 9.5h1.5v5" strokeWidth="2" />
           </svg>
         );
       case "shuffle":
         return (
           <svg
-            width="17"
-            height="17"
+            width="16.5"
+            height="16.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.8"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
@@ -3048,12 +3091,12 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       case "sequential":
         return (
           <svg
-            width="17"
-            height="17"
+            width="16.5"
+            height="16.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.8"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
@@ -3068,49 +3111,89 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       case "single-stop":
         return (
           <svg
-            width="17"
-            height="17"
+            width="16.5"
+            height="16.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.8"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
             <line x1="3" y1="12" x2="16" y2="12" />
             <polyline points="12 8 16 12 12 16" />
-            <line x1="20" y1="7" x2="20" y2="17" strokeWidth="2.6" />
+            <line x1="20" y1="7" x2="20" y2="17" strokeWidth="2.2" />
           </svg>
         );
     }
   };
+
+  const renderPrevGlyph = () => (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M6 5.5a1 1 0 0 0-1 1v11a1 1 0 1 0 2 0v-11a1 1 0 0 0-1-1Zm13.4 1.1A1.1 1.1 0 0 0 17.8 6l-8.4 4.9a1.2 1.2 0 0 0 0 2.2l8.4 4.9a1.1 1.1 0 0 0 1.6-1V6.6Z" />
+    </svg>
+  );
+
+  const renderNextGlyph = () => (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M18 5.5a1 1 0 0 1 1 1v11a1 1 0 1 1-2 0v-11a1 1 0 0 1 1-1ZM4.6 6.6A1.1 1.1 0 0 1 6.2 6l8.4 4.9a1.2 1.2 0 0 1 0 2.2L6.2 18a1.1 1.1 0 0 1-1.6-1V6.6Z" />
+    </svg>
+  );
+
+  const renderPlayPauseGlyph = (playing: boolean) =>
+    playing ? (
+      <svg width="15.5" height="15.5" viewBox="0 0 24 24" fill="currentColor">
+        <rect x="6" y="4.5" width="4.2" height="15" rx="2" />
+        <rect x="13.8" y="4.5" width="4.2" height="15" rx="2" />
+      </svg>
+    ) : (
+      <svg width="15.5" height="15.5" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5">
+        <path d="M6.8 4.8a1.4 1.4 0 0 1 2.1-1.2l11.2 6.8a1.4 1.4 0 0 1 0 2.4L8.9 19.6a1.4 1.4 0 0 1-2.1-1.2V4.8Z" />
+      </svg>
+    );
+
+  const renderEqIcon = () => (
+    <svg width="16.5" height="16.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="5" y1="20" x2="5" y2="14.5" /><line x1="5" y1="9.5" x2="5" y2="4" />
+      <circle cx="5" cy="12" r="2" />
+      <line x1="12" y1="20" x2="12" y2="10.5" /><line x1="12" y1="5.5" x2="12" y2="4" />
+      <circle cx="12" cy="8" r="2" />
+      <line x1="19" y1="20" x2="19" y2="17.5" /><line x1="19" y1="12.5" x2="19" y2="4" />
+      <circle cx="19" cy="15" r="2" />
+    </svg>
+  );
+
+  const renderLibraryIcon = () => (
+    <svg width="16.5" height="16.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9.5" />
+      <circle cx="12" cy="12" r="2.6" />
+      <path d="M12 6a6 6 0 0 1 6 6" />
+    </svg>
+  );
+
+  const renderMoreIcon = () => (
+    <svg width="16.5" height="16.5" viewBox="0 0 24 24" fill="currentColor">
+      <circle cx="5.5" cy="12" r="1.6" />
+      <circle cx="12" cy="12" r="1.6" />
+      <circle cx="18.5" cy="12" r="1.6" />
+    </svg>
+  );
+
+  const renderSettingsIcon = () => (
+    <svg width="16.5" height="16.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
 
   const renderIconOnly = (id: DockItemId) => {
     switch (id) {
       case "playback":
         return (
           <div className="quartz-playback-group pointer-events-none">
-            <span className="quartz-icon-btn">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M6 5a1 1 0 0 0-1 1v12a1 1 0 1 0 2 0V6a1 1 0 0 0-1-1Zm14.5 1.4A1 1 0 0 0 19 6L9.6 11.2a1 1 0 0 0 0 1.6L19 18a1 1 0 0 0 1.5-.9V6.4Z" />
-              </svg>
-            </span>
-            <span className="quartz-play-btn">
-              {isPlaying ? (
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M7 5a2 2 0 0 1 2 2v10a2 2 0 1 1-4 0V7a2 2 0 0 1 2-2Zm10 0a2 2 0 0 1 2 2v10a2 2 0 1 1-4 0V7a2 2 0 0 1 2-2Z" />
-                </svg>
-              ) : (
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5">
-                  <polygon points="6,4 20,12 6,20" />
-                </svg>
-              )}
-            </span>
-            <span className="quartz-icon-btn">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M18 5a1 1 0 0 1 1 1v12a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1ZM3.5 6.4A1 1 0 0 1 5 6l9.4 5.2a1 1 0 0 1 0 1.6L5 18a1 1 0 0 1-1.5-.9V6.4Z" />
-              </svg>
-            </span>
+            <span className="quartz-icon-btn">{renderPrevGlyph()}</span>
+            <span className="quartz-play-btn">{renderPlayPauseGlyph(isPlaying)}</span>
+            <span className="quartz-icon-btn">{renderNextGlyph()}</span>
           </div>
         );
       case "mode":
@@ -3119,44 +3202,29 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
         return (
           <span className="quartz-icon-btn">
             <svg
-              width="17"
-              height="17"
+              width="16.5"
+              height="16.5"
               viewBox="0 0 24 24"
               fill={isLiked ? "#EF4444" : "none"}
               stroke={isLiked ? "#EF4444" : "currentColor"}
-              strokeWidth="2"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
             >
-              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+              <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
             </svg>
           </span>
         );
       case "volume":
         return (
           <span className="quartz-icon-btn">
-            {renderSpeakerIcon(isMuted || volume === 0, 17)}
+            {renderSpeakerIcon(isMuted || volume === 0, 16.5)}
           </span>
         );
       case "eq":
-        return (
-          <span className="quartz-icon-btn">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
-              <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
-              <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
-              <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
-            </svg>
-          </span>
-        );
+        return <span className="quartz-icon-btn">{renderEqIcon()}</span>;
       case "library":
-        return (
-          <span className="quartz-icon-btn">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="10" />
-              <circle cx="12" cy="12" r="3" />
-              <path d="M12 2a10 10 0 0 1 10 10" />
-            </svg>
-          </span>
-        );
+        return <span className="quartz-icon-btn">{renderLibraryIcon()}</span>;
       case "desktop-lyric":
         return (
           <span className="quartz-icon-btn">
@@ -3164,21 +3232,9 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           </span>
         );
       case "more":
-        return (
-          <span className="quartz-icon-btn">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="5" cy="12" r="2.2" /><circle cx="12" cy="12" r="2.2" /><circle cx="19" cy="12" r="2.2" />
-            </svg>
-          </span>
-        );
+        return <span className="quartz-icon-btn">{renderMoreIcon()}</span>;
       case "settings":
-        return (
-          <span className="quartz-icon-btn">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" />
-            </svg>
-          </span>
-        );
+        return <span className="quartz-icon-btn">{renderSettingsIcon()}</span>;
     }
   };
 
@@ -3203,9 +3259,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
                   playPreviousTrack();
                 }}
               >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M6 5a1 1 0 0 0-1 1v12a1 1 0 1 0 2 0V6a1 1 0 0 0-1-1Zm14.5 1.4A1 1 0 0 0 19 6L9.6 11.2a1 1 0 0 0 0 1.6L19 18a1 1 0 0 0 1.5-.9V6.4Z" />
-                </svg>
+                {renderPrevGlyph()}
               </motion.button>
 
               <div className="relative flex items-center justify-center">
@@ -3225,7 +3279,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
                 </AnimatePresence>
 
                 <motion.button
-                  whileHover={{ scale: 1.05 }}
+                  whileHover={{ scale: 1.04 }}
                   whileTap={{ scale: 0.92 }}
                   className="quartz-play-btn relative z-10"
                   onClick={(e) => {
@@ -3244,15 +3298,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
                       transition={{ type: "spring", stiffness: 450, damping: 24 }}
                       className="flex items-center justify-center"
                     >
-                      {isPlaying ? (
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                          <path d="M7 5a2 2 0 0 1 2 2v10a2 2 0 1 1-4 0V7a2 2 0 0 1 2-2Zm10 0a2 2 0 0 1 2 2v10a2 2 0 1 1-4 0V7a2 2 0 0 1 2-2Z" />
-                        </svg>
-                      ) : (
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5">
-                          <polygon points="6,4 20,12 6,20" />
-                        </svg>
-                      )}
+                      {renderPlayPauseGlyph(isPlaying)}
                     </motion.span>
                   </AnimatePresence>
                 </motion.button>
@@ -3268,9 +3314,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
                   playNextTrack();
                 }}
               >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M18 5a1 1 0 0 1 1 1v12a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1ZM3.5 6.4A1 1 0 0 1 5 6l9.4 5.2a1 1 0 0 1 0 1.6L5 18a1 1 0 0 1-1.5-.9V6.4Z" />
-                </svg>
+                {renderNextGlyph()}
               </motion.button>
             </div>
           </div>
@@ -3322,15 +3366,17 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
                 initial={false}
                 animate={{ scale: isLiked ? [0.78, 1.12, 1] : [1.08, 0.9, 1] }}
                 transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                width="17"
-                height="17"
+                width="16.5"
+                height="16.5"
                 viewBox="0 0 24 24"
                 fill={isLiked ? "#EF4444" : "none"}
                 stroke={isLiked ? "#EF4444" : "currentColor"}
-                strokeWidth="2"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
                 className="transition-colors duration-150 ease-out"
               >
-                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+                <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
               </motion.svg>
             </motion.button>
           </div>
@@ -3348,7 +3394,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
               whileTap={{ scale: 0.88 }}
               className={`quartz-icon-btn ${isVolumeOpen ? "is-active" : ""}`}
             >
-              {renderSpeakerIcon(isMuted || volume === 0, 17)}
+              {renderSpeakerIcon(isMuted || volume === 0, 16.5)}
             </motion.button>
           </div>
         );
@@ -3365,12 +3411,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
               whileTap={{ scale: 0.88 }}
               className={`quartz-icon-btn ${activePanel === "eq" ? "is-active" : ""}`}
             >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
-                <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
-                <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
-                <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
-              </svg>
+              {renderEqIcon()}
             </motion.button>
           </div>
         );
@@ -3387,11 +3428,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
               whileTap={{ scale: 0.88 }}
               className={`quartz-icon-btn ${activePanel === "library" ? "is-active" : ""}`}
             >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <circle cx="12" cy="12" r="3" />
-                <path d="M12 2a10 10 0 0 1 10 10" />
-              </svg>
+              {renderLibraryIcon()}
             </motion.button>
           </div>
         );
@@ -3426,9 +3463,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
               whileTap={{ scale: 0.88 }}
               className={`quartz-icon-btn ${isPodOpen ? "is-active" : ""}`}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                <circle cx="5" cy="12" r="2.2" /><circle cx="12" cy="12" r="2.2" /><circle cx="19" cy="12" r="2.2" />
-              </svg>
+              {renderMoreIcon()}
             </motion.button>
           </div>
         );
@@ -3445,9 +3480,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
               whileTap={{ scale: 0.88 }}
               className={`quartz-icon-btn ${activePanel === "settings" ? "is-active" : ""}`}
             >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" />
-              </svg>
+              {renderSettingsIcon()}
             </motion.button>
           </div>
         );
@@ -3458,16 +3491,20 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   const flySec = Math.max(0.09, activeFlyDurationMs / 1000);
 
   // 浮动层背景色与落地后静态按钮底色对齐：
-  // 单键：拖拽 0.065 -> 落地 hover 0.06 / 离栏透明 0；三联播放组：拖拽 0.06 -> 落地统一回退至常态 0.03
+  // 单键：拖拽 0.065 -> 落地 hover 0.06 / 离栏透明 0；三联播放组：拖拽 -> 落地回退至凹槽底色
   const glassBaseRgb = isDark ? "255, 255, 255" : "15, 23, 42";
   const dynamicGlassBg = isFlying
     ? draggingId === "playback"
-      ? `rgba(${glassBaseRgb}, ${isDark ? 0.055 : 0.03})`
+      ? isDark
+        ? "rgba(0, 0, 0, 0.28)"
+        : "rgba(15, 23, 42, 0.046)"
       : isHoverLanding
       ? `rgba(${glassBaseRgb}, ${isDark ? 0.09 : 0.06})`
       : `rgba(${glassBaseRgb}, 0)`
     : draggingId === "playback"
-    ? `rgba(${glassBaseRgb}, ${isDark ? 0.09 : 0.06})`
+    ? isDark
+      ? "rgba(0, 0, 0, 0.36)"
+      : "rgba(15, 23, 42, 0.065)"
     : `rgba(${glassBaseRgb}, ${isDark ? 0.10 : 0.065})`;
 
   const dynamicGlassShadow = isFlying
@@ -3577,25 +3614,13 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
                 transition={{ duration: flySec, ease: [0.4, 0, 0.2, 1] }}
               />
               <span className="capsule-sub-btn relative z-10">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M6 5a1 1 0 0 0-1 1v12a1 1 0 1 0 2 0V6a1 1 0 0 0-1-1Zm14.5 1.4A1 1 0 0 0 19 6L9.6 11.2a1 1 0 0 0 0 1.6L19 18a1 1 0 0 0 1.5-.9V6.4Z" />
-                </svg>
+                {renderPrevGlyph()}
               </span>
               <span className="capsule-play-btn relative z-10">
-                {isPlaying ? (
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M7 5a2 2 0 0 1 2 2v10a2 2 0 1 1-4 0V7a2 2 0 0 1 2-2Zm10 0a2 2 0 0 1 2 2v10a2 2 0 1 1-4 0V7a2 2 0 0 1 2-2Z" />
-                  </svg>
-                ) : (
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5">
-                    <polygon points="6,4 20,12 6,20" />
-                  </svg>
-                )}
+                {renderPlayPauseGlyph(isPlaying)}
               </span>
               <span className="capsule-sub-btn relative z-10">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M18 5a1 1 0 0 1 1 1v12a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1ZM3.5 6.4A1 1 0 0 1 5 6l9.4 5.2a1 1 0 0 1 0 1.6L5 18a1 1 0 0 1-1.5-.9V6.4Z" />
-                </svg>
+                {renderNextGlyph()}
               </span>
             </motion.div>
           ) : (
@@ -3640,9 +3665,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           onPointerLeave={handleIslandPointerLeave}
           className={`daylight-quartz-island relative ${isFocusDimmed ? "is-focus-dimmed" : ""}`}
           style={{
-            boxShadow: isDark
-              ? "0 20px 48px -10px rgba(0, 0, 0, 0.42), 0 0 20px var(--ambient-glow, rgba(217, 119, 6, 0.08))"
-              : "0 20px 48px -10px rgba(15, 23, 42, 0.1), 0 0 20px var(--ambient-glow, rgba(217, 119, 6, 0.08))",
+            boxShadow: buildIslandBoxShadow(isDark, 0),
             "--dock-slot-single-size": `${MOTION_CONFIG.singleSlotSize}px`,
             "--dock-slot-playback-w": `${MOTION_CONFIG.playbackSlotWidth}px`,
             "--dock-slot-playback-h": `${MOTION_CONFIG.playbackSlotHeight}px`,
@@ -3656,11 +3679,11 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           {/* 光标追踪高光层：CSS 变量直驱位置，不触发 React 重渲染 */}
           <motion.div
             ref={glareRef}
-            className="pointer-events-none absolute inset-0 rounded-[24px] z-0 overflow-hidden"
+            className="pointer-events-none absolute inset-0 rounded-[26px] z-0 overflow-hidden"
             style={{
               opacity: glareOpacity,
               background:
-                "radial-gradient(150px circle at var(--cursor-x, 270px) var(--cursor-y, 35px), var(--ambient-glow, rgba(217, 119, 6, 0.20)), transparent 100%)",
+                "radial-gradient(150px circle at var(--cursor-x, 270px) var(--cursor-y, 44px), var(--ambient-glow, rgba(217, 119, 6, 0.20)), transparent 100%)",
             }}
           />
 

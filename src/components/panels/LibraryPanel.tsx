@@ -5129,10 +5129,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           id="library"
           title={t("library.title")}
           icon={
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="10" />
-              <circle cx="12" cy="12" r="3" />
-              <path d="M12 2a10 10 0 0 1 10 10" />
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9.5" />
+              <circle cx="12" cy="12" r="2.6" />
+              <path d="M12 6a6 6 0 0 1 6 6" />
             </svg>
           }
           headerRightExtra={<LibraryHeaderControls />}

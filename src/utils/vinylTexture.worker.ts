@@ -1,7 +1,13 @@
 import {
+  BEARING_CANVAS_SIZE,
+  PLINTH_CANVAS_SIZE,
+  renderBearingAssetsToContexts,
+  renderPlinthToContext,
   renderTonearmAssetsToContexts,
+  renderTonearmRestToContext,
   renderVinylMicroSpinToContext,
   renderVinylSurfaceToContext,
+  REST_CANVAS_SIZE,
   TONEARM_METAL_SIZE,
   TONEARM_SHADOW_SIZE,
   TurntableTheme,
@@ -11,11 +17,22 @@ import {
 
 type WorkerRequest =
   | { id: number; kind: "vinyl" }
-  | { id: number; kind: "tonearm"; theme: TurntableTheme };
+  | { id: number; kind: "themeDeck"; theme: TurntableTheme };
 
 type WorkerResponse =
   | { id: number; kind: "vinyl"; ok: true; surfaceBlob: Blob; microSpinBlob: Blob }
-  | { id: number; kind: "tonearm"; ok: true; metalBlob: Blob; shadowBlob: Blob; contactShadowBlob: Blob }
+  | {
+      id: number;
+      kind: "themeDeck";
+      ok: true;
+      plinthBlob: Blob;
+      bearingBaseBlob: Blob;
+      bearingCapBlob: Blob;
+      restBlob: Blob;
+      metalBlob: Blob;
+      shadowBlob: Blob;
+      contactShadowBlob: Blob;
+    }
   | { id: number; ok: false; error: string };
 
 const workerScope = self as unknown as {
@@ -57,20 +74,44 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       return;
     }
 
+    const plinthCanvas = new OffscreenCanvas(PLINTH_CANVAS_SIZE, PLINTH_CANVAS_SIZE);
+    const bearingBaseCanvas = new OffscreenCanvas(BEARING_CANVAS_SIZE, BEARING_CANVAS_SIZE);
+    const bearingCapCanvas = new OffscreenCanvas(BEARING_CANVAS_SIZE, BEARING_CANVAS_SIZE);
+    const restCanvas = new OffscreenCanvas(REST_CANVAS_SIZE, REST_CANVAS_SIZE);
     const metalCanvas = new OffscreenCanvas(TONEARM_METAL_SIZE, TONEARM_METAL_SIZE);
     const shadowCanvas = new OffscreenCanvas(TONEARM_SHADOW_SIZE, TONEARM_SHADOW_SIZE);
     const contactCanvas = new OffscreenCanvas(TONEARM_SHADOW_SIZE, TONEARM_SHADOW_SIZE);
 
+    const ctxP = plinthCanvas.getContext("2d");
+    const ctxBB = bearingBaseCanvas.getContext("2d");
+    const ctxBC = bearingCapCanvas.getContext("2d");
+    const ctxR = restCanvas.getContext("2d");
     const ctxM = metalCanvas.getContext("2d");
     const ctxS = shadowCanvas.getContext("2d");
     const ctxC = contactCanvas.getContext("2d");
-    if (!ctxM || !ctxS || !ctxC) {
-      throw new Error("OffscreenCanvas 2d context unavailable for tonearm");
+
+    if (!ctxP || !ctxBB || !ctxBC || !ctxR || !ctxM || !ctxS || !ctxC) {
+      throw new Error("OffscreenCanvas 2d context unavailable for themeDeck");
     }
 
+    renderPlinthToContext(req.theme, ctxP);
+    renderBearingAssetsToContexts(req.theme, ctxBB, ctxBC);
+    renderTonearmRestToContext(req.theme, ctxR);
     renderTonearmAssetsToContexts(req.theme, ctxM, ctxS, ctxC);
 
-    const [metalBlob, shadowBlob, contactShadowBlob] = await Promise.all([
+    const [
+      plinthBlob,
+      bearingBaseBlob,
+      bearingCapBlob,
+      restBlob,
+      metalBlob,
+      shadowBlob,
+      contactShadowBlob,
+    ] = await Promise.all([
+      encodeOffscreenPng(plinthCanvas),
+      encodeOffscreenPng(bearingBaseCanvas),
+      encodeOffscreenPng(bearingCapCanvas),
+      encodeOffscreenPng(restCanvas),
       encodeOffscreenPng(metalCanvas),
       encodeOffscreenPng(shadowCanvas),
       encodeOffscreenPng(contactCanvas),
@@ -78,8 +119,12 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     workerScope.postMessage({
       id: req.id,
-      kind: "tonearm",
+      kind: "themeDeck",
       ok: true,
+      plinthBlob,
+      bearingBaseBlob,
+      bearingCapBlob,
+      restBlob,
       metalBlob,
       shadowBlob,
       contactShadowBlob,
