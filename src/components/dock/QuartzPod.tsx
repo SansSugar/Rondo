@@ -87,7 +87,7 @@ const AbRepeatIcon: React.FC<{ stage: AbVisualStage }> = ({ stage }) => {
 };
 
 /**
- * 底栏“更多功能”弹出胶囊内容（A-B 区间循环、手动绑定歌词/封面与歌词时间偏移微调）。
+ * 底栏“更多功能”弹出胶囊内容（区间循环、手动绑定歌词/封面与歌词时间偏移微调）。
  */
 export const QuartzPod: React.FC<QuartzPodProps> = ({
   onAdjustLyricOffset,

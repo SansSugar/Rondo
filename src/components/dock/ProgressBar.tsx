@@ -512,7 +512,7 @@ const ProgressBarInner: React.FC = () => {
   const safeScreenX = Math.min(Math.max(cursorScreenX, halfW + 12), winWidth - halfW - 12);
   const clampedCenterX = safeScreenX - grooveLeftInWindow;
 
-  // 使用 MotionValue 同步驱动已播轨道、前瞻渐变、A-B 区间与读取针，支持切歌/重播归零时的回卷过渡
+  // 使用 MotionValue 同步驱动已播轨道、前瞻渐变、区间循环标记与读取针，支持切歌/重播归零时的回卷过渡
   const visualRatio = useMotionValue(displayRatio);
   const grooveWidthMv = useMotionValue(gw);
   const aRatioMv = useMotionValue(aPercent !== null ? aPercent / 100 : -1);

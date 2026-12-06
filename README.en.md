@@ -13,49 +13,60 @@ A local lossless music player for Windows.
 
 </div>
 
-<!-- Replace with main window screenshot, e.g.: <img src="./assets/screenshots/main.png" alt="Rondo Main Window" width="900" /> -->
-<p align="center"><em>(Main window screenshot to be added)</em></p>
+<p align="center">
+  <img src="./assets/screenshots/main.png" alt="Rondo Main Window" width="880" />
+</p>
 
-Rondo is a desktop music player built for local audio libraries on Windows. It supports common lossless and lossy formats along with `.cue` sheets, taskbar and desktop lyrics, a 10-band equalizer, and local library management. All data and settings stay on your machine, available as both an installer and a portable zip.
+Rondo is a desktop music player built for local audio libraries on Windows. It supports common lossless and lossy formats along with `.cue` sheets, taskbar and desktop lyrics, a 10-band equalizer, and local library management. All data and settings stay on your machine, with both Standard and Portable modes built into a single installer.
 
 ## Download & Installation
 
-Download the latest build from [Releases](https://github.com/SansSugar/Rondo/releases). Both editions include built-in update checks and in-app updates:
+Download the latest installer (`Rondo_<version>_x64-setup.exe`) from [Releases](https://github.com/SansSugar/Rondo/releases). You can choose either installation mode in the setup wizard, and both support built-in update checks and in-app upgrades:
 
-- **Installer** (`Rondo_<version>_x64-setup.exe`): Standard Windows setup wizard; stores library data and settings in `AppData`.
-- **Portable** (`Rondo_<version>_x64-portable.zip`): Extract and run; stores library data, settings, and cache in a local `data/` folder next to the executable.
+- **Standard Install**: Regular Windows installation with Start Menu shortcuts and uninstaller; stores library data and settings in `AppData`.
+- **Portable Install**: Stores all files, library data, settings, and cache inside a `data/` folder within the chosen directory without touching the system registry, making it easy to back up or move.
 
-**Requirements**: Windows 10 / 11 (64-bit) with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11; handled automatically by the installer, or prompted if missing on portable builds).
+**Requirements**: Windows 10 / 11 (64-bit) with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11; automatically configured by the installer on Windows 10, with a download prompt if missing at runtime).
 
 ## Features
 
 ### Playback & Audio
 - Supports `FLAC`, `WAV`, `MP3`, and `OGG`, with native `.cue` sheet parsing for single-file albums.
-- Supports WASAPI (Exclusive / Shared), DirectSound, and WinMM backends with selectable output devices and buffer latency.
-- Built-in 10-band equalizer, ReplayGain loudness normalization, gapless playback, and section loop.
+- Supports WASAPI (Shared / Exclusive), DirectSound, and WinMM backends with selectable output devices and buffer latency.
+- Built-in 10-band equalizer (with presets and clipping protection), ReplayGain loudness normalization, gapless playback, and section loop.
 
 ### Interface & Lyrics
-- Switch between vinyl turntable and album sleeve views; background tones adapt to album artwork, with Light, Dark, and System themes.
+- Switch between album sleeve and vinyl turntable views; background tones adapt dynamically to album artwork, with Light, Dark, and System themes.
 - Real-time audio spectrum with Bar and Wave styles; rendering pauses automatically when minimized or hidden to the tray.
-- Supports standard, bilingual, and word-by-word LRC lyrics, mouse-wheel lyric seeking, and saving manual timing offsets.
+- Supports standard, bilingual, and word-by-word LRC lyrics, mouse-wheel lyric seeking, and saving manual timing offsets locally.
 - Long-press to reorder bottom control bar buttons; waveform seek bar with section loop markers.
 
 ### Taskbar & Desktop Lyrics
-- **Taskbar mode**: Docks into available space on the Windows taskbar, adapting to horizontal/vertical layouts and light/dark themes.
-- **Desktop mode**: Floats freely anywhere on screen and switches back to taskbar mode at any time.
-- Hovering reveals a floating toolbar for playback controls, click-through lock, auto-hide in fullscreen apps, and font size adjustments.
+- **Taskbar mode**: Automatically detects and docks into available space on the Windows taskbar, adapting to horizontal/vertical layouts and light/dark themes (falls back to desktop mode when taskbar auto-hide is enabled).
+- **Desktop mode**: Floats freely anywhere on screen; drag directly out of the taskbar to switch to desktop mode, or drag back to snap onto the taskbar.
+- Hovering reveals a floating toolbar for playback controls, click-through lock, always-on-top toggle, auto-hide in fullscreen apps, and separate font size controls for taskbar and desktop modes.
 
-<!-- Add feature screenshots here (e.g. taskbar lyrics, library, equalizer) under assets/screenshots/ -->
-<p align="center"><em>(Taskbar lyrics / Library / Equalizer screenshots to be added)</em></p>
+<p align="center">
+  <img src="./assets/screenshots/taskbar-desktop-lyric.png" alt="Taskbar & Desktop Lyrics" width="880" />
+</p>
 
 ### Library & Windows Integration
-- Scans local folders with incremental sync on startup; includes All Tracks, Favorites, Recently Played, and custom playlists.
-- Edit audio tags and embedded artwork, search online for lyrics and covers (NetEase Cloud Music & QQ Music), and import/export UTF-8 M3U8 playlists.
-- Integrates with Windows taskbar progress, System Media Transport Controls (SMTC), global hotkeys, audio file associations, and English / Simplified Chinese UI switching.
+- Scans local folders with incremental sync on startup; includes All Tracks, Favorites, Queue, Recently Played, and custom playlists.
+- Search online for lyrics and covers (NetEase Cloud Music & QQ Music), manually bind local lyrics or cover images (with optional auto-archiving to your music folder), and export custom playlists as UTF-8 M3U8 files.
+- Integrates with Windows taskbar progress, System Media Transport Controls (SMTC), customizable window and global hotkeys, audio file associations, and English / Simplified Chinese UI switching.
+
+<p align="center">
+  <img src="./assets/screenshots/main-dark.png" alt="Dark Theme & Vinyl Turntable" width="880" />
+</p>
+
+<p align="center">
+  <img src="./assets/screenshots/library.png" alt="Local Music Library" width="435" />
+  <img src="./assets/screenshots/equalizer.png" alt="10-Band Equalizer" width="435" />
+</p>
 
 ## Building from Source
 
-Requires **Node.js** (LTS) and **Rust** (Windows MSVC toolchain). **PowerShell 7 (`pwsh`)** is also required to run the dual-track release packaging script.
+Requires **Node.js** (LTS) and **Rust** (Windows MSVC toolchain). **PowerShell 7 (`pwsh`)** is also required to run the release packaging script.
 
 ```pwsh
 # Install dependencies
@@ -67,7 +78,7 @@ npm run tauri dev
 # Build standalone executable (without installer)
 npm run build:app
 
-# Build installer and portable zip (output to release/)
+# Build the all-in-one installer (output to release/)
 npm run build:release
 ```
 

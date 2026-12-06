@@ -1309,7 +1309,7 @@ mod tests {
         );
         assert_eq!(eng.position_ms(), 0);
 
-        // A-B 循环必须叠加 cue_start_ms
+        // 区间循环必须叠加 cue_start_ms
         eng.set_ab_repeat(AbRepeatState::ActiveLoop {
             point_a_ms: 200,
             point_b_ms: 600,

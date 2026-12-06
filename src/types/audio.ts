@@ -1,5 +1,5 @@
 /**
- * AB 区间复读状态（对应 Rust 侧枚举的 serde 序列化形态，点位单位为毫秒）。
+ * 区间循环状态（对应 Rust 侧枚举的 serde 序列化形态，点位单位为毫秒）。
  */
 export type AbRepeatState =
   | { Idle: null }
