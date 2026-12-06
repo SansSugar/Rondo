@@ -527,9 +527,6 @@ export const MainWindow: React.FC = () => {
     handleRequestIslandAction({ type: "panel", panel: "settings" });
   }, [handleRequestIslandAction]);
 
-  const togglePanelRef = useRef(handleToggleDirectly);
-  togglePanelRef.current = handleToggleDirectly;
-
   useEffect(() => {
     let active = true;
 
@@ -643,15 +640,12 @@ export const MainWindow: React.FC = () => {
       } else if (matchesHotkeyCombo(e, hotkeys.volumeDown)) {
         e.preventDefault();
         adjustVolumeBy(-0.05);
+      } else if (matchesHotkeyCombo(e, hotkeys.toggleMute)) {
+        e.preventDefault();
+        usePlayerStore.getState().toggleMute();
       } else if (matchesHotkeyCombo(e, hotkeys.abRepeat)) {
         e.preventDefault();
         usePlayerStore.getState().cycleAbRepeat();
-      } else if (matchesHotkeyCombo(e, hotkeys.toggleLibrary)) {
-        e.preventDefault();
-        togglePanelRef.current("library");
-      } else if (matchesHotkeyCombo(e, hotkeys.toggleEq)) {
-        e.preventDefault();
-        togglePanelRef.current("eq");
       }
     };
 
@@ -676,6 +670,12 @@ export const MainWindow: React.FC = () => {
         adjustVolumeBy(0.05);
       } else if (action === "volumeDown") {
         adjustVolumeBy(-0.05);
+      } else if (action === "toggleMute") {
+        usePlayerStore.getState().toggleMute();
+      } else if (action === "abRepeat") {
+        usePlayerStore.getState().cycleAbRepeat();
+      } else if (action === "toggleLyric") {
+        invoke("toggle_lyric_window").catch(() => {});
       }
     }).then((fn) => {
       if (active) unlistenGlobalHotkey = fn;
