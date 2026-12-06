@@ -41,6 +41,10 @@ Rondo 是一款面向本地音乐收藏的 Windows 桌面播放器，支持常�
 - 支持标准、双语及逐字 LRC 歌词，支持滚轮滚动歌词定位进度，以及微调歌词时间偏移并保存到本地。
 - 底部控制栏支持长按拖拽调整按钮顺序，进度条支持声波包络预览与区间循环标记。
 
+<p align="center">
+  <img src="./assets/screenshots/main-dark.png" alt="深色主题与黑胶唱机" width="880" />
+</p>
+
 ### 任务栏与桌面歌词
 - **任务栏模式**：自动探测并贴合到 Windows 任务栏空闲位置显示，适配横 / 竖向任务栏和系统明暗外观；若系统开启了任务栏自动隐藏，将自动切换至桌面模式。
 - **桌面模式**：自由拖拽悬浮在桌面任意位置，支持直接从任务栏拖出切至桌面模式，或拖回任务栏自动磁吸。
@@ -56,12 +60,7 @@ Rondo 是一款面向本地音乐收藏的 Windows 桌面播放器，支持常�
 - 支持 Windows 任务栏图标播放进度、系统媒体控制（SMTC）、窗口与全局快捷键自定义、音频文件关联以及简体中文 / English 界面切换。
 
 <p align="center">
-  <img src="./assets/screenshots/main-dark.png" alt="深色主题与黑胶唱机" width="880" />
-</p>
-
-<p align="center">
-  <img src="./assets/screenshots/library.png" alt="本地音乐库" width="435" />
-  <img src="./assets/screenshots/equalizer.png" alt="10 段均衡器" width="435" />
+  <img src="./assets/screenshots/library.png" alt="本地音乐库" width="49%" /> <img src="./assets/screenshots/equalizer.png" alt="10 段均衡器" width="49%" />
 </p>
 
 ## 从源码构建

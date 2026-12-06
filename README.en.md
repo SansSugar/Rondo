@@ -41,6 +41,10 @@ Download the latest installer (`Rondo_<version>_x64-setup.exe`) from [Releases](
 - Supports standard, bilingual, and word-by-word LRC lyrics, mouse-wheel lyric seeking, and saving manual timing offsets locally.
 - Long-press to reorder bottom control bar buttons; waveform seek bar with section loop markers.
 
+<p align="center">
+  <img src="./assets/screenshots/main-dark.png" alt="Dark Theme & Vinyl Turntable" width="880" />
+</p>
+
 ### Taskbar & Desktop Lyrics
 - **Taskbar mode**: Automatically detects and docks into available space on the Windows taskbar, adapting to horizontal/vertical layouts and light/dark themes (falls back to desktop mode when taskbar auto-hide is enabled).
 - **Desktop mode**: Floats freely anywhere on screen; drag directly out of the taskbar to switch to desktop mode, or drag back to snap onto the taskbar.
@@ -56,12 +60,7 @@ Download the latest installer (`Rondo_<version>_x64-setup.exe`) from [Releases](
 - Integrates with Windows taskbar progress, System Media Transport Controls (SMTC), customizable window and global hotkeys, audio file associations, and English / Simplified Chinese UI switching.
 
 <p align="center">
-  <img src="./assets/screenshots/main-dark.png" alt="Dark Theme & Vinyl Turntable" width="880" />
-</p>
-
-<p align="center">
-  <img src="./assets/screenshots/library.png" alt="Local Music Library" width="435" />
-  <img src="./assets/screenshots/equalizer.png" alt="10-Band Equalizer" width="435" />
+  <img src="./assets/screenshots/library.png" alt="Local Music Library" width="49%" /> <img src="./assets/screenshots/equalizer.png" alt="10-Band Equalizer" width="49%" />
 </p>
 
 ## Building from Source
