@@ -323,6 +323,22 @@ pub fn set_eq_enabled(enabled: bool, state: State<'_, AppAudioState>) {
 }
 
 #[tauri::command]
+pub fn set_eq_preamp_enabled(enabled: bool, state: State<'_, AppAudioState>) {
+    {
+        let mut eng = state.engine.lock();
+        eng.set_eq_preamp_enabled(enabled);
+    }
+    state.config_mgr.update_fast(|cfg| {
+        if cfg.eq.preamp_enabled != enabled {
+            cfg.eq.preamp_enabled = enabled;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+#[tauri::command]
 pub fn set_replay_gain(enabled: bool, state: State<'_, AppAudioState>) {
     {
         let mut eng = state.engine.lock();
@@ -638,6 +654,7 @@ pub fn update_eq_config(
     {
         let mut eng = state.engine.lock();
         eng.set_eq_enabled(updated.eq.enabled);
+        eng.set_eq_preamp_enabled(updated.eq.preamp_enabled);
         for (i, &gain) in updated.eq.bands.iter().enumerate() {
             eng.set_eq_band(i, gain);
         }

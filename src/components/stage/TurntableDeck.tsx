@@ -12,6 +12,7 @@ import {
 import {
   getCachedThemeDeckAssets,
   getCachedVinylMicroSpinUrl,
+  getCachedVinylSheenUrl,
   getCachedVinylSurfaceUrl,
   loadThemeDeckAssets,
   loadVinylDiscAssets,
@@ -44,10 +45,10 @@ export interface TurntableDeckProps {
   isCoverLoading?: boolean;
 }
 
-// 唱臂循迹角度常量（248×248 底座坐标系，轴承圆心 214.5, 36.0，黑胶 210×210，停靠支架 238.36, 148.64）
-const TONEARM_PARK_ANGLE = -18.2;
-const TONEARM_START_ANGLE = -9.2;
-const TONEARM_END_ANGLE = 11.0;
+// 唱臂循迹角度常量（248×248 底座坐标系，轴承圆心 217.5, 30.5，黑胶 210×210，停靠支架 240.22, 148.30）
+const TONEARM_PARK_ANGLE = -19.1;
+const TONEARM_START_ANGLE = -9.6;
+const TONEARM_END_ANGLE = 9.6;
 const TONEARM_SWEEP_SPAN = TONEARM_END_ANGLE - TONEARM_START_ANGLE;
 
 // 仅 next/prev 切歌启用位移过渡，direct 切换保持原位淡入；纯合成属性避免低端核显模糊重绘
@@ -230,11 +231,28 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   }, [coverUrl]);
 
   const discRef = useRef<HTMLDivElement>(null);
+  const sheenRef = useRef<HTMLImageElement>(null);
   const angleRef = useRef<number>(0);
   const velocityRef = useRef<number>(0); // deg/s
   const lastTimeRef = useRef<number>(performance.now());
   const rafIdRef = useRef<number | null>(null);
   const wasSuspendedRef = useRef<boolean>(suspended);
+
+  // 根据盘片实时转角同步更新旋转层与微翘蝴蝶高光轻摆，保持暂停定格与加减速物理一致
+  const applyDiscOpticalPose = useCallback((angleDeg: number) => {
+    if (discRef.current) {
+      discRef.current.style.transform = `rotate(${angleDeg.toFixed(2)}deg) translateZ(0)`;
+    }
+    if (sheenRef.current) {
+      const rad = (angleDeg * Math.PI) / 180;
+      // 模拟黑胶微米级自然翘曲引发的高光轴周期轻摆（±4.4°）与呼吸起伏
+      const wobbleDeg = Math.sin(rad) * 3.2 + Math.sin(rad * 2 + 0.85) * 1.2;
+      const sheenOpacity =
+        0.39 + 0.12 * Math.sin(rad + 0.5) + 0.055 * Math.cos(rad * 2 - 0.7);
+      sheenRef.current.style.transform = `rotate(${wobbleDeg.toFixed(2)}deg) translateZ(0)`;
+      sheenRef.current.style.opacity = sheenOpacity.toFixed(3);
+    }
+  }, []);
 
   useEffect(() => {
     if (suspended) {
@@ -271,9 +289,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
 
       if (velocityRef.current > 0.001) {
         angleRef.current = (angleRef.current + velocityRef.current * dt) % 360;
-        if (discRef.current) {
-          discRef.current.style.transform = `rotate(${angleRef.current.toFixed(2)}deg)`;
-        }
+        applyDiscOpticalPose(angleRef.current);
       }
 
       if (!isPlaying && velocityRef.current === 0) {
@@ -293,7 +309,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
         rafIdRef.current = null;
       }
     };
-  }, [isPlaying, suspended]);
+  }, [isPlaying, suspended, applyDiscOpticalPose]);
 
   // 唱臂升降杆抬起状态（true 时放大投影与轻微上浮；静止停靠于支架时落稳为 false）
   const [isCueUp, setIsCueUp] = useState<boolean>(false);
@@ -331,8 +347,8 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     });
   }, []);
 
-  // 执行单曲归位/换盘三段式机械序列 (抬臂 TONEARM_PARK_ANGLE -> 引入槽 TONEARM_START_ANGLE -> 落针循迹)
-  const runAutoReturnSequence = useCallback(
+  // 切歌或单曲重播归位序列：抬臂直接一步到位至引入槽 (TONEARM_START_ANGLE) 后落针，不绕行停靠支架位
+  const runCueToStartSequence = useCallback(
     async (isFirstSpin: boolean, withDiscSwap: boolean) => {
       cancelCueSequence();
       const seqId = cueSeqIdRef.current;
@@ -341,23 +357,18 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
         setIsDiscSwapping(true);
       }
       setIsCueUp(true);
-      setOverrideAngle(TONEARM_PARK_ANGLE);
+      setOverrideAngle(TONEARM_START_ANGLE);
 
       if (withDiscSwap && !isFirstSpin) {
         const swapDone = await awaitMotionBeat(0.16, seqId);
         if (!swapDone) return;
         setIsDiscSwapping(false);
-        const leadInReady = await awaitMotionBeat(0.1, seqId);
-        if (!leadInReady) return;
+        const cueDownReady = await awaitMotionBeat(0.16, seqId);
+        if (!cueDownReady) return;
       } else {
-        const leadInReady = await awaitMotionBeat(isFirstSpin ? 0.14 : 0.26, seqId);
-        if (!leadInReady) return;
+        const cueDownReady = await awaitMotionBeat(0.3, seqId);
+        if (!cueDownReady) return;
       }
-
-      setOverrideAngle(TONEARM_START_ANGLE);
-
-      const cueDownReady = await awaitMotionBeat(isFirstSpin ? 0.22 : 0.24, seqId);
-      if (!cueDownReady) return;
 
       setOverrideAngle(null);
       setIsCueUp(false);
@@ -371,6 +382,9 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     const wasPlaying = wasPlayingForCueRef.current;
     prevTrackIdRef.current = track?.id ?? null;
     wasPlayingForCueRef.current = isPlaying;
+    if (isTrackChanged) {
+      prevPositionRef.current = 0;
+    }
 
     if (!isPlaying) {
       cancelCueSequence();
@@ -396,7 +410,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     if (isTrackChanged) {
       // 切歌时将盘片角速度钳制在 14 deg/s 以下，模拟换盘制动
       velocityRef.current = Math.min(velocityRef.current, 14);
-      void runAutoReturnSequence(isFirstSpin, true);
+      void runCueToStartSequence(isFirstSpin, true);
     } else {
       // 同曲恢复播放：先抬臂 320ms 再落针
       cancelCueSequence();
@@ -413,7 +427,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     return () => {
       cancelCueSequence();
     };
-  }, [track?.id, isPlaying, cancelCueSequence, awaitMotionBeat, runAutoReturnSequence]);
+  }, [track?.id, isPlaying, cancelCueSequence, awaitMotionBeat, runCueToStartSequence]);
 
   const initialRatio = (() => {
     const dur = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
@@ -432,8 +446,8 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   const trackDurationRef = useRef<number>(track?.duration_ms ?? 0);
   trackDurationRef.current = track?.duration_ms ?? 0;
 
-  // 唱臂循迹角度几何标定（统一 248×248 坐标系，轴承圆心 215, 35.5，黑胶 210×210）：
-  // 引入槽 -9.2° (rn ≈ 0.93 外槽) -> 引出槽 +11.0° (rn ≈ 0.50 内槽，且唱头稳居未收起封套右侧)
+  // 唱臂循迹角度几何标定（统一 248×248 坐标系，轴承圆心 217.5, 30.5，黑胶 210×210）：
+  // 引入槽 -9.6° (rn ≈ 0.93 外槽) -> 引出槽 +9.6° (rn ≈ 0.51 内槽，且唱头稳居未收起封套右侧)
   const initialArmAngle =
     overrideAngle !== null
       ? overrideAngle
@@ -452,7 +466,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
 
       // 检测单曲循环从末尾 (>90%) 跳回开头 (<10%)，复用受控归位序列
       if (prevPositionRef.current > dur * 0.9 && state.positionMs < dur * 0.1 && state.isPlaying) {
-        void runAutoReturnSequence(false, false);
+        void runCueToStartSequence(false, false);
       }
       prevPositionRef.current = state.positionMs;
 
@@ -465,7 +479,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
       }
     });
     return unsubscribe;
-  }, [armSpringAngle, runAutoReturnSequence]);
+  }, [armSpringAngle, runCueToStartSequence]);
 
   useEffect(() => {
     const justRestored = prevSuspendedForArmRef.current && !suspended;
@@ -523,6 +537,9 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   const [vinylSpinUrl, setVinylSpinUrl] = useState<string>(
     () => getCachedVinylMicroSpinUrl() ?? ""
   );
+  const [vinylSheenUrl, setVinylSheenUrl] = useState<string>(
+    () => getCachedVinylSheenUrl() ?? ""
+  );
   const [deckAssets, setDeckAssets] = useState<ThemeDeckAssets>(
     () =>
       getCachedThemeDeckAssets(themeMode) ?? {
@@ -542,11 +559,18 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
       if (!active) return;
       setVinylSurfaceUrl(assets.surfaceUrl);
       setVinylSpinUrl(assets.microSpinUrl);
+      setVinylSheenUrl(assets.sheenUrl);
     });
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (vinylSheenUrl) {
+      applyDiscOpticalPose(angleRef.current);
+    }
+  }, [vinylSheenUrl, applyDiscOpticalPose]);
 
   useEffect(() => {
     let active = true;
@@ -676,7 +700,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                 />
               )}
 
-              {/* 旋转层：承载轻量旋转微纹理与 78px 无中轴遮挡纯净中心盘标 */}
+              {/* 旋转层：承载 4× 声纹光泽旋转微纹理、死蜡引出螺旋槽与 78px 无中轴遮挡纯净中心盘标 */}
               <div
                 ref={discRef}
                 className="relative w-full h-full flex items-center justify-center transform-gpu"
@@ -687,7 +711,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                     alt=""
                     aria-hidden="true"
                     draggable={false}
-                    className="absolute inset-0 w-full h-full pointer-events-none select-none opacity-80"
+                    className="absolute inset-0 w-full h-full pointer-events-none select-none"
                   />
                 )}
 
@@ -819,6 +843,24 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                 </div>
               </div>
 
+              {/* 动态微翘蝴蝶高光呼吸层：中心镂空不遮挡盘标，随盘片转角物理轻摆 */}
+              {vinylSheenUrl && (
+                <img
+                  ref={sheenRef}
+                  src={vinylSheenUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  style={{
+                    opacity: 0.49,
+                    transform: "rotate(0.90deg) translateZ(0)",
+                    willChange: "transform, opacity",
+                    backfaceVisibility: "hidden",
+                  }}
+                  className="absolute inset-0 w-full h-full pointer-events-none select-none transform-gpu"
+                />
+              )}
+
               {/* 静止顶光微反光层与外缘压边高光（固定于碟面上方，不遮挡封面中心） */}
               <div
                 className="absolute w-[78px] h-[78px] rounded-full pointer-events-none z-10"
@@ -831,7 +873,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
               />
             </div>
 
-            {/* 统一 248×248 坐标系右上角 CNC 旋压铝轴承与液态铬唱臂总成（圆心 215, 35.5） */}
+            {/* 统一 248×248 坐标系右上角 CNC 旋压铝轴承与液态铬唱臂总成（圆心 217.5, 30.5） */}
             <div className="absolute inset-0 z-20 pointer-events-none">
               {/* 底层 4× 超采样 CNC 阳极铝轴承法兰底座 */}
               {deckAssets.bearingBaseUrl && (
@@ -850,7 +892,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                 />
               )}
 
-              {/* 底层 4× 超采样 CNC 唱臂休止支架（严密对齐 PARK = -17.2° 停靠位臂管，消除暂停悬空感） */}
+              {/* 底层 4× 超采样 CNC 唱臂休止支架（严密对齐 PARK = -19.1° 停靠位臂管，消除暂停悬空感） */}
               {deckAssets.restUrl && (
                 <img
                   src={deckAssets.restUrl}
@@ -867,7 +909,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                 />
               )}
 
-              {/* 中层 4× 超采样液态铬唱臂与 CNC 拉丝铝唱头（以 214.5px, 36.0px 为轴心） */}
+              {/* 中层 4× 超采样液态铬唱臂与 CNC 拉丝铝唱头（以 217.5px, 30.5px 为轴心） */}
               <motion.div
                 initial={false}
                 transformTemplate={keepGpuTransform}

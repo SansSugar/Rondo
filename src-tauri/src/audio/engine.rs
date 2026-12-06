@@ -172,6 +172,7 @@ pub struct AudioEngine {
     buffer_latency_ms: u32,
     gapless_enabled: bool,
     eq_enabled: bool,
+    eq_preamp_enabled: bool,
     eq_gains_db: [f32; EQ_BAND_COUNT],
     replay_gain_enabled: bool,
     current_replay_gain: Option<ReplayGainInfo>,
@@ -236,6 +237,7 @@ impl AudioEngine {
             buffer_latency_ms: clamped_latency,
             gapless_enabled,
             eq_enabled: true,
+            eq_preamp_enabled: false,
             eq_gains_db: [0.0; EQ_BAND_COUNT],
             replay_gain_enabled: false,
             current_replay_gain: None,
@@ -564,6 +566,7 @@ impl AudioEngine {
     ) {
         self.set_volume(volume);
         self.set_eq_enabled(self.eq_enabled);
+        self.set_eq_preamp_enabled(self.eq_preamp_enabled);
         for i in 0..EQ_BAND_COUNT {
             self.set_eq_band(i, self.eq_gains_db[i]);
         }
@@ -958,6 +961,15 @@ impl AudioEngine {
         self.eq_enabled = enabled;
         if !self.raw.is_null() {
             unsafe { rondo_audio_engine_set_eq_enabled(self.raw, if enabled { 1 } else { 0 }) }
+        }
+    }
+
+    pub fn set_eq_preamp_enabled(&mut self, enabled: bool) {
+        self.eq_preamp_enabled = enabled;
+        if !self.raw.is_null() {
+            unsafe {
+                rondo_audio_engine_set_eq_preamp_enabled(self.raw, if enabled { 1 } else { 0 })
+            }
         }
     }
 

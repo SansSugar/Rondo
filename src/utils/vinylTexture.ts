@@ -15,6 +15,7 @@ import {
   renderTonearmAssetsToContexts,
   renderTonearmRestToContext,
   renderVinylMicroSpinToContext,
+  renderVinylSheenToContext,
   renderVinylSurfaceToContext,
   REST_CANVAS_SIZE,
   TONEARM_METAL_SIZE,
@@ -22,6 +23,7 @@ import {
   TonearmAssetPair,
   TurntableTheme,
   VINYL_MICRO_SPIN_SIZE,
+  VINYL_SHEEN_SIZE,
   VINYL_SURFACE_SIZE,
 } from "./vinylTextureCore";
 
@@ -39,13 +41,25 @@ export interface ThemeDeckAssets {
 
 let cachedSurfaceUrl: string | null = null;
 let cachedMicroSpinUrl: string | null = null;
+let cachedSheenUrl: string | null = null;
 const cachedThemeDeckAssets: Partial<Record<TurntableTheme, ThemeDeckAssets>> = {};
 
-let inFlightVinylPromise: Promise<{ surfaceUrl: string; microSpinUrl: string }> | null = null;
+let inFlightVinylPromise: Promise<{
+  surfaceUrl: string;
+  microSpinUrl: string;
+  sheenUrl: string;
+}> | null = null;
 const inFlightThemeDeckPromises: Partial<Record<TurntableTheme, Promise<ThemeDeckAssets>>> = {};
 
 type WorkerResponse =
-  | { id: number; kind: "vinyl"; ok: true; surfaceBlob: Blob; microSpinBlob: Blob }
+  | {
+      id: number;
+      kind: "vinyl";
+      ok: true;
+      surfaceBlob: Blob;
+      microSpinBlob: Blob;
+      sheenBlob: Blob;
+    }
   | {
       id: number;
       kind: "themeDeck";
@@ -152,7 +166,7 @@ export function getVinylSurfaceDataUrl(): string {
   return cachedSurfaceUrl;
 }
 
-/** 同步生成或读取已缓存的 420×420 旋转微纹理 URL */
+/** 同步生成或读取已缓存的 840×840 旋转微纹理 URL */
 export function getVinylMicroSpinDataUrl(): string {
   if (cachedMicroSpinUrl) return cachedMicroSpinUrl;
   if (typeof document === "undefined") return "";
@@ -163,6 +177,19 @@ export function getVinylMicroSpinDataUrl(): string {
   renderVinylMicroSpinToContext(ctx);
   cachedMicroSpinUrl = canvas.toDataURL("image/png");
   return cachedMicroSpinUrl;
+}
+
+/** 同步生成或读取已缓存的 420×420 动态微翘高光呼吸叠层 URL */
+export function getVinylSheenDataUrl(): string {
+  if (cachedSheenUrl) return cachedSheenUrl;
+  if (typeof document === "undefined") return "";
+
+  const [canvas, ctx] = createDomCanvas(VINYL_SHEEN_SIZE);
+  if (!ctx) return "";
+
+  renderVinylSheenToContext(ctx);
+  cachedSheenUrl = canvas.toDataURL("image/png");
+  return cachedSheenUrl;
 }
 
 /** 同步生成或读取已缓存的主题唱机全套硬件资产（底座 + 轴承 + 唱臂 + 双影） */
@@ -215,16 +242,25 @@ export function getCachedVinylMicroSpinUrl(): string | null {
   return cachedMicroSpinUrl;
 }
 
+export function getCachedVinylSheenUrl(): string | null {
+  return cachedSheenUrl;
+}
+
 export function getCachedThemeDeckAssets(theme: TurntableTheme): ThemeDeckAssets | null {
   return cachedThemeDeckAssets[theme] ?? null;
 }
 
-/** 异步在离屏 Worker 中生成黑胶表面与微纹理 Blob URL（自动去重并降级回主线程同步渲染） */
-export function loadVinylDiscAssets(): Promise<{ surfaceUrl: string; microSpinUrl: string }> {
-  if (cachedSurfaceUrl && cachedMicroSpinUrl) {
+/** 异步在离屏 Worker 中生成黑胶表面、旋转微纹理与微翘高光 Blob URL（自动去重并降级回主线程同步渲染） */
+export function loadVinylDiscAssets(): Promise<{
+  surfaceUrl: string;
+  microSpinUrl: string;
+  sheenUrl: string;
+}> {
+  if (cachedSurfaceUrl && cachedMicroSpinUrl && cachedSheenUrl) {
     return Promise.resolve({
       surfaceUrl: cachedSurfaceUrl,
       microSpinUrl: cachedMicroSpinUrl,
+      sheenUrl: cachedSheenUrl,
     });
   }
 
@@ -243,14 +279,19 @@ export function loadVinylDiscAssets(): Promise<{ surfaceUrl: string; microSpinUr
       if (!cachedMicroSpinUrl) {
         cachedMicroSpinUrl = URL.createObjectURL(res.microSpinBlob);
       }
+      if (!cachedSheenUrl) {
+        cachedSheenUrl = URL.createObjectURL(res.sheenBlob);
+      }
       return {
         surfaceUrl: cachedSurfaceUrl,
         microSpinUrl: cachedMicroSpinUrl,
+        sheenUrl: cachedSheenUrl,
       };
     })
     .catch(() => ({
       surfaceUrl: getVinylSurfaceDataUrl(),
       microSpinUrl: getVinylMicroSpinDataUrl(),
+      sheenUrl: getVinylSheenDataUrl(),
     }))
     .finally(() => {
       inFlightVinylPromise = null;

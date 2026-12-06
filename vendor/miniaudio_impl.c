@@ -137,6 +137,8 @@ typedef struct rondo_audio_engine {
     ma_bool32 eq_enabled;
     ma_atomic_float eq_target_gains_db[RONDO_EQ_BAND_COUNT];
     ma_atomic_bool32 eq_enabled_atomic;
+    ma_bool32 eq_preamp_enabled;
+    ma_atomic_bool32 eq_preamp_enabled_atomic;
     ma_atomic_uint32 eq_dirty_mask;
     /* 仅由音频回调线程访问以避免跨线程竞争；预衰减用于抵消 EQ 正增益防止硬削波 */
     float eq_preamp_current_linear;
@@ -261,6 +263,7 @@ static void rondo_apply_pending_eq_in_audio_thread(rondo_audio_engine_t* pEngine
     if (mask == 0) return;
 
     ma_bool32 enabled = ma_atomic_bool32_get(&pEngine->eq_enabled_atomic);
+    ma_bool32 preamp_enabled = ma_atomic_bool32_get(&pEngine->eq_preamp_enabled_atomic);
     ma_uint32 new_active_mask = 0;
     float max_boost_db = 0.0f;
 
@@ -303,7 +306,7 @@ static void rondo_apply_pending_eq_in_audio_thread(rondo_audio_engine_t* pEngine
     }
 
     pEngine->eq_active_mask = new_active_mask;
-    pEngine->eq_preamp_target_linear = (max_boost_db > 0.0f)
+    pEngine->eq_preamp_target_linear = (preamp_enabled && max_boost_db > 0.0f)
         ? (float)pow(10.0, -(double)max_boost_db / 20.0)
         : 1.0f;
 }
@@ -852,11 +855,11 @@ static void rondo_dsp_node_process(ma_node* pNode, const float** ppFramesIn, ma_
     ma_uint32 w = ma_atomic_uint32_get(&p->spectrum_ring.write_idx);
     float* ring = p->spectrum_ring.buffer;
 
-    /* 极速直通路径：立体声 + 无激活 EQ 频段 + 预衰减稳态在 1.0 */
+    /* 极速透明直通路径：立体声 + 无激活 EQ 频段 + 预衰减稳态在 1.0（零染色透传原始采样） */
     if (channels == 2 && active_mask == 0 && cur == 1.0f && target == 1.0f) {
         for (ma_uint32 i = 0; i < frames; ++i) {
-            float l = rondo_soft_limit_fast(pIn[i * 2]);
-            float r = rondo_soft_limit_fast(pIn[i * 2 + 1]);
+            float l = pIn[i * 2];
+            float r = pIn[i * 2 + 1];
             pOut[i * 2] = l;
             pOut[i * 2 + 1] = r;
             ring[w & RONDO_RING_BUFFER_MASK] = (l + r) * 0.5f;
@@ -973,21 +976,32 @@ static void rondo_dsp_node_process(ma_node* pNode, const float** ppFramesIn, ma_
     }
 
     const float* src = (active_mask != 0) ? pOut : pIn;
-    for (ma_uint32 i = 0; i < frames; ++i) {
-        if (cur != target) {
-            cur += (target - cur) * coeff;
-            if (fabsf(target - cur) < 1e-6f) {
-                cur = target;
+    if (active_mask == 0 && cur == 1.0f && target == 1.0f) {
+        for (ma_uint32 i = 0; i < frames; ++i) {
+            ma_uint32 base = i * channels;
+            for (ma_uint32 c = 0; c < channels; ++c) {
+                pOut[base + c] = src[base + c];
             }
+            ring[w & RONDO_RING_BUFFER_MASK] = pOut[base];
+            w++;
         }
-        ma_uint32 base = i * channels;
-        for (ma_uint32 c = 0; c < channels; ++c) {
-            pOut[base + c] = rondo_soft_limit_fast(src[base + c] * cur);
+    } else {
+        for (ma_uint32 i = 0; i < frames; ++i) {
+            if (cur != target) {
+                cur += (target - cur) * coeff;
+                if (fabsf(target - cur) < 1e-6f) {
+                    cur = target;
+                }
+            }
+            ma_uint32 base = i * channels;
+            for (ma_uint32 c = 0; c < channels; ++c) {
+                pOut[base + c] = rondo_soft_limit_fast(src[base + c] * cur);
+            }
+            ring[w & RONDO_RING_BUFFER_MASK] = pOut[base];
+            w++;
         }
-        ring[w & RONDO_RING_BUFFER_MASK] = pOut[base];
-        w++;
+        p->eq_preamp_current_linear = cur;
     }
-    p->eq_preamp_current_linear = cur;
     ma_atomic_uint32_set(&p->spectrum_ring.write_idx, w);
     *pFrameCountOut = frames;
 }
@@ -1177,6 +1191,8 @@ MA_API rondo_audio_engine_t* rondo_audio_engine_create_ex(
     p->user_volume = 1.0f;
     p->eq_enabled = MA_TRUE;
     ma_atomic_bool32_set(&p->eq_enabled_atomic, MA_TRUE);
+    p->eq_preamp_enabled = MA_FALSE;
+    ma_atomic_bool32_set(&p->eq_preamp_enabled_atomic, MA_FALSE);
     ma_atomic_uint32_set(&p->eq_dirty_mask, 0);
     p->eq_preamp_current_linear = 1.0f;
     p->eq_preamp_target_linear = 1.0f;
@@ -1722,6 +1738,15 @@ MA_API void rondo_audio_engine_set_eq_enabled(rondo_audio_engine_t* p, ma_bool32
     p->eq_enabled = norm;
     ma_atomic_bool32_set(&p->eq_enabled_atomic, norm);
     ma_atomic_uint32_fetch_or(&p->eq_dirty_mask, (1u << RONDO_EQ_BAND_COUNT) - 1u);
+}
+
+MA_API void rondo_audio_engine_set_eq_preamp_enabled(rondo_audio_engine_t* p, ma_bool32 enabled) {
+    if (!p) return;
+    ma_bool32 norm = enabled ? MA_TRUE : MA_FALSE;
+    p->eq_preamp_enabled = norm;
+    ma_atomic_bool32_set(&p->eq_preamp_enabled_atomic, norm);
+    /* 使用第 RONDO_EQ_BAND_COUNT 位仅触发预衰减重算，避免重置 biquad 滤波器状态 */
+    ma_atomic_uint32_fetch_or(&p->eq_dirty_mask, (1u << RONDO_EQ_BAND_COUNT));
 }
 
 MA_API void rondo_audio_engine_set_ab_repeat(rondo_audio_engine_t* p, ma_bool32 active, ma_uint32 a_ms, ma_uint32 b_ms) {

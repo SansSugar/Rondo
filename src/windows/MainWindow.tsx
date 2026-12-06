@@ -627,13 +627,13 @@ export const MainWindow: React.FC = () => {
       const { hotkeys } = useSettingsStore.getState();
       if (matchesHotkeyCombo(e, hotkeys.playPause)) {
         e.preventDefault();
-        usePlayerStore.getState().togglePlay();
+        if (!e.repeat) usePlayerStore.getState().togglePlay();
       } else if (matchesHotkeyCombo(e, hotkeys.previous)) {
         e.preventDefault();
-        useLibraryStore.getState().playPreviousTrack();
+        if (!e.repeat) useLibraryStore.getState().playPreviousTrack();
       } else if (matchesHotkeyCombo(e, hotkeys.next)) {
         e.preventDefault();
-        useLibraryStore.getState().playNextTrack(false);
+        if (!e.repeat) useLibraryStore.getState().playNextTrack(false);
       } else if (matchesHotkeyCombo(e, hotkeys.volumeUp)) {
         e.preventDefault();
         adjustVolumeBy(0.05);
@@ -642,10 +642,10 @@ export const MainWindow: React.FC = () => {
         adjustVolumeBy(-0.05);
       } else if (matchesHotkeyCombo(e, hotkeys.toggleMute)) {
         e.preventDefault();
-        usePlayerStore.getState().toggleMute();
+        if (!e.repeat) usePlayerStore.getState().toggleMute();
       } else if (matchesHotkeyCombo(e, hotkeys.abRepeat)) {
         e.preventDefault();
-        usePlayerStore.getState().cycleAbRepeat();
+        if (!e.repeat) usePlayerStore.getState().cycleAbRepeat();
       }
     };
 

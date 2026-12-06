@@ -35,7 +35,7 @@ use ipc::{
     preload_next_library_track, probe_global_hotkey, reconfigure_audio_output, remove_monitored_folder, remove_recent_tracks,
     remove_track_from_playlist, remove_tracks_from_playlist, rename_library_playlist, reorder_playlist_tracks, reset_settings_config, resume_track,
     reveal_track_in_explorer, scan_library_folder, search_online_metadata,
-    seek_track, set_eq_band, set_eq_enabled, set_eq_preset, set_gapless_playback, set_global_hotkeys_suspended,
+    seek_track, set_eq_band, set_eq_enabled, set_eq_preamp_enabled, set_eq_preset, set_gapless_playback, set_global_hotkeys_suspended,
     set_replay_gain, set_track_muted, set_track_volume,
     finish_lyric_window_drag, get_lyric_window_state, pull_out_to_desktop_lyric,
     set_lyric_auto_hide_fullscreen, set_lyric_window_always_on_top, set_lyric_window_locked,
@@ -533,13 +533,18 @@ pub(crate) fn build_lyric_windows_on_main_thread(app: &tauri::AppHandle) -> Resu
             .data_directory(webview_dir.clone())
             .build()
             .map_err(|e| format!("创建 desktop-lyric 窗口失败: {e}"))?;
-        apply_native_window_icon_raw(desktop_lyric.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
+        // 透明浮层无需任务栏图标，避免在剥离 WS_CAPTION 前发送 WM_SETICON 触发非客户区绘制；
+        // 创建后立即锁死纯 WS_POPUP 无边框样式与非客户区消息拦截
+        ipc::taskbar_lyric::init_lyric_window_frame_on_create(&desktop_lyric);
     }
 
     if app.get_webview_window("lyric-toolbar").is_none() {
         let lyric_toolbar = WebviewWindowBuilder::new(app, "lyric-toolbar", WebviewUrl::default())
             .title("Rondo 歌词悬浮控制栏")
-            .inner_size(236.0, 44.0)
+            .inner_size(
+                ipc::taskbar_lyric::TOOLBAR_CAPSULE_WIDTH_DP,
+                ipc::taskbar_lyric::TOOLBAR_HEIGHT_DP,
+            )
             .resizable(false)
             .decorations(false)
             .transparent(true)
@@ -552,7 +557,7 @@ pub(crate) fn build_lyric_windows_on_main_thread(app: &tauri::AppHandle) -> Resu
             .data_directory(webview_dir)
             .build()
             .map_err(|e| format!("创建 lyric-toolbar 窗口失败: {e}"))?;
-        apply_native_window_icon_raw(lyric_toolbar.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0));
+        ipc::taskbar_lyric::init_lyric_window_frame_on_create(&lyric_toolbar);
     }
 
     Ok(())
@@ -834,6 +839,7 @@ pub fn run() {
                         eng.set_volume(startup_cfg.volume);
                         eng.set_muted(startup_cfg.muted);
                         eng.set_eq_enabled(startup_cfg.eq.enabled);
+                        eng.set_eq_preamp_enabled(startup_cfg.eq.preamp_enabled);
                         for (i, &gain) in startup_cfg.eq.bands.iter().enumerate() {
                             eng.set_eq_band(i, gain);
                         }
@@ -1251,6 +1257,7 @@ pub fn run() {
             set_eq_band,
             set_eq_preset,
             set_eq_enabled,
+            set_eq_preamp_enabled,
             set_replay_gain,
             cycle_ab_repeat,
             get_player_snapshot,

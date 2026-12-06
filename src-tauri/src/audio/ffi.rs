@@ -84,6 +84,7 @@ extern "C" {
     );
     pub fn rondo_audio_engine_set_eq_band(engine: *mut RondoAudioEngine, band_idx: c_uint, gain_db: c_float);
     pub fn rondo_audio_engine_set_eq_enabled(engine: *mut RondoAudioEngine, enabled: u32);
+    pub fn rondo_audio_engine_set_eq_preamp_enabled(engine: *mut RondoAudioEngine, enabled: u32);
     pub fn rondo_audio_engine_set_ab_repeat(engine: *mut RondoAudioEngine, active: u32, a_ms: c_uint, b_ms: c_uint);
     pub fn rondo_audio_engine_get_sample_rate(engine: *mut RondoAudioEngine) -> c_uint;
     pub fn rondo_audio_engine_get_fft_samples(engine: *mut RondoAudioEngine, out_samples: *mut c_float, count: c_uint);

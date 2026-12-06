@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 interface QuartzTooltipProps {
   content: React.ReactNode;
   children: React.ReactNode;
-  placement?: "top" | "bottom";
+  placement?: "top" | "bottom" | "right";
   delayMs?: number;
   className?: string;
 }
@@ -13,7 +13,7 @@ interface QuartzTooltipProps {
 interface Coords {
   left: number;
   top: number;
-  placement: "top" | "bottom";
+  placement: "top" | "bottom" | "right";
 }
 
 /** 悬浮文字提示气泡，通过 Portal 挂载至 document.body 并支持顶部空间不足时自动下翻。 */
@@ -32,8 +32,17 @@ export const QuartzTooltip: React.FC<QuartzTooltipProps> = ({
   const updatePosition = () => {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
 
+    if (placement === "right") {
+      setCoords({
+        left: Math.round(rect.right + 10),
+        top: Math.round(rect.top + rect.height / 2),
+        placement: "right",
+      });
+      return;
+    }
+
+    const centerX = rect.left + rect.width / 2;
     const prefersTop = placement === "top";
     let actualPlacement: "top" | "bottom" = prefersTop ? "top" : "bottom";
     let targetY = prefersTop ? rect.top - 6 : rect.bottom + 6;
@@ -103,43 +112,44 @@ export const QuartzTooltip: React.FC<QuartzTooltipProps> = ({
               <div
                 style={{
                   position: "fixed",
-                  left: 0,
-                  top: 0,
-                  transform: `translate3d(${coords.left}px, ${coords.top}px, 0)`,
+                  left: coords.left,
+                  top: coords.top,
+                  transform:
+                    coords.placement === "right"
+                      ? "translate3d(0, -50%, 0)"
+                      : coords.placement === "top"
+                        ? "translate3d(-50%, -100%, 0)"
+                        : "translate3d(-50%, 0, 0)",
                   zIndex: 99999,
                   pointerEvents: "none",
                 }}
               >
                 <motion.div
-                  initial={{
-                    opacity: 0,
-                    scale: 0.94,
-                    x: "-50%",
-                    y: coords.placement === "top" ? "-85%" : "15%",
-                  }}
-                  animate={{
-                    opacity: 1,
-                    scale: 1,
-                    x: "-50%",
-                    y: coords.placement === "top" ? "-100%" : "0%",
-                  }}
-                  exit={{
-                    opacity: 0,
-                    scale: 0.94,
-                    x: "-50%",
-                    y: coords.placement === "top" ? "-90%" : "10%",
-                  }}
-                  transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-                  className="quartz-popover-bubble quartz-tooltip-pill"
-                  style={{
-                    position: "relative",
-                    left: "auto",
-                    bottom: "auto",
-                    transform: "none",
-                    overflow: "hidden",
-                  }}
+                  initial={
+                    coords.placement === "right"
+                      ? { opacity: 0, x: -4 }
+                      : { opacity: 0, y: coords.placement === "top" ? 4 : -4 }
+                  }
+                  animate={{ opacity: 1, x: 0, y: 0 }}
+                  exit={
+                    coords.placement === "right"
+                      ? { opacity: 0, x: -2 }
+                      : { opacity: 0, y: coords.placement === "top" ? 2 : -2 }
+                  }
+                  transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
                 >
-                  {content}
+                  <div
+                    className="quartz-popover-bubble quartz-tooltip-pill"
+                    style={{
+                      position: "relative",
+                      left: "auto",
+                      bottom: "auto",
+                      transform: "none",
+                      overflow: "hidden",
+                    }}
+                  >
+                    {content}
+                  </div>
                 </motion.div>
               </div>
             )}

@@ -128,6 +128,7 @@ export interface SettingsConfig {
 /** 持久化的 10 段均衡器与 ReplayGain 配置。 */
 export interface EqConfig {
   enabled: boolean;
+  preampEnabled: boolean;
   replayGainEnabled: boolean;
   activePreset: EqPreset | "Custom";
   bands: number[];

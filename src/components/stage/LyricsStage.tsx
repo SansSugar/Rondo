@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Track, LyricLine } from "../../types/library";
 import { PoetryQuote } from "../../utils/poetryQuotes";
-import { realtimeBus, RealtimeTelemetry } from "../../stores/realtimeBus";
+import { realtimeBus } from "../../stores/realtimeBus";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import {
   clearLyricMeasureCache,
@@ -12,7 +12,6 @@ import {
 } from "../../utils/lyricWrap";
 import {
   analyzeLyricStructure,
-  computeVocalBandEnergy,
   findLyricIndexAt,
   isInstrumentalMarkerLine,
   isJapaneseText,
@@ -245,14 +244,7 @@ const EMPTY_INTERLUDE: InterludeStateInfo = {
   mode: "",
   placement: "",
   anchorLineIndex: -1,
-  isEstimated: false,
 };
-
-// 实时声学微调阈值：抑制慢歌拖音提前弹胶囊与尾奏纯静音期间继续倒计时
-const VOCAL_HOLD_ENERGY_THRESHOLD = 0.24;
-const VOCAL_HOLD_MAX_DELAY_MS = 2200;
-const OUTRO_SILENCE_PEAK_THRESHOLD = 0.015;
-const OUTRO_SILENCE_HOLD_MS = 1400;
 
 export const LyricsStage: React.FC<LyricsStageProps> = ({
   currentTrack,
@@ -284,7 +276,6 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
   const [interludeState, setInterludeState] = useState<InterludeStateInfo>(EMPTY_INTERLUDE);
   const lastInterludeKeyRef = useRef<string>("");
-  const outroSilenceStartRef = useRef<number | null>(null);
 
   // 锁定跳播目标，避免后端 IPC 尚未回传新进度前视图闪回旧行
   const seekLockTargetRef = useRef<{ index: number; timeMs: number } | null>(null);
@@ -313,13 +304,8 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
   useEffect(() => {
     lastTrackedPosRef.current = -1;
-    outroSilenceStartRef.current = null;
 
-    const syncAtPosition = (
-      state: Pick<RealtimeTelemetry, "positionMs" | "isPlaying" | "spectrum" | "spectrumLength">,
-      force: boolean = false
-    ) => {
-      const pos = state.positionMs;
+    const syncAtPosition = (pos: number, force: boolean = false) => {
       if (!force && pos === lastTrackedPosRef.current) {
         return;
       }
@@ -334,7 +320,6 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
           lastInterludeKeyRef.current = "none";
           setInterludeState(EMPTY_INTERLUDE);
         }
-        outroSilenceStartRef.current = null;
         return;
       }
 
@@ -359,42 +344,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
         setInternalLyricIndex(idx);
       }
 
-      let nextInterlude = resolveInterludeStateFromStructure(lyricStructure, pos);
-
-      if (nextInterlude.isInterlude && state.isPlaying && state.spectrumLength > 0) {
-        const { vocalMean, overallPeak } = computeVocalBandEnergy(
-          state.spectrum,
-          state.spectrumLength
-        );
-        const spanStartMs = nextInterlude.spanStartMs ?? pos;
-
-        // 仅对字数估算起点启用人声延后保护，避免慢歌长拖音期间提前弹胶囊且不影响显式标记行
-        if (
-          nextInterlude.isEstimated &&
-          (nextInterlude.mode === "gap" || nextInterlude.mode === "outro") &&
-          pos - spanStartMs < VOCAL_HOLD_MAX_DELAY_MS &&
-          vocalMean >= VOCAL_HOLD_ENERGY_THRESHOLD
-        ) {
-          nextInterlude = EMPTY_INTERLUDE;
-        }
-
-        // 音频末尾持续静音后提前收束尾奏胶囊，避免曲终淡出无声时仍在倒计时
-        if (nextInterlude.isInterlude && nextInterlude.mode === "outro") {
-          if (overallPeak < OUTRO_SILENCE_PEAK_THRESHOLD) {
-            if (outroSilenceStartRef.current === null || pos < outroSilenceStartRef.current) {
-              outroSilenceStartRef.current = pos;
-            } else if (pos - outroSilenceStartRef.current >= OUTRO_SILENCE_HOLD_MS) {
-              nextInterlude = EMPTY_INTERLUDE;
-            }
-          } else {
-            outroSilenceStartRef.current = null;
-          }
-        } else {
-          outroSilenceStartRef.current = null;
-        }
-      } else {
-        outroSilenceStartRef.current = null;
-      }
+      const nextInterlude = resolveInterludeStateFromStructure(lyricStructure, pos);
 
       if (nextInterlude.isInterlude) {
         const key = `${nextInterlude.mode}-${nextInterlude.remainSec}-${nextInterlude.stage}-${nextInterlude.anchorLineIndex ?? -1}`;
@@ -408,18 +358,10 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
       }
     };
 
-    syncAtPosition(
-      {
-        positionMs: realtimeBus.positionMs,
-        isPlaying: realtimeBus.isPlaying,
-        spectrum: realtimeBus.spectrum,
-        spectrumLength: realtimeBus.spectrumLength,
-      },
-      true
-    );
+    syncAtPosition(realtimeBus.positionMs, true);
 
     const unsubscribe = realtimeBus.subscribe((state) => {
-      syncAtPosition(state, false);
+      syncAtPosition(state.positionMs, false);
     });
 
     return () => {
@@ -514,7 +456,6 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     jumpDirRef.current = 1;
     stepDeltaRef.current = 0;
     seekLockTargetRef.current = null;
-    outroSilenceStartRef.current = null;
     pendingWheelStepsRef.current = 0;
     wheelAccumRef.current = 0;
     lastWheelDeltaAbsRef.current = 0;
@@ -905,7 +846,10 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
         {!isScrubbing &&
           interludeState.isInterlude &&
           (capsulePlacement === "above" || capsulePlacement === "below") && (
-            <div className="absolute top-1/2 left-0 right-0 -translate-y-1/2 flex justify-center pointer-events-none z-20">
+            <div
+              key={`interlude-wrap-${capsulePlacement}-${interludeState.mode}`}
+              className="absolute top-1/2 left-0 right-0 -translate-y-1/2 flex justify-center pointer-events-none z-20"
+            >
               <motion.div
                 key={`interlude-capsule-${capsulePlacement}-${interludeState.mode}`}
                 initial={{

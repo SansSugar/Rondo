@@ -95,6 +95,8 @@
   "eq": {
     "title": "Equalizer",
     "enable": "Enable EQ",
+    "preamp": "Clip Protection",
+    "preampTooltip": "Prevents clipping on EQ boost",
     "replayGain": "ReplayGain",
     "resetFlat": "Reset Flat",
     "presets": {
@@ -626,7 +628,7 @@
       {
         "line1": "Only through time time is conquered",
         "focusLine": "You are the music while the melody still echoes",
-        "line3": "At the still point of turning world, there the dance is",
+        "line3": "At the still point of the turning world, there the dance is",
         "author": "T. S. Eliot · Four Quartets"
       },
       {

@@ -25,12 +25,18 @@ const DESKTOP_TOOLBAR_GAP_INSET_DP: f64 = 17.0;
 const REFERENCE_MONITOR_SHORT_SIDE_DP: f64 = 1440.0;
 const DESKTOP_DISPLAY_SCALE_MIN: f64 = 0.68;
 const DESKTOP_DISPLAY_SCALE_MAX: f64 = 1.65;
-const TOOLBAR_CAPSULE_WIDTH_DP: f64 = 236.0;
-const TOOLBAR_VISUAL_WIDTH_DP: f64 = 200.0;
-const TASKBAR_HOVER_WIDTH_DP: f64 = 208.0;
-const TOOLBAR_UNLOCK_VISUAL_WIDTH_DP: f64 = 30.0;
-const TOOLBAR_UNLOCK_HIT_HALF_WIDTH_DP: f64 = 22.0;
-const TOOLBAR_HEIGHT_DP: f64 = 44.0;
+const TOOLBAR_VISUAL_WIDTH_DP: f64 = 224.0;
+const TOOLBAR_VISUAL_HEIGHT_DP: f64 = 34.0;
+const TOOLBAR_SHADOW_PAD_X_DP: f64 = 18.0;
+const TOOLBAR_SHADOW_PAD_Y_DP: f64 = 9.0;
+pub(crate) const TOOLBAR_CAPSULE_WIDTH_DP: f64 =
+    TOOLBAR_VISUAL_WIDTH_DP + TOOLBAR_SHADOW_PAD_X_DP * 2.0;
+// 歌词悬浮呼出热区与工具栏视觉宽度共用单一基准，每侧保留 4dp 容错余量
+const TASKBAR_HOVER_WIDTH_DP: f64 = TOOLBAR_VISUAL_WIDTH_DP + 8.0;
+const TOOLBAR_UNLOCK_VISUAL_WIDTH_DP: f64 = TOOLBAR_VISUAL_HEIGHT_DP;
+const TOOLBAR_UNLOCK_HIT_HALF_WIDTH_DP: f64 = TOOLBAR_UNLOCK_VISUAL_WIDTH_DP * 0.5 + 7.0;
+pub(crate) const TOOLBAR_HEIGHT_DP: f64 =
+    TOOLBAR_VISUAL_HEIGHT_DP + TOOLBAR_SHADOW_PAD_Y_DP * 2.0;
 const TOOLBAR_HIDE_GRACE_MS: u64 = 240;
 const TOOLBAR_CLOSE_HIDE_MS: u64 = 105;
 const MODE_SWITCH_EXIT_MS: u64 = 140;
@@ -3805,7 +3811,7 @@ impl LyricWindowManager {
                 } else {
                     TOOLBAR_VISUAL_WIDTH_DP + 8.0
                 };
-                let pad_edge = (5.0 * scale).round() as i32;
+                let pad_edge = ((TOOLBAR_SHADOW_PAD_Y_DP - 2.0).max(0.0) * scale).round() as i32;
                 if is_vertical_toolbar {
                     let hit_h = ((visual_len_dp * scale).round() as i32).min(r.height());
                     let center_y = r.top + r.height() / 2;
@@ -3975,7 +3981,7 @@ impl LyricWindowManager {
 }
 
 // 计算呼出悬浮功能栏的交互触发热区：
-// - 任务栏与桌面模式均将主轴宽度收束至 TASKBAR_HOVER_WIDTH_DP（208dp = 200dp 视觉条 + 每侧 4dp 余量）；
+// - 任务栏与桌面模式均将主轴宽度收束至 TASKBAR_HOVER_WIDTH_DP（由 TOOLBAR_VISUAL_WIDTH_DP + 每侧 4dp 余量派生）；
 // - 桌面模式同时扣减上下按当前桌面自适应缩放的 DESKTOP_TOOLBAR_GAP_INSET_DP 透明留白，与工具栏零间隙桥接。
 fn compute_hover_trigger_rect(
     lyric_rc: PhysicalRect,
@@ -4363,11 +4369,12 @@ mod win32_impl {
     use windows::core::{w, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
-        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
-        DWMWA_TRANSITIONS_FORCEDISABLED,
+        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
+        DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO,
+        GetMonitorInfoW, InvalidateRect, MonitorFromRect, MonitorFromWindow, MONITORINFO,
         MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
@@ -4402,12 +4409,14 @@ mod win32_impl {
         EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND,
         EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GUITHREADINFO, GUI_INMENUMODE,
         GUI_POPUPMENUMODE, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, HWND_NOTOPMOST,
-        HWND_TOPMOST, LWA_ALPHA, MINMAXINFO, OBJID_WINDOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT,
-        WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_NCDESTROY,
-        WM_SETTINGCHANGE, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        HWND_TOPMOST, LWA_ALPHA, MINMAXINFO, OBJID_WINDOW, STYLESTRUCT, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_ERASEBKGND,
+        WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+        WM_SETTINGCHANGE, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN,
+        WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     static HOOK_MANAGER: OnceLock<LyricWindowManager> = OnceLock::new();
@@ -4759,14 +4768,26 @@ mod win32_impl {
     }
 
     const MIN_TRACK_SUBCLASS_ID: usize = 0x524F_4E44;
+    const STRIP_NONCLIENT_STYLE: u32 = WS_CAPTION.0
+        | WS_BORDER.0
+        | WS_DLGFRAME.0
+        | WS_THICKFRAME.0
+        | WS_MINIMIZEBOX.0
+        | WS_MAXIMIZEBOX.0
+        | WS_SYSMENU.0;
+    const ADD_POPUP_STYLE: u32 = WS_POPUP.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0;
+    const STRIP_NONCLIENT_EXSTYLE: u32 =
+        WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_STATICEDGE.0;
+    const ADD_TOOL_EXSTYLE: u32 = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
     static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 
     fn taskbar_created_msg_id() -> u32 {
         *TASKBAR_CREATED_MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
     }
 
-    // 覆写 WM_GETMINMAXINFO 的 ptMinTrackSize，防止竖向任务栏下的窄窗口被 Win32 SM_CXMINTRACK 强行拉宽；
-    // 同时捕获 WM_SETTINGCHANGE / WM_DISPLAYCHANGE / TaskbarCreated 以无锁标记强制重同步
+    // 覆写 WM_GETMINMAXINFO 解除窄窗口系统最小宽度钳位；
+    // 同时永久封锁非客户区样式回写与标题栏/背景绘制（防止 Win+Shift+S 等截屏叠加态或 tao 内部刷新暴露白色标题栏），
+    // 并捕获 WM_SETTINGCHANGE / WM_DISPLAYCHANGE / TaskbarCreated 以无锁标记强制重同步
     unsafe extern "system" fn min_track_subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -4791,6 +4812,22 @@ mod win32_impl {
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
         match msg {
+            WM_STYLECHANGING => {
+                if lparam.0 != 0 {
+                    let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+                    let style_index = wparam.0 as i32;
+                    if style_index == GWL_STYLE.0 {
+                        ss.styleNew = (ss.styleNew & !STRIP_NONCLIENT_STYLE) | ADD_POPUP_STYLE;
+                    } else if style_index == GWL_EXSTYLE.0 {
+                        ss.styleNew = (ss.styleNew & !STRIP_NONCLIENT_EXSTYLE) | ADD_TOOL_EXSTYLE;
+                    }
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_NCCALCSIZE => LRESULT(0),
+            WM_NCPAINT => LRESULT(0),
+            WM_NCACTIVATE => LRESULT(1),
+            WM_ERASEBKGND => LRESULT(1),
             WM_GETMINMAXINFO => {
                 let res = DefSubclassProc(hwnd, msg, wparam, lparam);
                 if lparam.0 != 0 {
@@ -4808,32 +4845,60 @@ mod win32_impl {
         }
     }
 
-    // 首次初始化纯无边框 WS_POPUP 与工具窗扩展样式、解除最小跟踪尺寸限制并禁用 DWM 显隐过渡动画
+    // 初始化纯无边框 WS_POPUP 与工具窗扩展样式、安装非客户区与最小尺寸拦截子类化并禁用 DWM 显隐过渡与系统边框
     pub fn init_tool_noactivate_style_once(window: &WebviewWindow) -> isize {
         let Some(hwnd) = to_win_hwnd(window) else {
             return 0;
         };
         unsafe {
+            // 先安装子类化再触发 SWP_FRAMECHANGED，确保框架重算阶段全程阻断非客户区标题栏绘制
+            let _ = SetWindowSubclass(
+                hwnd,
+                Some(min_track_subclass_proc),
+                MIN_TRACK_SUBCLASS_ID,
+                0,
+            );
+
             let mut frame_changed = false;
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let strip_style = (WS_CAPTION.0
-                | WS_THICKFRAME.0
-                | WS_MINIMIZEBOX.0
-                | WS_MAXIMIZEBOX.0
-                | WS_SYSMENU.0) as isize;
-            let add_style = (WS_POPUP.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0) as isize;
-            let next_style = (style & !strip_style) | add_style;
+            let next_style =
+                (style & !(STRIP_NONCLIENT_STYLE as isize)) | (ADD_POPUP_STYLE as isize);
             if next_style != style {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, next_style);
                 frame_changed = true;
             }
 
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let desired = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
-            if (ex & desired) != desired {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | desired);
+            let next_ex =
+                (ex & !(STRIP_NONCLIENT_EXSTYLE as isize)) | (ADD_TOOL_EXSTYLE as isize);
+            if next_ex != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
                 frame_changed = true;
             }
+
+            let disable_transitions = BOOL(1);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &disable_transitions as *const BOOL as *const c_void,
+                size_of::<BOOL>() as u32,
+            );
+
+            let corner_pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner_pref as *const DWM_WINDOW_CORNER_PREFERENCE as *const c_void,
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+
+            let no_border = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &no_border as *const u32 as *const c_void,
+                size_of::<u32>() as u32,
+            );
 
             if frame_changed {
                 let _ = SetWindowPos(
@@ -4845,22 +4910,9 @@ mod win32_impl {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
+                // 通知 softbuffer 在 0px 非客户区下重刷全窗透明表面，洗净 CreateWindowExW 瞬间可能残留的顶部重定向像素
+                let _ = InvalidateRect(hwnd, None, false);
             }
-
-            let _ = SetWindowSubclass(
-                hwnd,
-                Some(min_track_subclass_proc),
-                MIN_TRACK_SUBCLASS_ID,
-                0,
-            );
-
-            let disable_transitions = BOOL(1);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_TRANSITIONS_FORCEDISABLED,
-                &disable_transitions as *const BOOL as *const c_void,
-                size_of::<BOOL>() as u32,
-            );
         }
         hwnd.0 as isize
     }
@@ -5363,9 +5415,10 @@ mod win32_impl {
         };
         unsafe {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let tool_bits = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
-            if (ex & tool_bits) != tool_bits {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | tool_bits);
+            let next_ex =
+                (ex & !(STRIP_NONCLIENT_EXSTYLE as isize)) | (ADD_TOOL_EXSTYLE as isize);
+            if next_ex != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
             }
             if is_window_cloaked_raw(hwnd) {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -5384,12 +5437,13 @@ mod win32_impl {
         };
         unsafe {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let tool_bits = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+            let base_ex =
+                (ex & !(STRIP_NONCLIENT_EXSTYLE as isize)) | (ADD_TOOL_EXSTYLE as isize);
             let ignore_bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
             let desired = if ignore {
-                ex | tool_bits | ignore_bits
+                base_ex | ignore_bits
             } else {
-                (ex | tool_bits) & !ignore_bits
+                base_ex & !ignore_bits
             };
             if desired != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
@@ -6270,6 +6324,16 @@ pub async fn get_lyric_window_state(
     Ok(state.snapshot())
 }
 
+/// 在歌词副窗刚创建完成时立即锁死纯无边框 WS_POPUP 样式与非客户区消息拦截（主线程调用）。
+pub(crate) fn init_lyric_window_frame_on_create(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = win32_impl::init_tool_noactivate_style_once(window);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
 /// 切换歌词窗口可见状态并返回更新后的状态快照；窗口实例缺失时返回 `Err`。
 #[tauri::command]
 pub async fn toggle_lyric_window(
@@ -6454,9 +6518,9 @@ mod tests {
         );
         assert_eq!(side, ToolbarSide::Right);
         assert_eq!(tb_x, 48);
-        assert_eq!(tb_w, 44);
-        assert_eq!(tb_h, 236);
-        assert_eq!(tb_y, t + (h - 236) / 2);
+        assert_eq!(tb_w, TOOLBAR_HEIGHT_DP as i32);
+        assert_eq!(tb_h, TOOLBAR_CAPSULE_WIDTH_DP as i32);
+        assert_eq!(tb_y, t + (h - TOOLBAR_CAPSULE_WIDTH_DP as i32) / 2);
 
         let work_r = PhysicalRect {
             left: 0,
@@ -6472,10 +6536,10 @@ mod tests {
             Some(TaskbarEdge::Right),
         );
         assert_eq!(rside, ToolbarSide::Left);
-        assert_eq!(rtb_x, 1872 - 44);
-        assert_eq!(rtb_w, 44);
-        assert_eq!(rtb_h, 236);
-        assert_eq!(rtb_y, t + (h - 236) / 2);
+        assert_eq!(rtb_x, 1872 - TOOLBAR_HEIGHT_DP as i32);
+        assert_eq!(rtb_w, TOOLBAR_HEIGHT_DP as i32);
+        assert_eq!(rtb_h, TOOLBAR_CAPSULE_WIDTH_DP as i32);
+        assert_eq!(rtb_y, t + (h - TOOLBAR_CAPSULE_WIDTH_DP as i32) / 2);
     }
 
     fn make_probe(edge: TaskbarEdge, taskbar_rect: PhysicalRect, slot_rect: Option<PhysicalRect>, slot_len: f64, is_autohide: bool) -> TaskbarSlotProbe {
@@ -6697,7 +6761,7 @@ mod tests {
             None,
         );
         assert_eq!(desktop_side, ToolbarSide::Top);
-        assert_eq!(desktop_tb_y, 600 - 44 + 17);
+        assert_eq!(desktop_tb_y, 600 - TOOLBAR_HEIGHT_DP as i32 + 17);
 
         let ((_, taskbar_tb_y, _, _), taskbar_side) = LyricWindowManager::compute_target_toolbar_rect(
             (828, 1032, 264, 48),
@@ -6707,7 +6771,7 @@ mod tests {
             Some(TaskbarEdge::Bottom),
         );
         assert_eq!(taskbar_side, ToolbarSide::Top);
-        assert_eq!(taskbar_tb_y, 1032 - 44);
+        assert_eq!(taskbar_tb_y, 1032 - TOOLBAR_HEIGHT_DP as i32);
     }
 
     #[test]

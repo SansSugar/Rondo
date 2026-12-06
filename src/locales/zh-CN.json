@@ -95,7 +95,9 @@
   "eq": {
     "title": "均衡器",
     "enable": "启用均衡器",
-    "replayGain": "ReplayGain 响度均衡",
+    "preamp": "防破音保护",
+    "preampTooltip": "调高增益时自动微降音量，防止破音",
+    "replayGain": "响度均衡",
     "resetFlat": "平直复位",
     "presets": {
       "Flat": "原声",

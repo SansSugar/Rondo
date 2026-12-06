@@ -50,15 +50,11 @@ const LYRIC_SPRING = {
 
 const MICRO_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
-// 桌面模式使用多层紧贴暗影替代 text-stroke，避免衬线体细笔画被描边遮挡
+// 桌面与任务栏统一使用多层紧贴暗影替代 text-stroke，保留衬线细笔画的同时在浅白与复杂背景上稳固边缘
 const DESKTOP_OPTICAL_SHADOW =
-  "0 0 2px rgba(15, 23, 42, 0.92), 0 1px 2.5px rgba(15, 23, 42, 0.86), 0 2px 10px rgba(15, 23, 42, 0.45)";
+  "0 0 1.5px rgba(15, 23, 42, 0.96), 0 0 3px rgba(15, 23, 42, 0.86), 0 1px 3px rgba(15, 23, 42, 0.88), 0 2px 10px rgba(15, 23, 42, 0.48)";
 const DESKTOP_SUB_OPTICAL_SHADOW =
-  "0 0 2px rgba(15, 23, 42, 0.88), 0 1px 2px rgba(15, 23, 42, 0.80), 0 2px 8px rgba(15, 23, 42, 0.36)";
-// 任务栏浅色底使用亮边底影，深色底使用暗影，保证不同任务栏背景下的可读性
-const TASKBAR_LIGHT_TEXT_SHADOW = "0 1px 1.5px rgba(255, 255, 255, 0.45)";
-const TASKBAR_DARK_OPTICAL_SHADOW =
-  "0 0 1.5px rgba(15, 23, 42, 0.90), 0 1px 2px rgba(15, 23, 42, 0.80), 0 1.5px 5px rgba(15, 23, 42, 0.30)";
+  "0 0 1.8px rgba(15, 23, 42, 0.96), 0 0 3.5px rgba(15, 23, 42, 0.86), 0 1px 3px rgba(15, 23, 42, 0.86), 0 2px 9px rgba(15, 23, 42, 0.44)";
 
 function computeLineSweepProgress(d: ResolvedRenderDisplay, posMs: number): number {
   if (d.base.isCompletedHold) return 100;
@@ -304,9 +300,6 @@ export const DesktopLyricWindow: React.FC = () => {
   }, [locale]);
   const [ambientHue, setAmbientHue] = useState<number>(DEFAULT_AMBIENT_PALETTE.primaryHue);
   const [ambientSat, setAmbientSat] = useState<number>(DEFAULT_AMBIENT_PALETTE.saturationScale);
-  const [lightAccentColor, setLightAccentColor] = useState<string>(
-    DEFAULT_AMBIENT_PALETTE.accentColor
-  );
   const [desktopLyricColor, setDesktopLyricColor] = useState<string>(
     DEFAULT_AMBIENT_PALETTE.desktopLyricColor
   );
@@ -463,29 +456,14 @@ export const DesktopLyricWindow: React.FC = () => {
   const dragHoldTimerRef = useRef<number | null>(null);
   const [dragFrameReady, setDragFrameReady] = useState<boolean>(false);
 
-  // 浅色任务栏反转使用深色基字与浅底强调色，深色任务栏与桌面使用亮色文字与暗影
-  const isLightTaskbar = isTaskbar && winState.backdropTone === "light";
-  const highlightTextColor = isLightTaskbar ? lightAccentColor : desktopLyricColor;
-  const baseTextColor = isTaskbar
-    ? isLightTaskbar
-      ? "rgba(15, 23, 42, 0.46)"
-      : "rgba(248, 250, 252, 0.72)"
-    : "rgba(248, 250, 252, 0.62)";
-  const baseTextShadow = isTaskbar
-    ? isLightTaskbar
-      ? TASKBAR_LIGHT_TEXT_SHADOW
-      : TASKBAR_DARK_OPTICAL_SHADOW
-    : DESKTOP_OPTICAL_SHADOW;
-  const highlightTextShadow = isLightTaskbar
-    ? TASKBAR_LIGHT_TEXT_SHADOW
-    : `0 0 10px rgba(${desktopLyricGlowRgb}, 0.16)`;
+  // 任务栏与桌面共用同一套字体外观（冷银白基色 + 紧贴光学暗影 + 封面提取高亮色与微光晕）
+  const highlightTextColor = desktopLyricColor;
+  const baseTextColor = "rgba(226, 233, 243, 0.94)";
+  const baseTextShadow = DESKTOP_OPTICAL_SHADOW;
+  const highlightTextShadow = `0 0 10px rgba(${desktopLyricGlowRgb}, 0.16)`;
 
-  const secondaryTextColor = "rgba(248, 250, 252, 0.84)";
-  const mutedEmptyColor = isTaskbar
-    ? isLightTaskbar
-      ? "rgba(15, 23, 42, 0.68)"
-      : "rgba(248, 250, 252, 0.78)"
-    : "rgba(248, 250, 252, 0.72)";
+  const secondaryTextColor = "rgba(232, 238, 246, 0.92)";
+  const mutedEmptyColor = "rgba(234, 240, 248, 0.92)";
 
   const getDesktopBoxWidth = () => {
     const stageW = stageContainerRef.current?.clientWidth;
@@ -668,9 +646,6 @@ export const DesktopLyricWindow: React.FC = () => {
 
     listen<LyricPlaybackStatePayload>("lyric://playback-state", (event) => {
       if (!active || !event.payload) return;
-      if (event.payload.accentColor) {
-        setLightAccentColor(event.payload.accentColor);
-      }
       if (event.payload.desktopLyricColor) {
         setDesktopLyricColor(event.payload.desktopLyricColor);
       }
@@ -710,7 +685,6 @@ export const DesktopLyricWindow: React.FC = () => {
       if (!cancelled) {
         setAmbientHue(palette.primaryHue);
         setAmbientSat(palette.saturationScale);
-        setLightAccentColor(palette.accentColor);
         setDesktopLyricColor(palette.desktopLyricColor);
         setDesktopLyricGlowRgb(palette.desktopLyricGlowRgb);
       }
@@ -1007,7 +981,7 @@ export const DesktopLyricWindow: React.FC = () => {
         secondaryW = measureLyricTextWidth(secondaryText, {
           fontFamily: LYRIC_SERIF_FONT_FAMILY,
           fontSize: Math.max(12, Math.round(effectiveDesktopFontSize * 0.68)),
-          fontWeight: "500",
+          fontWeight: "600",
           letterSpacingEm: 0.025,
         });
       }
@@ -1072,7 +1046,7 @@ export const DesktopLyricWindow: React.FC = () => {
     measureLyricTextWidth(secondaryText, {
       fontFamily: LYRIC_SERIF_FONT_FAMILY,
       fontSize: desktopSecondaryFontSize,
-      fontWeight: "500",
+      fontWeight: "600",
       letterSpacingEm: 0.025,
     }) > desktopBoxWidth;
   const secondaryFadeMask =
@@ -1484,7 +1458,7 @@ export const DesktopLyricWindow: React.FC = () => {
                                   >
                                     <span
                                       lang={item.isJa ? "ja" : "zh-CN"}
-                                      className="font-serif font-medium tracking-wide whitespace-nowrap leading-tight"
+                                      className="font-serif font-semibold tracking-wide whitespace-nowrap leading-tight"
                                       style={{
                                         fontSize: `${desktopSecondaryFontSize}px`,
                                         color: secondaryTextColor,
@@ -1509,7 +1483,7 @@ export const DesktopLyricWindow: React.FC = () => {
                                     : { opacity: 0, y: item.targetY + 16, scale: 0.62 }
                                 }
                                 animate={{
-                                  opacity: item.isPrimary ? 1 : 0.84,
+                                  opacity: item.isPrimary ? 1 : 0.94,
                                   y: item.targetY,
                                   scale: item.isPrimary ? 1 : 0.68,
                                 }}
@@ -1526,7 +1500,7 @@ export const DesktopLyricWindow: React.FC = () => {
                                 <DualLayerKaraokeLine
                                   text={item.text}
                                   fontSize={effectiveDesktopFontSize}
-                                  fontWeight={item.isPrimary ? 700 : 500}
+                                  fontWeight={item.isPrimary ? 700 : 600}
                                   baseColor={item.isPrimary ? baseTextColor : secondaryTextColor}
                                   baseShadow={
                                     item.isPrimary

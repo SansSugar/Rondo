@@ -6,12 +6,14 @@ import {
   renderTonearmAssetsToContexts,
   renderTonearmRestToContext,
   renderVinylMicroSpinToContext,
+  renderVinylSheenToContext,
   renderVinylSurfaceToContext,
   REST_CANVAS_SIZE,
   TONEARM_METAL_SIZE,
   TONEARM_SHADOW_SIZE,
   TurntableTheme,
   VINYL_MICRO_SPIN_SIZE,
+  VINYL_SHEEN_SIZE,
   VINYL_SURFACE_SIZE,
 } from "./vinylTextureCore";
 
@@ -20,7 +22,14 @@ type WorkerRequest =
   | { id: number; kind: "themeDeck"; theme: TurntableTheme };
 
 type WorkerResponse =
-  | { id: number; kind: "vinyl"; ok: true; surfaceBlob: Blob; microSpinBlob: Blob }
+  | {
+      id: number;
+      kind: "vinyl";
+      ok: true;
+      surfaceBlob: Blob;
+      microSpinBlob: Blob;
+      sheenBlob: Blob;
+    }
   | {
       id: number;
       kind: "themeDeck";
@@ -52,16 +61,20 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const surfaceCtx = surfaceCanvas.getContext("2d");
       const microCanvas = new OffscreenCanvas(VINYL_MICRO_SPIN_SIZE, VINYL_MICRO_SPIN_SIZE);
       const microCtx = microCanvas.getContext("2d");
-      if (!surfaceCtx || !microCtx) {
+      const sheenCanvas = new OffscreenCanvas(VINYL_SHEEN_SIZE, VINYL_SHEEN_SIZE);
+      const sheenCtx = sheenCanvas.getContext("2d");
+      if (!surfaceCtx || !microCtx || !sheenCtx) {
         throw new Error("OffscreenCanvas 2d context unavailable");
       }
 
       renderVinylSurfaceToContext(surfaceCtx);
       renderVinylMicroSpinToContext(microCtx);
+      renderVinylSheenToContext(sheenCtx);
 
-      const [surfaceBlob, microSpinBlob] = await Promise.all([
+      const [surfaceBlob, microSpinBlob, sheenBlob] = await Promise.all([
         encodeOffscreenPng(surfaceCanvas),
         encodeOffscreenPng(microCanvas),
+        encodeOffscreenPng(sheenCanvas),
       ]);
 
       workerScope.postMessage({
@@ -70,6 +83,7 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         ok: true,
         surfaceBlob,
         microSpinBlob,
+        sheenBlob,
       });
       return;
     }

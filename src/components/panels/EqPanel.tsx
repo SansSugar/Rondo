@@ -4,6 +4,7 @@ import { useEqStore, EQ_FREQUENCIES_LABELS } from "../../stores/useEqStore";
 import { realtimeBus } from "../../stores/realtimeBus";
 import { EqPreset } from "../../types/audio";
 import { UnifiedStageModal, QuartzSwitch, useModalEntered } from "./UnifiedStageModal";
+import { QuartzTooltip } from "../common/QuartzTooltip";
 import { poolSpectrumRange, shapeOrderedSpectrum } from "../../utils/spectrumShaping";
 import { useResolvedTheme } from "../../utils/theme";
 import { useTranslation } from "../../i18n";
@@ -94,12 +95,14 @@ export const EqPanel: React.FC<EqPanelProps> = ({
 }) => {
   const {
     enabled,
+    preampEnabled,
     replayGainEnabled,
     activePreset,
     bands,
     setBand,
     setPreset,
     toggleEnabled,
+    togglePreamp,
     toggleReplayGain,
     resetToFlat,
   } = useEqStore();
@@ -621,7 +624,7 @@ export const EqPanel: React.FC<EqPanelProps> = ({
         style={{ background: "var(--quartz-sidebar-bg)" }}
         className="h-[52px] py-2.5 px-6 border-t border-slate-900/[0.085] dark:border-white/[0.085] flex items-center justify-between shrink-0"
       >
-        <div className="flex items-center gap-5 min-w-0">
+        <div className="flex items-center gap-4 min-w-0">
           <QuartzSwitch
             checked={enabled}
             onChange={() => toggleEnabled()}
@@ -635,6 +638,16 @@ export const EqPanel: React.FC<EqPanelProps> = ({
             onChange={() => toggleReplayGain()}
             label={t("eq.replayGain")}
           />
+
+          <div className="w-[1px] h-4 bg-slate-900/[0.10] dark:bg-white/[0.12] shrink-0" />
+
+          <QuartzTooltip content={t("eq.preampTooltip")} placement="right">
+            <QuartzSwitch
+              checked={preampEnabled}
+              onChange={() => togglePreamp()}
+              label={t("eq.preamp")}
+            />
+          </QuartzTooltip>
         </div>
 
         <button

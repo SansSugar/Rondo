@@ -582,7 +582,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     fetchFileAssocStatus,
   ]);
 
-  const isRecordingWindow = recordingTarget?.scope === "window";
   const isRecordingGlobal = recordingTarget?.scope === "global";
 
   // 录制全局热键期间挂起后端 RegisterHotKey，避免已有热键拦截新键组合
@@ -596,13 +595,49 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     };
   }, [isRecordingGlobal, applyGlobalHotkeyStatuses]);
 
+  const recordingTargetKey = recordingTarget
+    ? `${recordingTarget.scope}:${recordingTarget.key}`
+    : "";
+
   useEffect(() => {
-    if (!isRecordingWindow && !isRecordingGlobal) {
+    if (!recordingTargetKey) {
       setLiveModPreview("");
       return;
     }
 
     setHotkeyRecordingActive(true);
+
+    const modifierCodes = new Set([
+      "ControlLeft",
+      "ControlRight",
+      "ShiftLeft",
+      "ShiftRight",
+      "AltLeft",
+      "AltRight",
+      "MetaLeft",
+      "MetaRight",
+    ]);
+    const nonMetaModifierCodes = new Set([
+      "ControlLeft",
+      "ControlRight",
+      "ShiftLeft",
+      "ShiftRight",
+      "AltLeft",
+      "AltRight",
+    ]);
+
+    const pressedCodes = new Set<string>();
+    let awaitingKeyRelease = false;
+    let isProcessing = false;
+
+    const rejectCurrentInput = (message: string) => {
+      setLiveModPreview("");
+      toast.error(message);
+      // 报错后暂停接收键盘输入，直到当前按下的按键全部松开再开启新一轮录制与检测
+      if (pressedCodes.size > 0) {
+        awaitingKeyRelease = true;
+      }
+    };
 
     const handleRecordKeyDown = async (e: KeyboardEvent) => {
       const target = recordingTargetRef.current;
@@ -612,42 +647,47 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       e.stopPropagation();
       e.stopImmediatePropagation();
 
+      if (e.code) {
+        pressedCodes.add(e.code);
+      }
+
       if (e.key === "Escape") {
+        if (e.repeat) return;
         setLiveModPreview("");
         setRecordingTarget(null);
+        return;
+      }
+
+      if (isProcessing || awaitingKeyRelease || e.repeat) {
         return;
       }
 
       if (e.key === "Backspace" || e.key === "Delete") {
+        isProcessing = true;
         setLiveModPreview("");
-        if (target.scope === "global") {
-          await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
-          await updateGlobalHotkey(target.key, "");
-          toast.info(t("settings.ui.toastGlobalCleared"));
-        } else {
-          const defaultKey = DEFAULT_SETTINGS.hotkeys[target.key];
-          updateHotkey(target.key, defaultKey);
-          toast.info(t("settings.ui.toastWindowReset"));
+        try {
+          if (target.scope === "global") {
+            await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
+            await updateGlobalHotkey(target.key, "");
+            toast.info(t("settings.ui.toastGlobalCleared"));
+          } else {
+            const defaultKey = DEFAULT_SETTINGS.hotkeys[target.key];
+            updateHotkey(target.key, defaultKey);
+            toast.info(t("settings.ui.toastWindowReset"));
+          }
+          setRecordingTarget(null);
+        } finally {
+          isProcessing = false;
         }
-        setRecordingTarget(null);
         return;
       }
 
-      if (e.metaKey) {
-        setLiveModPreview("");
-        toast.error(t("settings.ui.errWinKeyUnsupported"));
+      if (e.metaKey || e.code === "MetaLeft" || e.code === "MetaRight") {
+        rejectCurrentInput(t("settings.ui.errWinKeyUnsupported"));
         return;
       }
 
-      const modCodes = new Set([
-        "ControlLeft",
-        "ControlRight",
-        "ShiftLeft",
-        "ShiftRight",
-        "AltLeft",
-        "AltRight",
-      ]);
-      if (modCodes.has(e.code)) {
+      if (nonMetaModifierCodes.has(e.code)) {
         setLiveModPreview(formatLiveModifiers(e));
         return;
       }
@@ -655,7 +695,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       const combo = formatKeyboardEventToCombo(e);
       setLiveModPreview("");
       if (!combo) {
-        toast.error(t("settings.ui.errKeyUnsupported"));
+        rejectCurrentInput(t("settings.ui.errKeyUnsupported"));
         return;
       }
 
@@ -667,7 +707,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             (currentHotkeys[item.key] || "").trim().toLowerCase() === combo.toLowerCase()
         );
         if (conflictItem) {
-          toast.error(t("settings.ui.errWindowDuplicate", { label: t(conflictItem.labelKey) }));
+          rejectCurrentInput(t("settings.ui.errWindowDuplicate", { label: t(conflictItem.labelKey) }));
           return;
         }
         updateHotkey(target.key, combo);
@@ -676,13 +716,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       }
 
       if (!isValidGlobalHotkey(combo)) {
-        toast.error(t("settings.ui.errGlobalNeedModifier"));
+        rejectCurrentInput(t("settings.ui.errGlobalNeedModifier"));
         return;
       }
 
       const reservedWarning = getReservedGlobalHotkeyWarning(combo);
       if (reservedWarning) {
-        toast.error(reservedWarning);
+        rejectCurrentInput(reservedWarning);
         return;
       }
 
@@ -693,50 +733,75 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           (currentGlobalHotkeys[item.key] || "").trim().toLowerCase() === combo.toLowerCase()
       );
       if (conflictGlobal) {
-        toast.error(t("settings.ui.errGlobalDuplicate", { label: t(conflictGlobal.labelKey) }));
+        rejectCurrentInput(t("settings.ui.errGlobalDuplicate", { label: t(conflictGlobal.labelKey) }));
         return;
       }
 
+      isProcessing = true;
       try {
-        const probe = await invoke<GlobalHotkeyProbeResult>("probe_global_hotkey", { combo });
-        if (
-          !recordingTargetRef.current ||
-          recordingTargetRef.current.scope !== "global" ||
-          recordingTargetRef.current.key !== target.key
-        ) {
-          return;
+        try {
+          const probe = await invoke<GlobalHotkeyProbeResult>("probe_global_hotkey", { combo });
+          if (
+            !recordingTargetRef.current ||
+            recordingTargetRef.current.scope !== "global" ||
+            recordingTargetRef.current.key !== target.key
+          ) {
+            return;
+          }
+          if (!probe.available || probe.conflict) {
+            rejectCurrentInput(
+              probe.reason
+                ? formatBackendMessage(probe.reason)
+                : t("settings.ui.errGlobalOccupied", { combo })
+            );
+            return;
+          }
+        } catch {
+          // 非 Tauri 环境回退至保存流程校验
         }
-        if (!probe.available || probe.conflict) {
-          toast.error(
-            probe.reason
-              ? formatBackendMessage(probe.reason)
-              : t("settings.ui.errGlobalOccupied", { combo })
-          );
-          return;
-        }
-      } catch {
-        // 非 Tauri 环境回退至保存流程校验
-      }
 
-      await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
-      const statuses = await updateGlobalHotkey(target.key, combo);
-      const entryStatus = statuses.find((s) => s.action === target.key);
-      if (entryStatus?.conflict) {
-        toast.error(
-          entryStatus.error
-            ? formatBackendMessage(entryStatus.error, "settings.ui.errGlobalConflictFallback")
-            : t("settings.ui.errGlobalConflictFallback")
-        );
+        await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
+        const statuses = await updateGlobalHotkey(target.key, combo);
+        const entryStatus = statuses.find((s) => s.action === target.key);
+        if (entryStatus?.conflict) {
+          toast.error(
+            entryStatus.error
+              ? formatBackendMessage(entryStatus.error, "settings.ui.errGlobalConflictFallback")
+              : t("settings.ui.errGlobalConflictFallback")
+          );
+        }
+        setRecordingTarget(null);
+      } finally {
+        isProcessing = false;
       }
-      setRecordingTarget(null);
     };
 
     const handleRecordKeyUp = (e: KeyboardEvent) => {
+      if (e.code) {
+        pressedCodes.delete(e.code);
+      }
+      const hasAnyModifier = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
+      if (!hasAnyModifier) {
+        for (const code of modifierCodes) {
+          pressedCodes.delete(code);
+        }
+      }
+
       if (!recordingTargetRef.current) return;
+
+      if (awaitingKeyRelease) {
+        if (pressedCodes.size === 0 && !hasAnyModifier) {
+          awaitingKeyRelease = false;
+        }
+        return;
+      }
+
       setLiveModPreview(formatLiveModifiers(e));
     };
 
     const handleWindowBlur = () => {
+      pressedCodes.clear();
+      awaitingKeyRelease = false;
       setLiveModPreview("");
     };
 
@@ -749,7 +814,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       window.removeEventListener("blur", handleWindowBlur);
       setHotkeyRecordingActive(false);
     };
-  }, [isRecordingWindow, isRecordingGlobal, updateHotkey, updateGlobalHotkey, applyGlobalHotkeyStatuses, t, formatBackendMessage]);
+  }, [recordingTargetKey, updateHotkey, updateGlobalHotkey, applyGlobalHotkeyStatuses, t, formatBackendMessage]);
 
   const handleResetWindowHotkeys = () => {
     setRecordingTarget(null);
@@ -759,8 +824,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   };
 
   const handleResetGlobalHotkeys = async () => {
+    const wasRecordingGlobal = recordingTargetRef.current?.scope === "global";
     setRecordingTarget(null);
     setLiveModPreview("");
+    if (wasRecordingGlobal) {
+      await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
+    }
     const statuses = await resetGlobalHotkeys();
     if (!globalHotkeysEnabled) {
       toast.info(t("settings.ui.toastGlobalResetAll"));
@@ -2246,8 +2315,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         <QuartzSwitch
                           checked={globalHotkeysEnabled}
                           onChange={async (next) => {
+                            const wasRecordingGlobal = recordingTargetRef.current?.scope === "global";
                             setRecordingTarget(null);
                             setLiveModPreview("");
+                            if (wasRecordingGlobal) {
+                              await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
+                            }
                             const statuses = await setGlobalHotkeysEnabled(next);
                             if (next) {
                               const conflicts = GLOBAL_HOTKEY_LIST.filter((item) => {

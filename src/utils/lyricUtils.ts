@@ -266,8 +266,6 @@ export interface InterludeSpan {
   hideBeforeEndMs: number;
   anchorLineIndex: number;
   placement: "above" | "below" | "in-place";
-  /** 起点是否为字数估算所得；用于决定播放期是否启用实时频谱人声延后保护 */
-  isEstimated?: boolean;
 }
 
 export interface LyricStructure {
@@ -291,7 +289,6 @@ export interface InterludeStateInfo {
   anchorLineIndex?: number;
   spanStartMs?: number;
   spanEndMs?: number;
-  isEstimated?: boolean;
 }
 
 const EMPTY_INTERLUDE_STATE: InterludeStateInfo = {
@@ -303,7 +300,6 @@ const EMPTY_INTERLUDE_STATE: InterludeStateInfo = {
   mode: "",
   placement: "",
   anchorLineIndex: -1,
-  isEstimated: false,
 };
 
 export function findLyricIndexAt(lyrics: LyricLine[], positionMs: number): number {
@@ -416,43 +412,6 @@ function isTrackHeaderDashLine(
     }
   }
   return false;
-}
-
-// 基于 31.25Hz–16kHz 128 桶对数频谱（与后端 spectrum.rs 对齐）采样 300Hz–3.4kHz 人声核心频带
-const VOCAL_BAND_START = 46;
-const VOCAL_BAND_END = 95;
-
-export function computeVocalBandEnergy(
-  spectrum: ArrayLike<number>,
-  length?: number
-): {
-  vocalMean: number;
-  overallPeak: number;
-} {
-  const effectiveLen =
-    length !== undefined ? Math.min(length, spectrum?.length ?? 0) : (spectrum?.length ?? 0);
-  if (!spectrum || effectiveLen <= 0) {
-    return { vocalMean: 0, overallPeak: 0 };
-  }
-
-  let peak = 0;
-  for (let i = 0; i < effectiveLen; i++) {
-    const v = spectrum[i];
-    if (v > peak) peak = v;
-  }
-
-  const start = Math.min(VOCAL_BAND_START, effectiveLen - 1);
-  const end = Math.min(VOCAL_BAND_END, effectiveLen - 1);
-  if (end < start) {
-    return { vocalMean: 0, overallPeak: peak };
-  }
-
-  let sum = 0;
-  const count = end - start + 1;
-  for (let i = start; i <= end; i++) {
-    sum += spectrum[i];
-  }
-  return { vocalMean: sum / count, overallPeak: peak };
 }
 
 export function analyzeLyricStructure(
@@ -615,7 +574,6 @@ export function analyzeLyricStructure(
           hideBeforeEndMs: durationMs - 500,
           anchorLineIndex: firstMarkerIdx,
           placement: "in-place",
-          isEstimated: false,
         });
       }
     }
@@ -632,7 +590,6 @@ export function analyzeLyricStructure(
         hideBeforeEndMs: introEnd - 450,
         anchorLineIndex: -1,
         placement: "above",
-        isEstimated: false,
       });
     }
   }
@@ -662,7 +619,6 @@ export function analyzeLyricStructure(
         hideBeforeEndMs: tB - 450,
         anchorLineIndex: markerIdx,
         placement: "in-place",
-        isEstimated: false,
       });
       continue;
     }
@@ -695,7 +651,6 @@ export function analyzeLyricStructure(
         hideBeforeEndMs: tB - 450,
         anchorLineIndex: a,
         placement: "below",
-        isEstimated,
       });
     }
   }
@@ -722,21 +677,18 @@ export function analyzeLyricStructure(
           hideBeforeEndMs: durationMs - 500,
           anchorLineIndex: lastSingingIdx,
           placement: "below",
-          isEstimated: false,
         });
       }
     } else {
       const resolvedEnd = resolveLineVocalEnd(lyrics[lastSingingIdx], trackMsPerUnit);
       const estVocalDur = resolvedEnd.endMs - tLast;
       let outroStart = resolvedEnd.endMs;
-      let isEstimated = resolvedEnd.isEstimated;
 
       if (firstEmptyIdx !== -1) {
         const emptyMs = lyrics[firstEmptyIdx].time_ms;
         const maxReasonableEnd = tLast + Math.max(12000, Math.round(estVocalDur * 1.8));
         if (emptyMs >= tLast + 1000 && emptyMs <= maxReasonableEnd && durationMs - emptyMs >= 2000) {
           outroStart = emptyMs;
-          isEstimated = false;
         }
       }
 
@@ -752,7 +704,6 @@ export function analyzeLyricStructure(
           hideBeforeEndMs: durationMs - 500,
           anchorLineIndex: lastSingingIdx,
           placement: "below",
-          isEstimated,
         });
       }
     }
@@ -816,7 +767,6 @@ export function resolveInterludeStateFromStructure(
     anchorLineIndex: matched.anchorLineIndex,
     spanStartMs: matched.startMs,
     spanEndMs: matched.endMs,
-    isEstimated: matched.isEstimated,
   };
 }
 

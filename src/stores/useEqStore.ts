@@ -42,9 +42,12 @@ const findMatchingPreset = (bands: number[]): EqPreset | null => {
 
 let eqPersistTimer: ReturnType<typeof setTimeout> | null = null;
 
-function buildEqPayload(state: Pick<EqConfig, "enabled" | "replayGainEnabled" | "activePreset" | "bands" | "customBands">): EqConfig {
+function buildEqPayload(
+  state: Pick<EqConfig, "enabled" | "preampEnabled" | "replayGainEnabled" | "activePreset" | "bands" | "customBands">
+): EqConfig {
   return {
     enabled: state.enabled,
+    preampEnabled: state.preampEnabled,
     replayGainEnabled: state.replayGainEnabled,
     activePreset: state.activePreset,
     bands: [...state.bands],
@@ -73,6 +76,7 @@ function scheduleEqPersist(eq: EqConfig, immediate = true) {
 
 interface EqState {
   enabled: boolean;
+  preampEnabled: boolean;
   replayGainEnabled: boolean;
   activePreset: EqPreset | "Custom";
   /** 10 段均衡器增益，单位 dB，范围 [-12.0, +12.0] */
@@ -89,6 +93,7 @@ interface EqState {
   /** 切换均衡器预设；传入 `"Custom"` 时恢复 `customBands` 并逐段同步至后端 */
   setPreset: (preset: EqPreset | "Custom") => Promise<void>;
   toggleEnabled: () => Promise<void>;
+  togglePreamp: () => Promise<void>;
   /** 切换 ReplayGain 响度均衡开关（按曲目内嵌标签动态均衡，无标签曲目保持 0 dB） */
   toggleReplayGain: () => Promise<void>;
   resetToFlat: () => Promise<void>;
@@ -96,6 +101,7 @@ interface EqState {
 
 export const useEqStore = create<EqState>((set, get) => ({
   enabled: true,
+  preampEnabled: false,
   replayGainEnabled: false,
   activePreset: "Flat",
   bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -115,6 +121,7 @@ export const useEqStore = create<EqState>((set, get) => ({
       rawPreset === "Acoustic" ? "Electronic" : (eq.activePreset ?? "Flat");
     set({
       enabled: Boolean(eq.enabled),
+      preampEnabled: Boolean(eq.preampEnabled),
       replayGainEnabled: Boolean(eq.replayGainEnabled),
       activePreset: normalizedPreset,
       bands: validBands,
@@ -198,6 +205,19 @@ export const useEqStore = create<EqState>((set, get) => ({
       await invoke("set_eq_enabled", { enabled: next });
     } catch (err) {
       console.error("Failed to toggle EQ enabled:", err);
+    }
+
+    scheduleEqPersist(buildEqPayload(get()), true);
+  },
+
+  togglePreamp: async () => {
+    const next = !get().preampEnabled;
+    set({ preampEnabled: next });
+
+    try {
+      await invoke("set_eq_preamp_enabled", { enabled: next });
+    } catch (err) {
+      console.error("Failed to toggle EQ preamp:", err);
     }
 
     scheduleEqPersist(buildEqPayload(get()), true);
