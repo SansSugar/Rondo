@@ -1,8 +1,15 @@
-import React, { useState } from "react";
+import React, { Suspense, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { MainWindow } from "./windows/MainWindow";
-import { DesktopLyricWindow } from "./windows/DesktopLyricWindow";
-import { LyricToolbarWindow } from "./windows/LyricToolbarWindow";
+
+const MainWindow = React.lazy(() =>
+  import("./windows/MainWindow").then((m) => ({ default: m.MainWindow }))
+);
+const DesktopLyricWindow = React.lazy(() =>
+  import("./windows/DesktopLyricWindow").then((m) => ({ default: m.DesktopLyricWindow }))
+);
+const LyricToolbarWindow = React.lazy(() =>
+  import("./windows/LyricToolbarWindow").then((m) => ({ default: m.LyricToolbarWindow }))
+);
 
 export const App: React.FC = () => {
   // 同步读取当前窗口 label，防止副窗口在首帧异步阶段误挂载 MainWindow
@@ -15,14 +22,26 @@ export const App: React.FC = () => {
   });
 
   if (windowLabel === "desktop-lyric") {
-    return <DesktopLyricWindow />;
+    return (
+      <Suspense fallback={null}>
+        <DesktopLyricWindow />
+      </Suspense>
+    );
   }
 
   if (windowLabel === "lyric-toolbar") {
-    return <LyricToolbarWindow />;
+    return (
+      <Suspense fallback={null}>
+        <LyricToolbarWindow />
+      </Suspense>
+    );
   }
 
-  return <MainWindow />;
+  return (
+    <Suspense fallback={null}>
+      <MainWindow />
+    </Suspense>
+  );
 };
 
 export default App;

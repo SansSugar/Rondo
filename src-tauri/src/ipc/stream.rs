@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter};
 
-use crate::audio::{AbRepeatState, AudioEngine, SpectrumProcessor, FFT_SIZE};
+use crate::audio::{AbRepeatState, AudioEngine, SpectrumProcessor, SPECTRUM_BANDS};
 use crate::config::ConfigManager;
 use crate::library::db::LibraryDatabase;
 use crate::windows_integration::WindowsIntegrationManager;
@@ -18,6 +18,8 @@ const RECENT_PLAY_THRESHOLD_MS: u64 = 30_000;
 const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const ENDED_NOTIFY_THROTTLE: Duration = Duration::from_millis(1500);
+const DEVICE_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const WIN_INTEGRATION_TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 #[cfg(target_os = "windows")]
 fn is_hwnd_actively_visible(raw_hwnd: isize) -> bool {
@@ -71,7 +73,7 @@ impl RecentPlayTracker {
     }
 }
 
-/// 60fps 实时推送帧（时间单位为毫秒，`spectrum` 为 128 段 `[0.0, 1.0]` 能量值）。
+/// 60fps 实时推送帧（时间单位为毫秒，`spectrum` 为 128 段 `0..=255` 量化能量值）。
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RealtimeFrame {
     pub position_ms: u32,
@@ -82,12 +84,20 @@ pub struct RealtimeFrame {
     pub volume: f32,
     pub is_muted: bool,
     pub ab_state: AbRepeatState,
-    pub spectrum: Vec<f32>,
+    pub spectrum: Vec<u8>,
+}
+
+fn quantize_spectrum(bands: &[f32; SPECTRUM_BANDS]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(SPECTRUM_BANDS);
+    for &v in bands {
+        out.push((v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    out
 }
 
 /// 多窗口高频实时推流管理器，按窗口标签维护 IPC 通道并以单一 60fps 后台线程广播进度与频谱帧。
 pub struct StreamManager {
-    channels: Arc<Mutex<HashMap<String, RegisteredChannel>>>,
+    channels: Arc<Mutex<HashMap<Arc<str>, RegisteredChannel>>>,
     next_channel_id: Arc<AtomicU64>,
     active_generation: Arc<AtomicU64>,
     next_generation: AtomicU64,
@@ -132,10 +142,11 @@ impl StreamManager {
         app: AppHandle,
     ) {
         let chan_id = self.next_channel_id.fetch_add(1, Ordering::Relaxed);
+        let label_arc: Arc<str> = Arc::from(window_label);
         {
             let mut chans = self.channels.lock();
             chans.insert(
-                window_label,
+                label_arc,
                 RegisteredChannel {
                     id: chan_id,
                     hwnd: window_hwnd,
@@ -162,36 +173,66 @@ impl StreamManager {
                     let mut recent_tracker = RecentPlayTracker::new(Instant::now());
                     let mut last_ended_notify: Option<(u64, Option<i64>, Instant)> = None;
                     let mut last_main_active: Option<bool> = None;
+                    let mut channel_snapshot: Vec<(Arc<str>, u64, bool, Channel<RealtimeFrame>)> =
+                        Vec::with_capacity(4);
+                    let mut dead_channels: Vec<(Arc<str>, u64)> = Vec::with_capacity(4);
+                    let mut prev_active_channels: Vec<(u64, bool)> = Vec::with_capacity(4);
+                    let mut curr_active_channels: Vec<(u64, bool)> = Vec::with_capacity(4);
+                    let mut last_sent_meta: Option<(
+                        u32,
+                        u32,
+                        bool,
+                        bool,
+                        Option<i64>,
+                        u32,
+                        bool,
+                        AbRepeatState,
+                    )> = None;
+                    let mut last_health_poll = Instant::now() - DEVICE_HEALTH_POLL_INTERVAL;
+                    let mut last_win_tick_at = Instant::now() - WIN_INTEGRATION_TICK_INTERVAL;
+                    let mut last_win_tick_state: Option<(bool, bool)> = None;
 
                     while active_generation.load(Ordering::Acquire) == my_gen {
                         let start_time = Instant::now();
 
-                        let channel_snapshot: Vec<(String, u64, bool, Channel<RealtimeFrame>)> = {
+                        channel_snapshot.clear();
+                        curr_active_channels.clear();
+                        {
                             let chans = channels.lock();
-                            chans
-                                .iter()
-                                .map(|(label, entry)| {
-                                    (
-                                        label.clone(),
-                                        entry.id,
-                                        is_hwnd_actively_visible(entry.hwnd),
-                                        entry.channel.clone(),
-                                    )
-                                })
-                                .collect()
-                        };
+                            for (label, entry) in chans.iter() {
+                                let active = is_hwnd_actively_visible(entry.hwnd);
+                                curr_active_channels.push((entry.id, active));
+                                channel_snapshot.push((
+                                    Arc::clone(label),
+                                    entry.id,
+                                    active,
+                                    entry.channel.clone(),
+                                ));
+                            }
+                        }
+                        curr_active_channels.sort_unstable_by_key(|&(id, _)| id);
+                        let active_set_changed = curr_active_channels != prev_active_channels;
+                        if active_set_changed {
+                            std::mem::swap(&mut prev_active_channels, &mut curr_active_channels);
+                        }
+
                         let has_channels = !channel_snapshot.is_empty();
                         let has_main_channel = channel_snapshot
                             .iter()
-                            .any(|(label, ..)| label == "main");
+                            .any(|(label, ..)| label.as_ref() == "main");
                         let main_active = channel_snapshot
                             .iter()
-                            .any(|(label, _, active, _)| label == "main" && *active);
+                            .any(|(label, _, active, _)| label.as_ref() == "main" && *active);
                         let any_active_channel = channel_snapshot
                             .iter()
                             .any(|(_, _, active, _)| *active);
-                        // 仅主窗口渲染频谱；桌面歌词与最小化/托盘隐藏期间跳过 1024 点 FFT
+                        // 仅主窗口渲染频谱；桌面歌词与最小化/托盘隐藏期间跳过 FFT
                         let need_fft = main_active;
+                        let should_poll_health =
+                            start_time.duration_since(last_health_poll) >= DEVICE_HEALTH_POLL_INTERVAL;
+                        if should_poll_health {
+                            last_health_poll = start_time;
+                        }
 
                         let (
                             gapless_new_track_id,
@@ -206,7 +247,9 @@ impl StreamManager {
                         ) = {
                             let mut eng = engine.lock();
                             let gapless_tid = eng.poll_gapless_transition();
-                            eng.poll_device_health();
+                            if should_poll_health {
+                                eng.poll_device_health();
+                            }
                             let is_playing = eng.is_playing();
                             let is_ended = eng.is_track_ended();
                             let track_id = eng.current_track_id();
@@ -217,9 +260,9 @@ impl StreamManager {
 
                             let payload = if has_channels {
                                 let samples = if need_fft && is_playing {
-                                    eng.get_fft_samples()
+                                    Some(eng.get_fft_samples())
                                 } else {
-                                    [0.0f32; FFT_SIZE]
+                                    None
                                 };
                                 Some((eng.volume(), eng.is_muted(), eng.ab_repeat_state(), samples))
                             } else {
@@ -277,9 +320,19 @@ impl StreamManager {
 
                         if let Some(new_tid) = gapless_new_track_id {
                             last_position_persist_at = start_time;
-                            config_mgr.update(|cfg| {
-                                cfg.playback.last_track_id = Some(new_tid);
-                                cfg.playback.last_position_ms = 0;
+                            last_win_tick_at = start_time;
+                            last_win_tick_state = Some((true, true));
+                            config_mgr.update_fast(|cfg| {
+                                let mut changed = false;
+                                if cfg.playback.last_track_id != Some(new_tid) {
+                                    cfg.playback.last_track_id = Some(new_tid);
+                                    changed = true;
+                                }
+                                if cfg.playback.last_position_ms != 0 {
+                                    cfg.playback.last_position_ms = 0;
+                                    changed = true;
+                                }
+                                changed
                             });
                             if let Ok(Some(track)) = db.get_track_by_id(new_tid) {
                                 let custom_cover = db
@@ -299,21 +352,38 @@ impl StreamManager {
                                 let _ = app.emit("player://track-changed", &track);
                             }
                         } else {
-                            win_integration.on_realtime_tick(
-                                is_playing,
-                                track_id.is_some() || duration_ms > 0,
-                                position_ms,
-                                duration_ms,
-                            );
+                            let has_track = track_id.is_some() || duration_ms > 0;
+                            let cur_win_state = (is_playing, has_track);
+                            if last_win_tick_state != Some(cur_win_state)
+                                || start_time.duration_since(last_win_tick_at)
+                                    >= WIN_INTEGRATION_TICK_INTERVAL
+                            {
+                                last_win_tick_at = start_time;
+                                last_win_tick_state = Some(cur_win_state);
+                                win_integration.on_realtime_tick(
+                                    is_playing,
+                                    has_track,
+                                    position_ms,
+                                    duration_ms,
+                                );
+                            }
                             if is_playing
                                 && start_time.duration_since(last_position_persist_at)
                                     >= PLAYBACK_POSITION_PERSIST_INTERVAL
                             {
                                 last_position_persist_at = start_time;
                                 if let Some(tid) = track_id {
-                                    config_mgr.update(|cfg| {
-                                        cfg.playback.last_track_id = Some(tid);
-                                        cfg.playback.last_position_ms = position_ms;
+                                    config_mgr.update_fast_lazy(|cfg| {
+                                        let mut changed = false;
+                                        if cfg.playback.last_track_id != Some(tid) {
+                                            cfg.playback.last_track_id = Some(tid);
+                                            changed = true;
+                                        }
+                                        if cfg.playback.last_position_ms != position_ms {
+                                            cfg.playback.last_position_ms = position_ms;
+                                            changed = true;
+                                        }
+                                        changed
                                     });
                                 }
                             }
@@ -346,10 +416,40 @@ impl StreamManager {
                             false
                         };
 
+                        if !is_playing && !main_active {
+                            sp.reset();
+                        }
+
                         if let Some((volume, is_muted, ab_state, samples)) = channel_payload {
-                            if any_active_channel || should_notify_main_ended {
+                            let current_meta = (
+                                position_ms,
+                                duration_ms,
+                                is_playing,
+                                is_ended,
+                                track_id,
+                                volume.to_bits(),
+                                is_muted,
+                                ab_state,
+                            );
+                            let spectrum_needs_step =
+                                need_fft && (is_playing || !sp.is_settled());
+                            let meta_changed =
+                                last_sent_meta.as_ref() != Some(&current_meta) || active_set_changed;
+                            let should_send_active = any_active_channel
+                                && (is_playing || spectrum_needs_step || meta_changed);
+
+                            if should_send_active || should_notify_main_ended {
                                 let main_spectrum = if need_fft {
-                                    sp.compute_spectrum(&samples, sample_rate).to_vec()
+                                    let bands = if is_playing {
+                                        if let Some(ref s) = samples {
+                                            sp.compute_spectrum(s, sample_rate)
+                                        } else {
+                                            sp.decay_only().0
+                                        }
+                                    } else {
+                                        sp.decay_only().0
+                                    };
+                                    quantize_spectrum(&bands)
                                 } else {
                                     Vec::new()
                                 };
@@ -364,7 +464,7 @@ impl StreamManager {
                                     ab_state: ab_state.clone(),
                                     spectrum: Vec::new(),
                                 };
-                                let main_frame = if main_active {
+                                let mut main_frame = if main_active {
                                     Some(RealtimeFrame {
                                         position_ms,
                                         duration_ms,
@@ -380,11 +480,11 @@ impl StreamManager {
                                     None
                                 };
 
-                                let mut dead_channels: Vec<(String, u64)> = Vec::new();
+                                dead_channels.clear();
                                 for (label, cid, active, ch) in &channel_snapshot {
-                                    let send_res = if label == "main" {
-                                        if let Some(ref frame) = main_frame {
-                                            Some(ch.send(frame.clone()))
+                                    let send_res = if label.as_ref() == "main" {
+                                        if let Some(frame) = main_frame.take() {
+                                            Some(ch.send(frame))
                                         } else if should_notify_main_ended {
                                             Some(ch.send(lite_frame.clone()))
                                         } else {
@@ -396,16 +496,19 @@ impl StreamManager {
                                         None
                                     };
                                     if matches!(send_res, Some(Err(_))) {
-                                        dead_channels.push((label.clone(), *cid));
+                                        dead_channels.push((Arc::clone(label), *cid));
                                     }
                                 }
                                 if !dead_channels.is_empty() {
                                     let mut chans = channels.lock();
-                                    for (label, cid) in dead_channels {
+                                    for (label, cid) in dead_channels.drain(..) {
                                         if chans.get(&label).map(|entry| entry.id) == Some(cid) {
                                             chans.remove(&label);
                                         }
                                     }
+                                }
+                                if any_active_channel {
+                                    last_sent_meta = Some(current_meta);
                                 }
                             }
                         }
@@ -424,7 +527,9 @@ impl StreamManager {
                             break;
                         }
 
-                        let target_interval = if any_active_channel {
+                        let keep_active_rate =
+                            any_active_channel && (is_playing || (need_fft && !sp.is_settled()));
+                        let target_interval = if keep_active_rate {
                             ACTIVE_FRAME_INTERVAL
                         } else {
                             IDLE_POLL_INTERVAL

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { usePlayerStore } from "../stores/usePlayerStore";
+import { realtimeBus } from "../stores/realtimeBus";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { useSettingsStore } from "../stores/useSettingsStore";
 import { AppConfig } from "../types/settings";
@@ -366,7 +367,7 @@ export const DesktopLyricWindow: React.FC = () => {
   const [display, setDisplay] = useState<ResolvedRenderDisplay>(() =>
     computeRenderDisplay(
       currentLyrics,
-      usePlayerStore.getState().positionMs,
+      realtimeBus.positionMs,
       durationMs,
       isTaskbar,
       initialMaxTextSpan,
@@ -722,11 +723,11 @@ export const DesktopLyricWindow: React.FC = () => {
   // 使用 useLayoutEffect 在布局阶段同步重算展示条目，避免模式或尺寸切换首帧错位
   const displayKeyRef = useRef<string>(buildDisplayKey(display));
   useLayoutEffect(() => {
-    const pState = usePlayerStore.getState();
+    const dur = realtimeBus.durationMs || usePlayerStore.getState().durationMs;
     const next = computeRenderDisplay(
       currentLyrics,
-      pState.positionMs,
-      pState.durationMs,
+      realtimeBus.positionMs,
+      dur,
       isTaskbar,
       getTaskbarTextBoxLength(),
       taskbarMeasureFont
@@ -767,7 +768,7 @@ export const DesktopLyricWindow: React.FC = () => {
       return;
     }
 
-    const posMs = usePlayerStore.getState().positionMs;
+    const posMs = realtimeBus.positionMs;
     const prog = computeLineSweepProgress(d, posMs);
 
     if (!trackEl) {
@@ -820,13 +821,12 @@ export const DesktopLyricWindow: React.FC = () => {
       );
     };
 
-    const initialState = usePlayerStore.getState();
-    let lastTickPos = initialState.positionMs;
-    let lastTickDur = initialState.durationMs;
+    let lastTickPos = realtimeBus.positionMs;
+    let lastTickDur = realtimeBus.durationMs || usePlayerStore.getState().durationMs;
 
-    applySweepAt(initialState.positionMs);
+    applySweepAt(lastTickPos);
 
-    const unsub = usePlayerStore.subscribe((state) => {
+    const unsub = realtimeBus.subscribe((state) => {
       if (state.positionMs === lastTickPos && state.durationMs === lastTickDur) {
         return;
       }

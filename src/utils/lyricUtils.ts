@@ -422,22 +422,27 @@ function isTrackHeaderDashLine(
 const VOCAL_BAND_START = 46;
 const VOCAL_BAND_END = 95;
 
-export function computeVocalBandEnergy(spectrum: number[]): {
+export function computeVocalBandEnergy(
+  spectrum: ArrayLike<number>,
+  length?: number
+): {
   vocalMean: number;
   overallPeak: number;
 } {
-  if (!spectrum || spectrum.length === 0) {
+  const effectiveLen =
+    length !== undefined ? Math.min(length, spectrum?.length ?? 0) : (spectrum?.length ?? 0);
+  if (!spectrum || effectiveLen <= 0) {
     return { vocalMean: 0, overallPeak: 0 };
   }
 
   let peak = 0;
-  for (let i = 0; i < spectrum.length; i++) {
+  for (let i = 0; i < effectiveLen; i++) {
     const v = spectrum[i];
     if (v > peak) peak = v;
   }
 
-  const start = Math.min(VOCAL_BAND_START, spectrum.length - 1);
-  const end = Math.min(VOCAL_BAND_END, spectrum.length - 1);
+  const start = Math.min(VOCAL_BAND_START, effectiveLen - 1);
+  const end = Math.min(VOCAL_BAND_END, effectiveLen - 1);
   if (end < start) {
     return { vocalMean: 0, overallPeak: peak };
   }

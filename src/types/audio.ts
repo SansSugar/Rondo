@@ -20,7 +20,7 @@ export interface RealtimeFrame {
   volume: number;
   is_muted: boolean;
   ab_state: AbRepeatState;
-  /** 归一化频谱幅值数组（默认 128 柱，每项范围 [0.0, 1.0]） */
+  /** 后端量化频谱幅值数组（默认 128 柱，`0..=255` 整数，接收端归一化至 `[0.0, 1.0]`） */
   spectrum: number[];
 }
 

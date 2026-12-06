@@ -1,10 +1,11 @@
 import { create } from "zustand";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { AbRepeatState, RealtimeFrame, PlayerSnapshot } from "../types/audio";
+import { realtimeBus } from "./realtimeBus";
 
 interface PlayerState {
   isPlaying: boolean;
-  /** 当前播放进度（ms） */
+  /** 低频同步的播放进度（ms），以 1Hz 整数秒与离散操作更新；60fps 瞬态进度由 realtimeBus 承载 */
   positionMs: number;
   /** 当前曲目时长（ms） */
   durationMs: number;
@@ -13,8 +14,6 @@ interface PlayerState {
   isMuted: boolean;
   currentFile: string | null;
   abState: AbRepeatState;
-  /** 128 柱归一化频谱数据 */
-  spectrum: number[];
   isStreamInitialized: boolean;
   /** 主窗口最小化或隐藏至托盘期间置 true，暂停前景动画但保持 DOM/Canvas 缓冲区不销毁 */
   isWindowSuspended: boolean;
@@ -22,6 +21,15 @@ interface PlayerState {
 
   setOnTrackEnded: (callback: (() => void) | null) => void;
   setWindowSuspended: (suspended: boolean) => void;
+  /** 同步低频状态快照与 realtimeBus 瞬态字段，供切歌、恢复会话与无间隙切歌统一调用 */
+  syncPlayerState: (
+    patch: Partial<
+      Pick<
+        PlayerState,
+        "isPlaying" | "positionMs" | "durationMs" | "volume" | "isMuted" | "currentFile" | "abState"
+      >
+    >
+  ) => void;
   /** 初始化 60fps 实时推流通道并并发拉取一次状态快照；重复调用直接跳过 */
   initStream: () => Promise<void>;
   /** 在切歌前重置进度并开启 300ms 过渡锁，屏蔽旧音频流残留帧 */
@@ -35,6 +43,24 @@ interface PlayerState {
   setMuted: (muted: boolean) => Promise<void>;
   toggleMute: () => Promise<void>;
   cycleAbRepeat: () => Promise<void>;
+}
+
+function isAbRepeatStateEqual(a: AbRepeatState, b: AbRepeatState): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) {
+    return false;
+  }
+  if ("Idle" in a && "Idle" in b) return true;
+  if ("MarkedA" in a && "MarkedA" in b) {
+    return a.MarkedA.point_a_ms === b.MarkedA.point_a_ms;
+  }
+  if ("ActiveLoop" in a && "ActiveLoop" in b) {
+    return (
+      a.ActiveLoop.point_a_ms === b.ActiveLoop.point_a_ms &&
+      a.ActiveLoop.point_b_ms === b.ActiveLoop.point_b_ms
+    );
+  }
+  return false;
 }
 
 // 模块级状态，避免组件重渲染重置切歌与 Seek 防抖计时
@@ -54,7 +80,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   isMuted: false,
   currentFile: null,
   abState: "Idle",
-  spectrum: new Array(128).fill(0),
   isStreamInitialized: false,
   isWindowSuspended: false,
   onTrackEnded: null,
@@ -66,11 +91,26 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
 
+  syncPlayerState: (patch) => {
+    realtimeBus.syncDiscrete({
+      positionMs: patch.positionMs,
+      durationMs: patch.durationMs,
+      isPlaying: patch.isPlaying,
+    });
+    set(patch);
+  },
+
   prepareTrackSwitch: (expectedDurationMs: number) => {
     isSwitchingTrack = true;
     lastSeekTimestamp = 0;
     lastSeekTargetMs = 0;
     lastPlayStateActionTimestamp = 0;
+    realtimeBus.syncDiscrete({
+      positionMs: 0,
+      durationMs: expectedDurationMs,
+      isPlaying: true,
+      clearSpectrum: true,
+    });
     set({
       positionMs: 0,
       durationMs: expectedDurationMs,
@@ -92,6 +132,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       // 并发拉取初始快照，确保首帧立即同步持久化音量与 AB 状态
       invoke<PlayerSnapshot>("get_player_snapshot")
         .then((snapshot) => {
+          realtimeBus.syncDiscrete({
+            positionMs: snapshot.position_ms,
+            durationMs: snapshot.duration_ms,
+            isPlaying: snapshot.is_playing,
+          });
           set({
             isPlaying: snapshot.is_playing,
             positionMs: snapshot.position_ms,
@@ -116,23 +161,59 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           nowMs - lastSeekTimestamp < 250 &&
           Math.abs(frame.position_ms - lastSeekTargetMs) > 800;
 
+        const prev = get();
         const effectivePos = isSeekDebouncing ? lastSeekTargetMs : frame.position_ms;
         const effectiveVolume =
-          nowMs - lastVolumeActionTimestamp < 150 ? get().volume : frame.volume;
+          nowMs - lastVolumeActionTimestamp < 150 ? prev.volume : frame.volume;
         const effectiveMuted =
-          nowMs - lastMuteActionTimestamp < 150 ? get().isMuted : frame.is_muted;
+          nowMs - lastMuteActionTimestamp < 150 ? prev.isMuted : frame.is_muted;
         const effectiveIsPlaying =
-          nowMs - lastPlayStateActionTimestamp < 150 ? get().isPlaying : frame.is_playing;
+          nowMs - lastPlayStateActionTimestamp < 150 ? prev.isPlaying : frame.is_playing;
 
-        set({
-          positionMs: effectivePos,
-          durationMs: frame.duration_ms,
-          isPlaying: effectiveIsPlaying,
-          volume: effectiveVolume,
-          isMuted: effectiveMuted,
-          abState: frame.ab_state,
-          spectrum: frame.spectrum.length > 0 ? frame.spectrum : get().spectrum,
-        });
+        realtimeBus.push(
+          effectivePos,
+          frame.duration_ms,
+          frame.spectrum,
+          effectiveIsPlaying,
+          true
+        );
+
+        const prevSec = Math.floor(prev.positionMs / 1000);
+        const nextSec = Math.floor(effectivePos / 1000);
+        const posDiscreteChanged =
+          prevSec !== nextSec || (prev.positionMs > 0 && effectivePos === 0);
+
+        const patch: Partial<PlayerState> = {};
+        let hasStoreChange = false;
+
+        if (posDiscreteChanged) {
+          patch.positionMs = effectivePos;
+          hasStoreChange = true;
+        }
+        if (prev.durationMs !== frame.duration_ms) {
+          patch.durationMs = frame.duration_ms;
+          hasStoreChange = true;
+        }
+        if (prev.isPlaying !== effectiveIsPlaying) {
+          patch.isPlaying = effectiveIsPlaying;
+          hasStoreChange = true;
+        }
+        if (Math.abs(prev.volume - effectiveVolume) > 1e-5) {
+          patch.volume = effectiveVolume;
+          hasStoreChange = true;
+        }
+        if (prev.isMuted !== effectiveMuted) {
+          patch.isMuted = effectiveMuted;
+          hasStoreChange = true;
+        }
+        if (!isAbRepeatStateEqual(prev.abState, frame.ab_state)) {
+          patch.abState = frame.ab_state;
+          hasStoreChange = true;
+        }
+
+        if (hasStoreChange) {
+          set(patch);
+        }
 
         // 曲目自然结束判定：优先采用底层 is_ended，兜底检查 position_ms >= duration_ms，并以 1500ms 节流防重复触发
         const isEnded =
@@ -159,6 +240,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   playTrack: async (path: string) => {
     try {
       const snapshot = await invoke<PlayerSnapshot>("play_track", { path });
+      realtimeBus.syncDiscrete({
+        positionMs: snapshot.position_ms,
+        durationMs: snapshot.duration_ms,
+        isPlaying: snapshot.is_playing,
+      });
       set({
         isPlaying: snapshot.is_playing,
         positionMs: snapshot.position_ms,
@@ -178,6 +264,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const nextPlaying = !prevPlaying;
     // 乐观切换播放态并短时屏蔽在途旧推流帧，避免等待后端 IPC 与系统媒体状态同步导致按钮反馈迟滞
     lastPlayStateActionTimestamp = performance.now();
+    realtimeBus.syncDiscrete({ isPlaying: nextPlaying });
     set({ isPlaying: nextPlaying });
     try {
       if (prevPlaying) {
@@ -187,6 +274,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
     } catch (err) {
       lastPlayStateActionTimestamp = 0;
+      realtimeBus.syncDiscrete({ isPlaying: prevPlaying });
       set({ isPlaying: prevPlaying });
       console.error("Failed to toggle play:", err);
     }
@@ -195,6 +283,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   stop: async () => {
     try {
       await invoke("stop_track");
+      realtimeBus.syncDiscrete({
+        positionMs: 0,
+        isPlaying: false,
+        clearSpectrum: true,
+      });
       set({ isPlaying: false, positionMs: 0 });
     } catch (err) {
       console.error("Failed to stop track:", err);
@@ -205,6 +298,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     lastSeekTimestamp = performance.now();
     lastSeekTargetMs = positionMs;
     // 乐观更新进度，消除 IPC 往返导致的 UI 滞后
+    realtimeBus.syncDiscrete({ positionMs });
     set({ positionMs });
     try {
       await invoke("seek_track", { positionMs });

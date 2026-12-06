@@ -13,7 +13,12 @@ import {
 } from "../types/settings";
 import { usePlayerStore } from "./usePlayerStore";
 import { useSettingsStore } from "./useSettingsStore";
-import { invalidateTrackCoverCache, preloadPlaylistsCovers, setCachedTrackCover } from "../utils/coverCache";
+import {
+  invalidateTrackCoverCache,
+  preloadPlaylistsCovers,
+  setCachedTrackCover,
+  toThumbCoverUrl,
+} from "../utils/coverCache";
 import {
   DEFAULT_LIBRARY_SORT_CONFIG,
   DEFAULT_VIEW_SORT_STATE,
@@ -761,7 +766,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       invoke<PlayerSnapshot>("play_library_track", { trackId: track.id })
         .then((snapshot) => {
           if (requestId !== latestPlayRequestId) return;
-          usePlayerStore.setState({
+          usePlayerStore.getState().syncPlayerState({
             isPlaying: snapshot.is_playing,
             positionMs: snapshot.position_ms,
             durationMs: snapshot.duration_ms,
@@ -783,7 +788,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   fetchCover: async (trackId: number) => {
     try {
-      const uri = await invoke<string | null>("extract_track_cover", { trackId });
+      const uri = await invoke<string | null>("extract_track_cover", { trackId, size: "stage" });
       return uri;
     } catch (err) {
       console.error("Failed to fetch cover:", err);
@@ -1155,7 +1160,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   syncFromSnapshot: async () => {
     try {
       const snap = await invoke<PlayerSnapshot>("get_player_snapshot");
-      usePlayerStore.setState({
+      usePlayerStore.getState().syncPlayerState({
         isPlaying: snap.is_playing,
         positionMs: snap.position_ms,
         durationMs: snap.duration_ms,
@@ -1345,7 +1350,7 @@ try {
           ? Math.max(0, track.cue_end_ms - track.cue_start_ms)
           : (track.duration_ms ?? 0);
 
-      usePlayerStore.setState({
+      usePlayerStore.getState().syncPlayerState({
         isPlaying: true,
         positionMs: 0,
         durationMs: expectedDurationMs,
@@ -1460,7 +1465,7 @@ try {
     if (currentTrack?.id === trackId) {
       const cover = await useLibraryStore.getState().fetchCover(trackId);
       if (useLibraryStore.getState().currentTrack?.id === trackId) {
-        setCachedTrackCover(trackId, cover);
+        setCachedTrackCover(trackId, toThumbCoverUrl(cover));
         useLibraryStore.setState({ currentCoverUrl: cover });
         const cached = trackMediaCache.get(trackId);
         trackMediaCache.set(trackId, {

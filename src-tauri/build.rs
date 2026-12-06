@@ -13,10 +13,16 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .file("../vendor/miniaudio_impl.c")
-        .include("../vendor");
+        .include("../vendor")
+        .define("MA_NO_ENCODING", None)
+        .define("MA_NO_GENERATION", None);
 
     if cfg!(target_env = "msvc") {
-        build.flag("/O2");
+        build
+            .flag("/O2")
+            .flag("/Oi")
+            .flag("/Ot")
+            .flag("/Gw");
     }
 
     build.compile("miniaudio");

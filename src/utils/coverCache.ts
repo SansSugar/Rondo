@@ -39,6 +39,18 @@ export function invalidateTrackCoverCache(trackId: number): void {
   trackCoverCache.delete(trackId);
 }
 
+/** 将 `rondo-cover` 的 stage 规格 URL 统一归一化为列表缩略图 thumb 规格，确保歌单封面去重一致。 */
+export function toThumbCoverUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (
+    (url.startsWith("http://rondo-cover.localhost/") || url.startsWith("rondo-cover://localhost/")) &&
+    url.endsWith("/stage")
+  ) {
+    return `${url.slice(0, -"/stage".length)}/thumb`;
+  }
+  return url;
+}
+
 /** 并发去重拉取单曲封面并同步写入缓存。 */
 export function fetchAndCacheTrackCover(trackId: number): Promise<string | null> {
   const cached = getCachedTrackCover(trackId);
@@ -51,7 +63,7 @@ export function fetchAndCacheTrackCover(trackId: number): Promise<string | null>
     return existing;
   }
 
-  const req = invoke<string | null>("extract_track_cover", { trackId })
+  const req = invoke<string | null>("extract_track_cover", { trackId, size: "thumb" })
     .then((uri) => {
       setCachedTrackCover(trackId, uri);
       return uri;

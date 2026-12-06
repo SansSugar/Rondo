@@ -150,6 +150,7 @@ export const BatchAddCandidateRows: React.FC<BatchAddCandidateRowsProps> = ({
               top: `${idx * 48}px`,
               left: 0,
               right: 0,
+              contain: "layout style paint",
               ...(isSelected
                 ? {
                     background: isDark

@@ -1353,4 +1353,131 @@ mod tests {
             .expect("retry after fallback should still run");
         assert!(second_fb.device_fallback);
     }
+
+    fn write_modulated_wav(name: &str, duration_ms: u32, amp_fn: impl Fn(f32) -> f32) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("rondo_test_{name}_{nanos}.wav"));
+        let sample_rate: u32 = 48000;
+        let channels: u16 = 2;
+        let bits_per_sample: u16 = 16;
+        let total_frames = (sample_rate as u64 * duration_ms as u64 / 1000) as u32;
+        let data_bytes = total_frames * channels as u32 * (bits_per_sample as u32 / 8);
+        let riff_size = 36 + data_bytes;
+
+        let mut f = File::create(&path).expect("create modulated wav");
+        f.write_all(b"RIFF").unwrap();
+        f.write_all(&riff_size.to_le_bytes()).unwrap();
+        f.write_all(b"WAVE").unwrap();
+        f.write_all(b"fmt ").unwrap();
+        f.write_all(&16u32.to_le_bytes()).unwrap();
+        f.write_all(&1u16.to_le_bytes()).unwrap();
+        f.write_all(&channels.to_le_bytes()).unwrap();
+        f.write_all(&sample_rate.to_le_bytes()).unwrap();
+        let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+        f.write_all(&byte_rate.to_le_bytes()).unwrap();
+        let block_align = channels * (bits_per_sample / 8);
+        f.write_all(&block_align.to_le_bytes()).unwrap();
+        f.write_all(&bits_per_sample.to_le_bytes()).unwrap();
+        f.write_all(b"data").unwrap();
+        f.write_all(&data_bytes.to_le_bytes()).unwrap();
+
+        let mut pcm = Vec::with_capacity(data_bytes as usize);
+        let denom = total_frames.max(1) as f32;
+        for i in 0..total_frames {
+            let t_norm = i as f32 / denom;
+            let amp = amp_fn(t_norm).clamp(0.0, 1.0);
+            let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sample_rate as f32).sin() * amp;
+            let v = (s * 30000.0) as i16;
+            let bytes = v.to_le_bytes();
+            pcm.extend_from_slice(&bytes);
+            pcm.extend_from_slice(&bytes);
+        }
+        f.write_all(&pcm).unwrap();
+        path
+    }
+
+    #[test]
+    fn test_fused_dsp_eq_toggle_and_active_bands() {
+        let wav_path = write_modulated_wav("fused_dsp", 1500, |_| 0.8);
+        let path_str = wav_path.to_string_lossy().to_string();
+
+        let mut eng = AudioEngine::new_with_config(RONDO_BACKEND_AUTO, 30, true, None)
+            .expect("init audio engine");
+        eng.set_volume(0.0);
+        eng.load_file(&path_str).expect("load test wav");
+        eng.play().expect("play test wav");
+
+        // 1. Flat 直通路径运行正常
+        std::thread::sleep(Duration::from_millis(60));
+        let pos1 = eng.position_ms();
+        assert!(pos1 > 0);
+
+        // 2. 开启多频段正/负增益（含 +12dB 触发自动预衰减与软限幅）
+        eng.set_eq_enabled(true);
+        eng.set_eq_band(0, 12.0);
+        eng.set_eq_band(5, -6.0);
+        eng.set_eq_band(9, 10.0);
+        std::thread::sleep(Duration::from_millis(80));
+        let pos2 = eng.position_ms();
+        assert!(pos2 > pos1, "cursor should advance with active EQ bands: {pos1} -> {pos2}");
+
+        // 3. 实时关闭 EQ 切回直通，再重开并验证 FFT 环形缓冲无 NaN
+        eng.set_eq_enabled(false);
+        std::thread::sleep(Duration::from_millis(60));
+        eng.set_eq_enabled(true);
+        std::thread::sleep(Duration::from_millis(60));
+        let pos3 = eng.position_ms();
+        assert!(pos3 > pos2, "cursor should advance after toggling EQ: {pos2} -> {pos3}");
+
+        let samples = eng.get_fft_samples();
+        assert!(
+            samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0),
+            "DSP output samples must remain finite and soft-limited"
+        );
+
+        drop(eng);
+        let _ = std::fs::remove_file(wav_path);
+    }
+
+    #[test]
+    fn test_extract_waveform_peaks_sparse_and_fallback() {
+        // 10s 渐强音频：前 5s 较弱、后 5s 较强，命中稀疏跳跃采样路径
+        let long_wav = write_modulated_wav("wf_long", 10_000, |t| if t < 0.5 { 0.15 } else { 0.9 });
+        let long_str = long_wav.to_string_lossy().to_string();
+        let peaks_long = extract_waveform_peaks(&long_str, 0, 0, 64).expect("extract long waveform");
+        assert_eq!(peaks_long.len(), 64);
+        assert!(peaks_long.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        let first_half_avg: f32 = peaks_long[..24].iter().sum::<f32>() / 24.0;
+        let second_half_avg: f32 = peaks_long[40..].iter().sum::<f32>() / 24.0;
+        assert!(
+            second_half_avg > first_half_avg * 2.0,
+            "sparse sampling should preserve envelope contrast: {first_half_avg} vs {second_half_avg}"
+        );
+
+        // CUE 区间切片提取
+        let peaks_cue = extract_waveform_peaks(&long_str, 2000, 6000, 64).expect("extract cue slice");
+        assert_eq!(peaks_cue.len(), 64);
+        assert!(peaks_cue.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+
+        // 0.2s 短音频：触发自适应块长线性扫描回退路径
+        let short_wav = write_modulated_wav("wf_short", 200, |_| 0.7);
+        let short_str = short_wav.to_string_lossy().to_string();
+        let peaks_short = extract_waveform_peaks(&short_str, 0, 0, 64).expect("extract short waveform");
+        assert_eq!(peaks_short.len(), 64);
+        assert!(peaks_short.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+
+        // 纯静音音频：验证统一降级填充 0.25
+        let silent_wav = write_test_wav("wf_silent", 1000);
+        let silent_str = silent_wav.to_string_lossy().to_string();
+        let peaks_silent = extract_waveform_peaks(&silent_str, 0, 0, 64).expect("extract silent waveform");
+        assert_eq!(peaks_silent.len(), 64);
+        assert!(peaks_silent.iter().all(|&v| (v - 0.25).abs() < 1e-6));
+
+        let _ = std::fs::remove_file(long_wav);
+        let _ = std::fs::remove_file(short_wav);
+        let _ = std::fs::remove_file(silent_wav);
+    }
 }

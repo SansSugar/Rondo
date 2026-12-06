@@ -67,6 +67,7 @@ pub async fn play_track(
 ) -> Result<PlayerSnapshot, String> {
     let engine = state.engine.clone();
     let win_integration = state.win_integration.clone();
+    let stream_mgr = state.stream_mgr.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let snapshot = {
@@ -87,6 +88,7 @@ pub async fn play_track(
             }
         };
 
+        stream_mgr.wake();
         win_integration.on_raw_track_changed(
             &path,
             snapshot.position_ms,
@@ -101,92 +103,147 @@ pub async fn play_track(
 }
 
 #[tauri::command]
-pub fn pause_track(state: State<'_, AppAudioState>) -> Result<(), String> {
-    let (track_id, pos_ms, dur_ms, has_track) = {
-        let mut eng = state.engine.lock();
-        eng.pause().map_err(|e| e.to_string())?;
-        (
-            eng.current_track_id(),
-            eng.position_ms(),
-            eng.duration_ms(),
-            eng.current_file().is_some(),
-        )
-    };
-    if let Some(tid) = track_id {
-        state.config_mgr.update(|cfg| {
-            cfg.playback.last_track_id = Some(tid);
-            cfg.playback.last_position_ms = pos_ms;
-        });
-    }
-    state
-        .win_integration
-        .on_playback_state_changed(false, has_track, pos_ms, dur_ms);
-    Ok(())
+pub async fn pause_track(state: State<'_, AppAudioState>) -> Result<(), String> {
+    let engine = state.engine.clone();
+    let config_mgr = state.config_mgr.clone();
+    let win_integration = state.win_integration.clone();
+    let stream_mgr = state.stream_mgr.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (track_id, pos_ms, dur_ms, has_track) = {
+            let mut eng = engine.lock();
+            eng.pause().map_err(|e| e.to_string())?;
+            (
+                eng.current_track_id(),
+                eng.position_ms(),
+                eng.duration_ms(),
+                eng.current_file().is_some(),
+            )
+        };
+        stream_mgr.wake();
+        if let Some(tid) = track_id {
+            config_mgr.update_fast(|cfg| {
+                let mut changed = false;
+                if cfg.playback.last_track_id != Some(tid) {
+                    cfg.playback.last_track_id = Some(tid);
+                    changed = true;
+                }
+                if cfg.playback.last_position_ms != pos_ms {
+                    cfg.playback.last_position_ms = pos_ms;
+                    changed = true;
+                }
+                changed
+            });
+        }
+        win_integration.on_playback_state_changed(false, has_track, pos_ms, dur_ms);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("暂停播放任务调度失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn resume_track(state: State<'_, AppAudioState>) -> Result<(), String> {
-    let (pos_ms, dur_ms, has_track) = {
-        let mut eng = state.engine.lock();
-        eng.play().map_err(|e| e.to_string())?;
-        (
-            eng.position_ms(),
-            eng.duration_ms(),
-            eng.current_file().is_some(),
-        )
-    };
-    state
-        .win_integration
-        .on_playback_state_changed(true, has_track, pos_ms, dur_ms);
-    Ok(())
+pub async fn resume_track(state: State<'_, AppAudioState>) -> Result<(), String> {
+    let engine = state.engine.clone();
+    let win_integration = state.win_integration.clone();
+    let stream_mgr = state.stream_mgr.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (pos_ms, dur_ms, has_track) = {
+            let mut eng = engine.lock();
+            eng.play().map_err(|e| e.to_string())?;
+            (
+                eng.position_ms(),
+                eng.duration_ms(),
+                eng.current_file().is_some(),
+            )
+        };
+        stream_mgr.wake();
+        win_integration.on_playback_state_changed(true, has_track, pos_ms, dur_ms);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("恢复播放任务调度失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn stop_track(state: State<'_, AppAudioState>) -> Result<(), String> {
-    let (track_id, dur_ms, has_track) = {
-        let mut eng = state.engine.lock();
-        eng.stop().map_err(|e| e.to_string())?;
-        (
-            eng.current_track_id(),
-            eng.duration_ms(),
-            eng.current_file().is_some(),
-        )
-    };
-    if let Some(tid) = track_id {
-        state.config_mgr.update(|cfg| {
-            cfg.playback.last_track_id = Some(tid);
-            cfg.playback.last_position_ms = 0;
-        });
-    }
-    state
-        .win_integration
-        .on_playback_state_changed(false, has_track, 0, dur_ms);
-    Ok(())
+pub async fn stop_track(state: State<'_, AppAudioState>) -> Result<(), String> {
+    let engine = state.engine.clone();
+    let config_mgr = state.config_mgr.clone();
+    let win_integration = state.win_integration.clone();
+    let stream_mgr = state.stream_mgr.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (track_id, dur_ms, has_track) = {
+            let mut eng = engine.lock();
+            eng.stop().map_err(|e| e.to_string())?;
+            (
+                eng.current_track_id(),
+                eng.duration_ms(),
+                eng.current_file().is_some(),
+            )
+        };
+        stream_mgr.wake();
+        if let Some(tid) = track_id {
+            config_mgr.update_fast(|cfg| {
+                let mut changed = false;
+                if cfg.playback.last_track_id != Some(tid) {
+                    cfg.playback.last_track_id = Some(tid);
+                    changed = true;
+                }
+                if cfg.playback.last_position_ms != 0 {
+                    cfg.playback.last_position_ms = 0;
+                    changed = true;
+                }
+                changed
+            });
+        }
+        win_integration.on_playback_state_changed(false, has_track, 0, dur_ms);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("停止播放任务调度失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn seek_track(position_ms: u32, state: State<'_, AppAudioState>) -> Result<(), String> {
-    let (track_id, actual_pos, dur_ms, is_playing, has_track) = {
-        let mut eng = state.engine.lock();
-        eng.seek(position_ms).map_err(|e| e.to_string())?;
-        (
-            eng.current_track_id(),
-            eng.position_ms(),
-            eng.duration_ms(),
-            eng.is_playing(),
-            eng.current_file().is_some(),
-        )
-    };
-    if let Some(tid) = track_id {
-        state.config_mgr.update(|cfg| {
-            cfg.playback.last_track_id = Some(tid);
-            cfg.playback.last_position_ms = actual_pos;
-        });
-    }
-    state
-        .win_integration
-        .on_seek(is_playing, has_track, actual_pos, dur_ms);
-    Ok(())
+pub async fn seek_track(position_ms: u32, state: State<'_, AppAudioState>) -> Result<(), String> {
+    let engine = state.engine.clone();
+    let config_mgr = state.config_mgr.clone();
+    let win_integration = state.win_integration.clone();
+    let stream_mgr = state.stream_mgr.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (track_id, actual_pos, dur_ms, is_playing, has_track) = {
+            let mut eng = engine.lock();
+            eng.seek(position_ms).map_err(|e| e.to_string())?;
+            (
+                eng.current_track_id(),
+                eng.position_ms(),
+                eng.duration_ms(),
+                eng.is_playing(),
+                eng.current_file().is_some(),
+            )
+        };
+        stream_mgr.wake();
+        if let Some(tid) = track_id {
+            config_mgr.update_fast(|cfg| {
+                let mut changed = false;
+                if cfg.playback.last_track_id != Some(tid) {
+                    cfg.playback.last_track_id = Some(tid);
+                    changed = true;
+                }
+                if cfg.playback.last_position_ms != actual_pos {
+                    cfg.playback.last_position_ms = actual_pos;
+                    changed = true;
+                }
+                changed
+            });
+        }
+        win_integration.on_seek(is_playing, has_track, actual_pos, dur_ms);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("定位播放进度任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -200,6 +257,7 @@ pub fn set_track_volume(volume: f32, unmute: Option<bool>, state: State<'_, AppA
             eng.set_muted(false);
         }
     }
+    state.stream_mgr.wake();
     if should_unmute {
         state.config_mgr.schedule_save_volume_state(clamped, false);
     } else {
@@ -213,6 +271,7 @@ pub fn set_track_muted(muted: bool, state: State<'_, AppAudioState>) {
         let mut eng = state.engine.lock();
         eng.set_muted(muted);
     }
+    state.stream_mgr.wake();
     state.config_mgr.schedule_save_muted(muted);
 }
 
@@ -224,8 +283,13 @@ pub fn set_eq_band(band_idx: usize, gain_db: f32, state: State<'_, AppAudioState
         eng.set_eq_band(band_idx, clamped);
     }
     if band_idx < EQ_BAND_COUNT {
-        state.config_mgr.update(|cfg| {
-            cfg.eq.bands[band_idx] = clamped;
+        state.config_mgr.update_fast(|cfg| {
+            if cfg.eq.bands[band_idx].to_bits() != clamped.to_bits() {
+                cfg.eq.bands[band_idx] = clamped;
+                true
+            } else {
+                false
+            }
         });
     }
 }
@@ -248,8 +312,13 @@ pub fn set_eq_enabled(enabled: bool, state: State<'_, AppAudioState>) {
         let mut eng = state.engine.lock();
         eng.set_eq_enabled(enabled);
     }
-    state.config_mgr.update(|cfg| {
-        cfg.eq.enabled = enabled;
+    state.config_mgr.update_fast(|cfg| {
+        if cfg.eq.enabled != enabled {
+            cfg.eq.enabled = enabled;
+            true
+        } else {
+            false
+        }
     });
 }
 
@@ -259,17 +328,26 @@ pub fn set_replay_gain(enabled: bool, state: State<'_, AppAudioState>) {
         let mut eng = state.engine.lock();
         eng.set_replay_gain_enabled(enabled);
     }
-    state.config_mgr.update(|cfg| {
-        cfg.eq.replay_gain_enabled = enabled;
+    state.config_mgr.update_fast(|cfg| {
+        if cfg.eq.replay_gain_enabled != enabled {
+            cfg.eq.replay_gain_enabled = enabled;
+            true
+        } else {
+            false
+        }
     });
 }
 
 #[tauri::command]
 pub fn cycle_ab_repeat(state: State<'_, AppAudioState>) -> AbRepeatState {
-    let mut eng = state.engine.lock();
-    let pos = eng.position_ms();
-    let next_state = eng.ab_repeat_state().cycle_next(pos);
-    eng.set_ab_repeat(next_state);
+    let next_state = {
+        let mut eng = state.engine.lock();
+        let pos = eng.position_ms();
+        let next_state = eng.ab_repeat_state().cycle_next(pos);
+        eng.set_ab_repeat(next_state);
+        next_state
+    };
+    state.stream_mgr.wake();
     next_state
 }
 
@@ -348,6 +426,7 @@ pub async fn reconfigure_audio_output(
 ) -> Result<AudioOutputStatus, String> {
     let engine = state.engine.clone();
     let config_mgr = state.config_mgr.clone();
+    let stream_mgr = state.stream_mgr.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let backend_code = backend_str_to_code(&backend);
@@ -356,6 +435,7 @@ pub async fn reconfigure_audio_output(
             .reconfigure_output(backend_code, buffer_latency_ms, device_id.as_deref())
             .map_err(|e| e.to_string())?;
 
+        stream_mgr.wake();
         let updated = config_mgr.update(|cfg| {
             if status.effective_backend != "Null" {
                 cfg.settings.audio_backend = status.effective_backend.clone();
@@ -390,23 +470,25 @@ pub fn get_audio_output_status(state: State<'_, AppAudioState>) -> AudioOutputSt
 }
 
 #[tauri::command]
-pub fn sync_global_hotkeys(
+pub async fn sync_global_hotkeys(
     enabled: bool,
     hotkeys: GlobalHotkeyConfig,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
     hotkey_mgr: State<'_, GlobalHotkeyManager>,
-) -> Vec<GlobalHotkeyEntryStatus> {
+) -> Result<Vec<GlobalHotkeyEntryStatus>, String> {
     let updated = state.config_mgr.update(|cfg| {
         cfg.settings.global_hotkeys_enabled = enabled;
         cfg.settings.global_hotkeys = hotkeys;
     });
-    let statuses = hotkey_mgr.sync(
-        updated.settings.global_hotkeys_enabled,
-        updated.settings.global_hotkeys.clone(),
-    );
+    let mgr = hotkey_mgr.inner().clone();
+    let sync_enabled = updated.settings.global_hotkeys_enabled;
+    let sync_hotkeys = updated.settings.global_hotkeys.clone();
+    let statuses = tauri::async_runtime::spawn_blocking(move || mgr.sync(sync_enabled, sync_hotkeys))
+        .await
+        .map_err(|e| format!("同步全局热键任务调度失败: {e}"))?;
     let _ = app.emit("config://updated", &updated);
-    statuses
+    Ok(statuses)
 }
 
 #[tauri::command]
@@ -417,26 +499,35 @@ pub fn get_global_hotkey_status(
 }
 
 #[tauri::command]
-pub fn set_global_hotkeys_suspended(
+pub async fn set_global_hotkeys_suspended(
     suspended: bool,
     hotkey_mgr: State<'_, GlobalHotkeyManager>,
-) -> Vec<GlobalHotkeyEntryStatus> {
-    hotkey_mgr.set_suspended(suspended)
+) -> Result<Vec<GlobalHotkeyEntryStatus>, String> {
+    let mgr = hotkey_mgr.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.set_suspended(suspended))
+        .await
+        .map_err(|e| format!("切换全局热键挂起状态任务调度失败: {e}"))
 }
 
 #[tauri::command]
-pub fn probe_global_hotkey(
+pub async fn probe_global_hotkey(
     combo: String,
     hotkey_mgr: State<'_, GlobalHotkeyManager>,
-) -> GlobalHotkeyProbeResult {
-    hotkey_mgr.probe(&combo)
+) -> Result<GlobalHotkeyProbeResult, String> {
+    let mgr = hotkey_mgr.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.probe(&combo))
+        .await
+        .map_err(|e| format!("探测全局热键任务调度失败: {e}"))
 }
 
 #[tauri::command]
-pub fn recheck_global_hotkeys(
+pub async fn recheck_global_hotkeys(
     hotkey_mgr: State<'_, GlobalHotkeyManager>,
-) -> Vec<GlobalHotkeyEntryStatus> {
-    hotkey_mgr.recheck()
+) -> Result<Vec<GlobalHotkeyEntryStatus>, String> {
+    let mgr = hotkey_mgr.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.recheck())
+        .await
+        .map_err(|e| format!("复检全局热键任务调度失败: {e}"))
 }
 
 #[tauri::command]
@@ -491,6 +582,7 @@ pub async fn reset_settings_config(
 
     match reconfig_res {
         Ok(status) => {
+            state.stream_mgr.wake();
             if status.exclusive_fallback
                 || status.device_fallback
                 || (status.effective_backend != "Null"
@@ -512,10 +604,16 @@ pub async fn reset_settings_config(
         }
     }
 
-    hotkey_mgr.sync(
-        updated.settings.global_hotkeys_enabled,
-        updated.settings.global_hotkeys.clone(),
-    );
+    let hotkey_mgr_cloned = hotkey_mgr.inner().clone();
+    let hk_enabled = updated.settings.global_hotkeys_enabled;
+    let hk_cfg = updated.settings.global_hotkeys.clone();
+    if let Err(err) = tauri::async_runtime::spawn_blocking(move || {
+        hotkey_mgr_cloned.sync(hk_enabled, hk_cfg);
+    })
+    .await
+    {
+        tracing::warn!("重置设置时同步全局热键任务失败: {err}");
+    }
 
     let lyric_mgr_cloned = lyric_mgr.inner().clone();
     let app_for_lyric = app.clone();
@@ -565,38 +663,11 @@ pub fn update_playback_session(
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> PlaybackSessionConfig {
-    let mut should_broadcast = false;
-    let updated = state.config_mgr.update(|cfg| {
-        if patch.clear_last_track.unwrap_or(false) {
-            cfg.playback.last_track_id = None;
-            cfg.playback.last_position_ms = 0;
-        } else if let Some(tid) = patch.last_track_id {
-            cfg.playback.last_track_id = Some(tid);
-        }
-        if let Some(pos) = patch.last_position_ms {
-            cfg.playback.last_position_ms = pos;
-        }
-        if let Some(ids) = patch.queue_track_ids {
-            cfg.playback.queue_track_ids = ids;
-        }
-        if let Some(ids) = patch.unshuffled_queue_track_ids {
-            cfg.playback.unshuffled_queue_track_ids = ids;
-        }
-        if let Some(ctx_name) = patch.queue_context_name {
-            cfg.playback.queue_context_name = ctx_name;
-        }
-        if let Some(mode) = patch.play_mode {
-            let normalized = PlaybackSessionConfig::sanitize_play_mode(&mode);
-            if cfg.playback.play_mode != normalized {
-                cfg.playback.play_mode = normalized;
-                should_broadcast = true;
-            }
-        }
-    });
-    if should_broadcast {
-        let _ = app.emit("config://updated", &updated);
+    let (session, broadcast_core) = state.config_mgr.update_playback_session(patch);
+    if let Some(ref updated) = broadcast_core {
+        let _ = app.emit("config://updated", updated);
     }
-    updated.playback
+    session
 }
 
 #[tauri::command]

@@ -1,16 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use base64::prelude::*;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
 use crate::audio::AudioEngine;
 use crate::ipc::commands::{AppAudioState, PlayerSnapshot};
+use crate::library::cover_cache::{resolve_cover_url, CoverSizeTier};
 use crate::library::cue::read_text_smart;
 use crate::library::lyrics::{
     adjust_lrc_offset_on_disk, find_local_lrc_for_audio, parse_lrc, save_lrc_file, LyricLine,
 };
-use crate::library::metadata::{read_embedded_cover, read_embedded_lyrics};
+use crate::library::metadata::read_embedded_lyrics;
 use crate::library::models::{MonitoredFolder, Playlist, RecentTrack, Track};
 use crate::library::online_match::{
     download_cover_to_file, fetch_online_lyrics, search_online_candidates, OnlineMatchCandidate,
@@ -22,8 +22,11 @@ use crate::locale::{format_i18n, LocaleTextsState};
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[tauri::command]
-pub fn get_library_tracks(state: State<'_, AppAudioState>) -> Result<Vec<Track>, String> {
-    state.db.get_all_tracks().map_err(|e| e.to_string())
+pub async fn get_library_tracks(state: State<'_, AppAudioState>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_all_tracks().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("读取曲库列表任务调度失败: {e}"))?
 }
 
 /// 校验目录有效性，注册监控目录并异步扫描入库，更新扫描时间戳，返回成功入库曲目数。
@@ -85,20 +88,26 @@ pub fn toggle_track_favorite(track_id: i64, state: State<'_, AppAudioState>) -> 
 }
 
 #[tauri::command]
-pub fn batch_set_tracks_favorite(
+pub async fn batch_set_tracks_favorite(
     track_ids: Vec<i64>,
     is_favorite: bool,
     state: State<'_, AppAudioState>,
 ) -> Result<usize, String> {
-    state
-        .db
-        .batch_set_favorites(&track_ids, is_favorite)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.batch_set_favorites(&track_ids, is_favorite)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("批量收藏任务调度失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn get_library_playlists(state: State<'_, AppAudioState>) -> Result<Vec<Playlist>, String> {
-    state.db.get_playlists().map_err(|e| e.to_string())
+pub async fn get_library_playlists(state: State<'_, AppAudioState>) -> Result<Vec<Playlist>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_playlists().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("读取歌单列表任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -107,11 +116,17 @@ pub fn create_library_playlist(name: String, state: State<'_, AppAudioState>) ->
 }
 
 #[tauri::command]
-pub fn get_playlist_tracks(
+pub async fn get_playlist_tracks(
     playlist_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<Vec<Track>, String> {
-    state.db.get_playlist_tracks(playlist_id).map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_playlist_tracks(playlist_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取歌单曲目任务调度失败: {e}"))?
 }
 
 /// 删除歌单记录，并联动删除当前模式 `playlists/` 目录下对应的 `.m3u8` 文件。
@@ -187,15 +202,18 @@ pub fn add_track_to_playlist(
 }
 
 #[tauri::command]
-pub fn add_tracks_to_playlist(
+pub async fn add_tracks_to_playlist(
     playlist_id: i64,
     track_ids: Vec<i64>,
     state: State<'_, AppAudioState>,
 ) -> Result<usize, String> {
-    state
-        .db
-        .add_tracks_to_playlist(playlist_id, &track_ids)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.add_tracks_to_playlist(playlist_id, &track_ids)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("批量加入歌单任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -211,15 +229,18 @@ pub fn remove_track_from_playlist(
 }
 
 #[tauri::command]
-pub fn remove_tracks_from_playlist(
+pub async fn remove_tracks_from_playlist(
     playlist_id: i64,
     track_ids: Vec<i64>,
     state: State<'_, AppAudioState>,
 ) -> Result<usize, String> {
-    state
-        .db
-        .remove_tracks_from_playlist(playlist_id, &track_ids)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.remove_tracks_from_playlist(playlist_id, &track_ids)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("批量移出歌单任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -234,15 +255,18 @@ pub fn clear_playlist_tracks(
 }
 
 #[tauri::command]
-pub fn reorder_playlist_tracks(
+pub async fn reorder_playlist_tracks(
     playlist_id: i64,
     track_ids: Vec<i64>,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    state
-        .db
-        .reorder_playlist_tracks(playlist_id, &track_ids)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.reorder_playlist_tracks(playlist_id, &track_ids)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("歌单排序任务调度失败: {e}"))?
 }
 
 /// 将指定歌单导出至当前模式 `playlists/<name>.m3u8` 并持久化关联路径，返回导出文件路径。
@@ -297,57 +321,19 @@ pub async fn reveal_track_in_explorer(
     .map_err(|e| format!("定位文件任务调度失败: {e}"))?
 }
 
-/// 提取曲目封面并编码为 `data:<mime>;base64,...` Data URI；
-/// 优先级：手动绑定封面 -> 音频内嵌封面 -> 同级同名封面文件。
+/// 解析曲目封面并生成内容寻址 `rondo-cover` 协议 URL；
+/// 优先级：手动绑定封面 -> 音频内嵌封面 -> 非 CUE 同级同名封面文件。
 #[tauri::command]
 pub async fn extract_track_cover(
     track_id: i64,
+    size: Option<String>,
     state: State<'_, AppAudioState>,
 ) -> Result<Option<String>, String> {
     let db = state.db.clone();
+    let cache_dir = state.app_paths.covers_cache_dir();
+    let tier = CoverSizeTier::from_opt_str(size.as_deref());
     tauri::async_runtime::spawn_blocking(move || {
-        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-        let track = match track_opt {
-            Some(t) => t,
-            None => return Ok(None),
-        };
-
-        if let Ok(Some((_, Some(bound_cover)))) = db.get_track_media_binding(track_id) {
-            let bound_path = Path::new(&bound_cover);
-            if bound_path.is_file() {
-                if let Ok(bytes) = std::fs::read(bound_path) {
-                    if !bytes.is_empty() {
-                        let mime = detect_image_mime(&bytes, bound_path);
-                        let b64 = BASE64_STANDARD.encode(&bytes);
-                        return Ok(Some(format!("data:{};base64,{}", mime, b64)));
-                    }
-                }
-            }
-        }
-
-        let audio_path = Path::new(&track.file_path);
-        if let Some(cover) = read_embedded_cover(audio_path) {
-            let b64 = BASE64_STANDARD.encode(&cover.data);
-            let uri = format!("data:{};base64,{}", cover.mime_type, b64);
-            return Ok(Some(uri));
-        }
-
-        if track.cue_sheet_path.is_none() {
-            for ext in ["jpg", "jpeg", "png", "webp", "bmp"] {
-                let sidecar = audio_path.with_extension(ext);
-                if sidecar.is_file() {
-                    if let Ok(bytes) = std::fs::read(&sidecar) {
-                        if !bytes.is_empty() {
-                            let mime = detect_image_mime(&bytes, &sidecar);
-                            let b64 = BASE64_STANDARD.encode(&bytes);
-                            return Ok(Some(format!("data:{};base64,{}", mime, b64)));
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(None)
+        resolve_cover_url(&db, &cache_dir, track_id, tier)
     })
     .await
     .map_err(|e| format!("提取封面任务调度失败: {e}"))?
@@ -409,6 +395,7 @@ pub async fn play_library_track(
     let engine = state.engine.clone();
     let config_mgr = state.config_mgr.clone();
     let win_integration = state.win_integration.clone();
+    let stream_mgr = state.stream_mgr.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
@@ -418,10 +405,19 @@ pub async fn play_library_track(
             let mut eng = engine.lock();
             load_library_track_into_engine(&mut eng, &track, None, true)?
         };
+        stream_mgr.wake();
 
-        config_mgr.update(|cfg| {
-            cfg.playback.last_track_id = Some(track.id);
-            cfg.playback.last_position_ms = 0;
+        config_mgr.update_fast(|cfg| {
+            let mut changed = false;
+            if cfg.playback.last_track_id != Some(track.id) {
+                cfg.playback.last_track_id = Some(track.id);
+                changed = true;
+            }
+            if cfg.playback.last_position_ms != 0 {
+                cfg.playback.last_position_ms = 0;
+                changed = true;
+            }
+            changed
         });
 
         let custom_cover = db
@@ -448,26 +444,32 @@ pub async fn play_library_track(
 }
 
 #[tauri::command]
-pub fn get_recent_tracks(
+pub async fn get_recent_tracks(
     limit: Option<usize>,
     state: State<'_, AppAudioState>,
 ) -> Result<Vec<RecentTrack>, String> {
-    state
-        .db
-        .get_recent_tracks(limit.unwrap_or(200))
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    let max_items = limit.unwrap_or(200);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_recent_tracks(max_items).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取最近播放任务调度失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn remove_recent_tracks(
+pub async fn remove_recent_tracks(
     track_ids: Vec<i64>,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<usize, String> {
-    let removed = state
-        .db
-        .remove_recent_tracks(&track_ids)
-        .map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    let removed = tauri::async_runtime::spawn_blocking(move || {
+        db.remove_recent_tracks(&track_ids)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("移除最近播放任务调度失败: {e}"))??;
     let _ = app.emit("library://recent-updated", 0i64);
     Ok(removed)
 }
@@ -533,8 +535,15 @@ pub async fn preload_next_library_track(
 }
 
 #[tauri::command]
-pub fn get_monitored_folders(state: State<'_, AppAudioState>) -> Result<Vec<MonitoredFolder>, String> {
-    state.db.get_monitored_folders().map_err(|e| e.to_string())
+pub async fn get_monitored_folders(
+    state: State<'_, AppAudioState>,
+) -> Result<Vec<MonitoredFolder>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_monitored_folders().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取监控目录任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -700,6 +709,7 @@ pub async fn fetch_and_apply_online_cover(
             restore_disk_backup(&cover_file_for_db, backup);
             return Err(format!("写入封面绑定记录失败: {err}"));
         }
+        let _ = db.delete_track_cover_cache(track_id);
         if engine.lock().current_track_id() == Some(track_for_win.id) {
             win_integration.on_cover_updated(&track_for_win, Some(cover_file_for_db));
         }
@@ -779,29 +789,30 @@ pub async fn get_track_waveform(
     track_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<Vec<f32>, String> {
-    if let Ok(Some(cached)) = state.db.get_track_waveform(track_id) {
-        return Ok(cached);
-    }
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(Some(cached)) = db.get_track_waveform(track_id) {
+            return Ok(cached);
+        }
 
-    let track_opt = state.db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-    let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
+        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
+        let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
 
-    let file_path = track.file_path.clone();
-    let start_ms = track.cue_start_ms.unwrap_or(0);
-    let end_ms = track.cue_end_ms.unwrap_or(0);
+        let file_path = track.file_path.clone();
+        let start_ms = track.cue_start_ms.unwrap_or(0);
+        let end_ms = track.cue_end_ms.unwrap_or(0);
 
-    let peaks = tauri::async_runtime::spawn_blocking(move || {
-        crate::audio::extract_waveform_peaks(&file_path, start_ms, end_ms, 64)
+        let peaks = crate::audio::extract_waveform_peaks(&file_path, start_ms, end_ms, 64)
+            .map_err(|e| e.to_string())?;
+
+        if let Err(e) = db.save_track_waveform(track_id, &peaks) {
+            tracing::warn!("缓存曲目 {} 波形包络失败: {}", track_id, e);
+        }
+
+        Ok(peaks)
     })
     .await
     .map_err(|e| format!("波形提取任务调度失败: {e}"))?
-    .map_err(|e| e.to_string())?;
-
-    if let Err(e) = state.db.save_track_waveform(track_id, &peaks) {
-        tracing::warn!("缓存曲目 {} 波形包络失败: {}", track_id, e);
-    }
-
-    Ok(peaks)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -829,36 +840,6 @@ const GENERIC_ALBUM_COVER_STEMS: &[&str] = &[
     "disc",
     "cd",
 ];
-
-fn detect_image_mime(bytes: &[u8], path: &Path) -> &'static str {
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-        return "image/png";
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return "image/jpeg";
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return "image/webp";
-    }
-    if bytes.starts_with(b"BM") {
-        return "image/bmp";
-    }
-    if bytes.starts_with(b"GIF8") {
-        return "image/gif";
-    }
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("webp") => "image/webp",
-        Some("bmp") => "image/bmp",
-        Some("gif") => "image/gif",
-        _ => "image/jpeg",
-    }
-}
 
 fn resolve_effective_lrc_path(
     db: &crate::library::db::LibraryDatabase,
@@ -1272,7 +1253,11 @@ pub async fn bind_track_lyric_dialog(
         return Ok(None);
     };
 
-    let sync_enabled = state.config_mgr.snapshot().settings.sync_bound_media_to_library;
+    let sync_enabled = state
+        .config_mgr
+        .snapshot_core()
+        .settings
+        .sync_bound_media_to_library;
     let db = state.db.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let res =
@@ -1334,7 +1319,11 @@ pub async fn bind_track_cover_dialog(
         return Ok(None);
     };
 
-    let sync_enabled = state.config_mgr.snapshot().settings.sync_bound_media_to_library;
+    let sync_enabled = state
+        .config_mgr
+        .snapshot_core()
+        .settings
+        .sync_bound_media_to_library;
     let db = state.db.clone();
     let engine = state.engine.clone();
     let win_integration = state.win_integration.clone();
@@ -1343,6 +1332,7 @@ pub async fn bind_track_cover_dialog(
             resolve_and_sync_bound_file(&selected_path, &track, BindMediaKind::Cover, sync_enabled)?;
         db.set_track_cover_binding(track_id, &res.bound_path)
             .map_err(|e| e.to_string())?;
+        let _ = db.delete_track_cover_cache(track_id);
         if engine.lock().current_track_id() == Some(track.id) {
             win_integration.on_cover_updated(&track, Some(PathBuf::from(&res.bound_path)));
         }

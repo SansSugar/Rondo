@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from "react";
 import { motion } from "framer-motion";
 import { useEqStore, EQ_FREQUENCIES_LABELS } from "../../stores/useEqStore";
-import { usePlayerStore } from "../../stores/usePlayerStore";
+import { realtimeBus } from "../../stores/realtimeBus";
 import { EqPreset } from "../../types/audio";
 import { UnifiedStageModal, QuartzSwitch, useModalEntered } from "./UnifiedStageModal";
 import { poolSpectrumRange, shapeOrderedSpectrum } from "../../utils/spectrumShaping";
@@ -297,16 +297,17 @@ export const EqPanel: React.FC<EqPanelProps> = ({
         rootEl?.style.getPropertyValue("--ambient-accent-rgb")?.trim() ||
         (dark ? "245, 158, 11" : "162, 99, 7");
 
-      // 在 rAF 中直接读取 Store 实时对数频谱，池化塑形为 64 柱并贴齐卡片底部边框（消除与增益 dB 轴的语义混淆）
-      const liveSpectrum = usePlayerStore.getState().spectrum;
+      // 在 rAF 中直接读取实时总线对数频谱，池化塑形为 64 柱并贴齐卡片底部边框（消除与增益 dB 轴的语义混淆）
+      const liveSpectrum = realtimeBus.spectrum;
+      const liveSpectrumLen = realtimeBus.spectrumLength;
       const displayBars = displayBarsRef.current;
       const rawBuf = rawSpectrumBufRef.current;
       const shapedBuf = shapedSpectrumBufRef.current;
       const attackFactor = 1 - Math.exp(-50 * dt);
       const decayFactor = 1 - Math.exp(-20 * dt);
-      const hasSpectrum = Boolean(liveSpectrum && liveSpectrum.length > 0);
+      const hasSpectrum = liveSpectrumLen > 0;
       if (hasSpectrum) {
-        poolSpectrumRange(liveSpectrum, liveSpectrum.length, EQ_BAR_COUNT, rawBuf);
+        poolSpectrumRange(liveSpectrum, liveSpectrumLen, EQ_BAR_COUNT, rawBuf);
         shapeOrderedSpectrum(rawBuf, shapedBuf, EQ_BAR_COUNT);
       }
       let hasVisibleBar = false;

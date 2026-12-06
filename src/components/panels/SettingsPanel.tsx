@@ -178,9 +178,10 @@ function renderKeyCap(keyName: string) {
 
 type SettingsTabId = "library" | "lyrics" | "audio" | "ui" | "about";
 
-// 仅在软件运行期内存保留设置导航栏位置，软件彻底重启后恢复默认第一个标签
+// 仅在软件运行期内存保留关闭面板前的导航栏与当前页面滚动位置；面板内切页或软件彻底重启后重置
 let sessionActiveSettingsTab: SettingsTabId = "library";
 let lastHandledLaunchSeq = -1;
+let sessionSettingsScrollTop = 0;
 
 const THEME_MODE_OPTIONS: Array<{ id: ThemeMode; labelKey: TranslationKey }> = [
   { id: "system", labelKey: "settings.ui.themeSystem" },
@@ -471,6 +472,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     hasFreshLaunchIntent && launchIntent ? launchIntent.tab : sessionActiveSettingsTab
   );
   const activeTabRef = useRef<SettingsTabId>(activeTab);
+  const tabScrollElRef = useRef<HTMLDivElement | null>(null);
+  const shouldResetScrollOnMountRef = useRef(
+    Boolean(
+      hasFreshLaunchIntent &&
+        launchIntent &&
+        (launchIntent.tab !== sessionActiveSettingsTab || launchIntent.expandOnlineSearch)
+    )
+  );
   const [isOnlineSearchExpanded, setIsOnlineSearchExpanded] = useState<boolean>(() =>
     Boolean(hasFreshLaunchIntent && launchIntent?.expandOnlineSearch)
   );
@@ -521,6 +530,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     sessionActiveSettingsTab = nextTab;
     const prevTab = activeTabRef.current;
     if (prevTab === nextTab) return;
+    sessionSettingsScrollTop = 0;
     activeTabRef.current = nextTab;
     setRecordingTarget(null);
     setRecordingFeedback(null);
@@ -531,18 +541,35 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   useEffect(() => {
     if (!launchIntent || launchIntent.seq === lastHandledLaunchSeq) return;
     lastHandledLaunchSeq = launchIntent.seq;
+    shouldResetScrollOnMountRef.current = false;
     sessionActiveSettingsTab = launchIntent.tab;
+    if (launchIntent.expandOnlineSearch) {
+      setIsOnlineSearchExpanded(true);
+    }
     if (launchIntent.tab !== activeTabRef.current) {
+      sessionSettingsScrollTop = 0;
       activeTabRef.current = launchIntent.tab;
       setRecordingTarget(null);
       setRecordingFeedback(null);
       setLiveModPreview("");
       setActiveTab(launchIntent.tab);
-    }
-    if (launchIntent.expandOnlineSearch) {
-      setIsOnlineSearchExpanded(true);
+    } else if (launchIntent.expandOnlineSearch) {
+      sessionSettingsScrollTop = 0;
+      if (tabScrollElRef.current) {
+        tabScrollElRef.current.scrollTop = 0;
+      }
     }
   }, [launchIntent]);
+
+  const attachTabScrollRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      tabScrollElRef.current = node;
+      if (node && activeTabRef.current === activeTab) {
+        node.scrollTop = shouldResetScrollOnMountRef.current ? 0 : sessionSettingsScrollTop;
+      }
+    },
+    [activeTab]
+  );
 
   const [folders, setFolders] = useState<MonitoredFolder[]>(cachedMonitoredFolders);
   const [rescanningFolder, setRescanningFolder] = useState<string | null>(null);
@@ -1026,6 +1053,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={activeTab}
+                ref={attachTabScrollRef}
+                onScroll={(e) => {
+                  if (activeTabRef.current === activeTab) {
+                    sessionSettingsScrollTop = e.currentTarget.scrollTop;
+                  }
+                }}
                 initial={{ opacity: 0, y: WINUI_PAGE_ENTER_OFFSET_Y }}
                 animate={{
                   opacity: 1,
