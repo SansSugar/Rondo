@@ -64,31 +64,27 @@ fn default_hotkey_play_pause() -> String {
 }
 
 fn default_hotkey_previous() -> String {
-    "Ctrl + Left".to_string()
+    "Ctrl + S".to_string()
 }
 
 fn default_hotkey_next() -> String {
-    "Ctrl + Right".to_string()
+    "Ctrl + F".to_string()
 }
 
 fn default_hotkey_volume_up() -> String {
-    "Ctrl + Up".to_string()
+    "Ctrl + E".to_string()
 }
 
 fn default_hotkey_volume_down() -> String {
-    "Ctrl + Down".to_string()
+    "Ctrl + D".to_string()
+}
+
+fn default_hotkey_toggle_mute() -> String {
+    "Ctrl + X".to_string()
 }
 
 fn default_hotkey_ab_repeat() -> String {
     "Ctrl + R".to_string()
-}
-
-fn default_hotkey_toggle_library() -> String {
-    "Ctrl + M".to_string()
-}
-
-fn default_hotkey_toggle_eq() -> String {
-    "Ctrl + E".to_string()
 }
 
 fn default_global_hotkey_play_pause() -> String {
@@ -96,19 +92,31 @@ fn default_global_hotkey_play_pause() -> String {
 }
 
 fn default_global_hotkey_previous() -> String {
-    "Ctrl + Alt + Left".to_string()
+    "Ctrl + Alt + S".to_string()
 }
 
 fn default_global_hotkey_next() -> String {
-    "Ctrl + Alt + Right".to_string()
+    "Ctrl + Alt + F".to_string()
 }
 
 fn default_global_hotkey_volume_up() -> String {
-    "Ctrl + Alt + Up".to_string()
+    "Ctrl + Alt + E".to_string()
 }
 
 fn default_global_hotkey_volume_down() -> String {
-    "Ctrl + Alt + Down".to_string()
+    "Ctrl + Alt + D".to_string()
+}
+
+fn default_global_hotkey_toggle_mute() -> String {
+    "Ctrl + Alt + X".to_string()
+}
+
+fn default_global_hotkey_ab_repeat() -> String {
+    "Ctrl + Alt + R".to_string()
+}
+
+fn default_global_hotkey_toggle_lyric() -> String {
+    "Ctrl + Alt + C".to_string()
 }
 
 fn default_eq_active_preset() -> String {
@@ -148,12 +156,10 @@ pub struct HotkeyConfig {
     pub volume_up: String,
     #[serde(default = "default_hotkey_volume_down")]
     pub volume_down: String,
+    #[serde(default = "default_hotkey_toggle_mute")]
+    pub toggle_mute: String,
     #[serde(default = "default_hotkey_ab_repeat")]
     pub ab_repeat: String,
-    #[serde(default = "default_hotkey_toggle_library")]
-    pub toggle_library: String,
-    #[serde(default = "default_hotkey_toggle_eq")]
-    pub toggle_eq: String,
 }
 
 impl Default for HotkeyConfig {
@@ -164,9 +170,8 @@ impl Default for HotkeyConfig {
             next: default_hotkey_next(),
             volume_up: default_hotkey_volume_up(),
             volume_down: default_hotkey_volume_down(),
+            toggle_mute: default_hotkey_toggle_mute(),
             ab_repeat: default_hotkey_ab_repeat(),
-            toggle_library: default_hotkey_toggle_library(),
-            toggle_eq: default_hotkey_toggle_eq(),
         }
     }
 }
@@ -188,14 +193,11 @@ impl HotkeyConfig {
         if self.volume_down.trim().is_empty() {
             self.volume_down = default_hotkey_volume_down();
         }
+        if self.toggle_mute.trim().is_empty() {
+            self.toggle_mute = default_hotkey_toggle_mute();
+        }
         if self.ab_repeat.trim().is_empty() {
             self.ab_repeat = default_hotkey_ab_repeat();
-        }
-        if self.toggle_library.trim().is_empty() {
-            self.toggle_library = default_hotkey_toggle_library();
-        }
-        if self.toggle_eq.trim().is_empty() {
-            self.toggle_eq = default_hotkey_toggle_eq();
         }
     }
 }
@@ -214,6 +216,12 @@ pub struct GlobalHotkeyConfig {
     pub volume_up: String,
     #[serde(default = "default_global_hotkey_volume_down")]
     pub volume_down: String,
+    #[serde(default = "default_global_hotkey_toggle_mute")]
+    pub toggle_mute: String,
+    #[serde(default = "default_global_hotkey_ab_repeat")]
+    pub ab_repeat: String,
+    #[serde(default = "default_global_hotkey_toggle_lyric")]
+    pub toggle_lyric: String,
 }
 
 impl Default for GlobalHotkeyConfig {
@@ -224,6 +232,9 @@ impl Default for GlobalHotkeyConfig {
             next: default_global_hotkey_next(),
             volume_up: default_global_hotkey_volume_up(),
             volume_down: default_global_hotkey_volume_down(),
+            toggle_mute: default_global_hotkey_toggle_mute(),
+            ab_repeat: default_global_hotkey_ab_repeat(),
+            toggle_lyric: default_global_hotkey_toggle_lyric(),
         }
     }
 }
@@ -248,6 +259,9 @@ impl GlobalHotkeyConfig {
         Self::sanitize_entry(&mut self.next, default_global_hotkey_next);
         Self::sanitize_entry(&mut self.volume_up, default_global_hotkey_volume_up);
         Self::sanitize_entry(&mut self.volume_down, default_global_hotkey_volume_down);
+        Self::sanitize_entry(&mut self.toggle_mute, default_global_hotkey_toggle_mute);
+        Self::sanitize_entry(&mut self.ab_repeat, default_global_hotkey_ab_repeat);
+        Self::sanitize_entry(&mut self.toggle_lyric, default_global_hotkey_toggle_lyric);
     }
 }
 
