@@ -5,7 +5,9 @@
     "nativeName": "English",
     "bcp47": "en",
     "order": 20,
-    "matchPrefixes": ["en"]
+    "matchPrefixes": [
+      "en"
+    ]
   },
   "common": {
     "clearSearch": "Clear search",
@@ -382,10 +384,7 @@
       "windowHotkeysDesc": "Active when the main window is focused. Click an item to edit.",
       "globalHotkeysHeading": "Global Hotkeys",
       "globalHotkeysDesc": "Control playback in the background or tray. Click an item to edit.",
-      "recheckBtn": "Recheck",
-      "recheckingBtn": "Checking...",
       "enableGlobalHotkeys": "Enable Global Hotkeys",
-      "conflictBannerTitle": "{count, plural, one {# global hotkey conflict} other {# global hotkey conflicts}}",
       "conflictBadgeDuplicate": "Duplicate",
       "conflictBadgeSystem": "In Use",
       "conflictDefaultTip": "In use by Windows or another app. Click to rebind.",
@@ -398,9 +397,9 @@
         "next": "Next Track",
         "volumeUp": "Volume Up",
         "volumeDown": "Volume Down",
+        "toggleMute": "Toggle Mute",
         "abRepeat": "Section Loop",
-        "toggleLibrary": "Toggle Library",
-        "toggleEq": "Toggle Equalizer"
+        "toggleLyric": "Taskbar / Desktop Lyrics"
       },
       "toastGlobalCleared": "Global hotkey cleared",
       "toastWindowReset": "Shortcut reset to default",
@@ -414,11 +413,12 @@
       "errReservedAltF4": "Alt + F4 is reserved by Windows to close windows",
       "errReservedAltSpace": "Alt + Space is reserved for the window menu",
       "errReservedF12": "Standalone F12 is reserved by Windows; add a modifier key",
-      "toastRecheckOk": "All global hotkeys are ready",
-      "toastRecheckConflicts": "{count, plural, one {# global hotkey still conflicts} other {# global hotkeys still conflict}}",
       "toastGlobalEnabled": "Global hotkeys enabled",
       "toastGlobalEnabledWithConflicts": "Enabled with {count, plural, one {# conflict} other {# conflicts}}: {labels}",
-      "listSeparator": ", "
+      "listSeparator": ", ",
+      "toastWindowResetAll": "Window shortcuts reset to default",
+      "toastGlobalResetAll": "Global hotkeys reset to default",
+      "toastGlobalResetAllWithConflicts": "Global hotkeys reset with {count, plural, one {# conflict} other {# conflicts}}: {labels}"
     },
     "about": {
       "tagline": "A refined local lossless music player",
@@ -626,7 +626,7 @@
       {
         "line1": "Only through time time is conquered",
         "focusLine": "You are the music while the melody still echoes",
-        "line3": "At the still point of the turning world, there the dance is",
+        "line3": "At the still point of turning world, there the dance is",
         "author": "T. S. Eliot · Four Quartets"
       },
       {

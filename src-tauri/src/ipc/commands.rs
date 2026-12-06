@@ -521,16 +521,6 @@ pub async fn probe_global_hotkey(
 }
 
 #[tauri::command]
-pub async fn recheck_global_hotkeys(
-    hotkey_mgr: State<'_, GlobalHotkeyManager>,
-) -> Result<Vec<GlobalHotkeyEntryStatus>, String> {
-    let mgr = hotkey_mgr.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || mgr.recheck())
-        .await
-        .map_err(|e| format!("复检全局热键任务调度失败: {e}"))
-}
-
-#[tauri::command]
 pub fn get_app_config(state: State<'_, AppAudioState>) -> AppConfig {
     state.config_mgr.snapshot()
 }

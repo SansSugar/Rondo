@@ -111,9 +111,8 @@ const HOTKEY_LIST: Array<{ key: keyof HotkeyConfig; labelKey: TranslationKey }> 
   { key: "next", labelKey: "settings.ui.hotkeys.next" },
   { key: "volumeUp", labelKey: "settings.ui.hotkeys.volumeUp" },
   { key: "volumeDown", labelKey: "settings.ui.hotkeys.volumeDown" },
+  { key: "toggleMute", labelKey: "settings.ui.hotkeys.toggleMute" },
   { key: "abRepeat", labelKey: "settings.ui.hotkeys.abRepeat" },
-  { key: "toggleLibrary", labelKey: "settings.ui.hotkeys.toggleLibrary" },
-  { key: "toggleEq", labelKey: "settings.ui.hotkeys.toggleEq" },
 ];
 
 const GLOBAL_HOTKEY_LIST: Array<{ key: keyof GlobalHotkeyConfig; labelKey: TranslationKey }> = [
@@ -122,6 +121,9 @@ const GLOBAL_HOTKEY_LIST: Array<{ key: keyof GlobalHotkeyConfig; labelKey: Trans
   { key: "next", labelKey: "settings.ui.hotkeys.next" },
   { key: "volumeUp", labelKey: "settings.ui.hotkeys.volumeUp" },
   { key: "volumeDown", labelKey: "settings.ui.hotkeys.volumeDown" },
+  { key: "toggleMute", labelKey: "settings.ui.hotkeys.toggleMute" },
+  { key: "abRepeat", labelKey: "settings.ui.hotkeys.abRepeat" },
+  { key: "toggleLyric", labelKey: "settings.ui.hotkeys.toggleLyric" },
 ];
 
 type RecordingHotkeyTarget =
@@ -435,10 +437,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     setLyricLocked,
     setLyricAutoHideOnFullscreen,
     updateHotkey,
+    resetHotkeys,
     setGlobalHotkeysEnabled,
     updateGlobalHotkey,
+    resetGlobalHotkeys,
     refreshGlobalHotkeyStatus,
-    recheckGlobalHotkeys,
     applyGlobalHotkeyStatuses,
     resetAllSettings,
   } = useSettingsStore();
@@ -485,13 +488,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   );
 
   const [recordingTarget, setRecordingTarget] = useState<RecordingHotkeyTarget>(null);
-  const [recordingFeedback, setRecordingFeedback] = useState<{
-    scope: "window" | "global";
-    key: string;
-    message: string;
-  } | null>(null);
   const [liveModPreview, setLiveModPreview] = useState<string>("");
-  const [isRecheckingHotkeys, setIsRecheckingHotkeys] = useState(false);
   const [isSwitchingAudioOutput, setIsSwitchingAudioOutput] = useState(false);
 
   const recordingTargetRef = useRef(recordingTarget);
@@ -506,26 +503,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     [audioDevices]
   );
 
-  const conflictEntries = useMemo(() => {
-    if (!globalHotkeysEnabled) return [];
-    return GLOBAL_HOTKEY_LIST.flatMap((item) => {
-      const combo = (globalHotkeys[item.key] || "").trim();
-      if (!combo) return [];
-      const status = globalHotkeyStatuses.find((s) => s.action === item.key);
-      if (!status?.conflict) return [];
-      return [
-        {
-          key: item.key,
-          label: t(item.labelKey),
-          combo,
-          error: status.error
-            ? formatBackendMessage(status.error, "settings.ui.conflictDefaultTip")
-            : t("settings.ui.conflictDefaultTip"),
-        },
-      ];
-    });
-  }, [globalHotkeysEnabled, globalHotkeys, globalHotkeyStatuses, t, formatBackendMessage]);
-
   const handleSelectTab = useCallback((nextTab: SettingsTabId) => {
     sessionActiveSettingsTab = nextTab;
     const prevTab = activeTabRef.current;
@@ -533,7 +510,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     sessionSettingsScrollTop = 0;
     activeTabRef.current = nextTab;
     setRecordingTarget(null);
-    setRecordingFeedback(null);
     setLiveModPreview("");
     setActiveTab(nextTab);
   }, []);
@@ -550,7 +526,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       sessionSettingsScrollTop = 0;
       activeTabRef.current = launchIntent.tab;
       setRecordingTarget(null);
-      setRecordingFeedback(null);
       setLiveModPreview("");
       setActiveTab(launchIntent.tab);
     } else if (launchIntent.expandOnlineSearch) {
@@ -610,7 +585,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const isRecordingWindow = recordingTarget?.scope === "window";
   const isRecordingGlobal = recordingTarget?.scope === "global";
 
-  // 录制全局热键期间挂起后端 RegisterHotKey，避免已有热键拦截新键组合（保持当前状态显示，不覆盖冲突横幅）
+  // 录制全局热键期间挂起后端 RegisterHotKey，避免已有热键拦截新键组合
   useEffect(() => {
     if (!isRecordingGlobal) return;
     invoke("set_global_hotkeys_suspended", { suspended: true }).catch(() => {});
@@ -623,7 +598,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   useEffect(() => {
     if (!isRecordingWindow && !isRecordingGlobal) {
-      setRecordingFeedback(null);
       setLiveModPreview("");
       return;
     }
@@ -639,14 +613,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       e.stopImmediatePropagation();
 
       if (e.key === "Escape") {
-        setRecordingFeedback(null);
         setLiveModPreview("");
         setRecordingTarget(null);
         return;
       }
 
       if (e.key === "Backspace" || e.key === "Delete") {
-        setRecordingFeedback(null);
         setLiveModPreview("");
         if (target.scope === "global") {
           await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
@@ -663,11 +635,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
       if (e.metaKey) {
         setLiveModPreview("");
-        setRecordingFeedback({
-          scope: target.scope,
-          key: target.key,
-          message: t("settings.ui.errWinKeyUnsupported"),
-        });
+        toast.error(t("settings.ui.errWinKeyUnsupported"));
         return;
       }
 
@@ -687,11 +655,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       const combo = formatKeyboardEventToCombo(e);
       setLiveModPreview("");
       if (!combo) {
-        setRecordingFeedback({
-          scope: target.scope,
-          key: target.key,
-          message: t("settings.ui.errKeyUnsupported"),
-        });
+        toast.error(t("settings.ui.errKeyUnsupported"));
         return;
       }
 
@@ -703,35 +667,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             (currentHotkeys[item.key] || "").trim().toLowerCase() === combo.toLowerCase()
         );
         if (conflictItem) {
-          setRecordingFeedback({
-            scope: "window",
-            key: target.key,
-            message: t("settings.ui.errWindowDuplicate", { label: t(conflictItem.labelKey) }),
-          });
+          toast.error(t("settings.ui.errWindowDuplicate", { label: t(conflictItem.labelKey) }));
           return;
         }
-        setRecordingFeedback(null);
         updateHotkey(target.key, combo);
         setRecordingTarget(null);
         return;
       }
 
       if (!isValidGlobalHotkey(combo)) {
-        setRecordingFeedback({
-          scope: "global",
-          key: target.key,
-          message: t("settings.ui.errGlobalNeedModifier"),
-        });
+        toast.error(t("settings.ui.errGlobalNeedModifier"));
         return;
       }
 
       const reservedWarning = getReservedGlobalHotkeyWarning(combo);
       if (reservedWarning) {
-        setRecordingFeedback({
-          scope: "global",
-          key: target.key,
-          message: reservedWarning,
-        });
+        toast.error(reservedWarning);
         return;
       }
 
@@ -742,11 +693,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           (currentGlobalHotkeys[item.key] || "").trim().toLowerCase() === combo.toLowerCase()
       );
       if (conflictGlobal) {
-        setRecordingFeedback({
-          scope: "global",
-          key: target.key,
-          message: t("settings.ui.errGlobalDuplicate", { label: t(conflictGlobal.labelKey) }),
-        });
+        toast.error(t("settings.ui.errGlobalDuplicate", { label: t(conflictGlobal.labelKey) }));
         return;
       }
 
@@ -760,20 +707,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           return;
         }
         if (!probe.available || probe.conflict) {
-          setRecordingFeedback({
-            scope: "global",
-            key: target.key,
-            message: probe.reason
+          toast.error(
+            probe.reason
               ? formatBackendMessage(probe.reason)
-              : t("settings.ui.errGlobalOccupied", { combo }),
-          });
+              : t("settings.ui.errGlobalOccupied", { combo })
+          );
           return;
         }
       } catch {
         // 非 Tauri 环境回退至保存流程校验
       }
 
-      setRecordingFeedback(null);
       await invoke("set_global_hotkeys_suspended", { suspended: false }).catch(() => {});
       const statuses = await updateGlobalHotkey(target.key, combo);
       const entryStatus = statuses.find((s) => s.action === target.key);
@@ -807,23 +751,34 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     };
   }, [isRecordingWindow, isRecordingGlobal, updateHotkey, updateGlobalHotkey, applyGlobalHotkeyStatuses, t, formatBackendMessage]);
 
-  const handleRecheckGlobalHotkeys = async () => {
-    if (isRecheckingHotkeys) return;
-    setIsRecheckingHotkeys(true);
-    try {
-      const statuses = await recheckGlobalHotkeys();
-      const remaining = GLOBAL_HOTKEY_LIST.filter((item) => {
-        const combo = (globalHotkeys[item.key] || "").trim();
-        const st = statuses.find((s) => s.action === item.key);
-        return Boolean(combo && st?.conflict);
-      });
-      if (remaining.length === 0) {
-        toast.success(t("settings.ui.toastRecheckOk"));
-      } else {
-        toast.error(t("settings.ui.toastRecheckConflicts", { count: remaining.length }));
-      }
-    } finally {
-      setIsRecheckingHotkeys(false);
+  const handleResetWindowHotkeys = () => {
+    setRecordingTarget(null);
+    setLiveModPreview("");
+    resetHotkeys();
+    toast.info(t("settings.ui.toastWindowResetAll"));
+  };
+
+  const handleResetGlobalHotkeys = async () => {
+    setRecordingTarget(null);
+    setLiveModPreview("");
+    const statuses = await resetGlobalHotkeys();
+    if (!globalHotkeysEnabled) {
+      toast.info(t("settings.ui.toastGlobalResetAll"));
+      return;
+    }
+    const conflicts = GLOBAL_HOTKEY_LIST.filter((item) => {
+      const st = statuses.find((s) => s.action === item.key);
+      return Boolean(st?.conflict);
+    });
+    if (conflicts.length > 0) {
+      toast.error(
+        t("settings.ui.toastGlobalResetAllWithConflicts", {
+          count: conflicts.length,
+          labels: conflicts.map((c) => t(c.labelKey)).join(t("settings.ui.listSeparator")),
+        })
+      );
+    } else {
+      toast.info(t("settings.ui.toastGlobalResetAll"));
     }
   };
 
@@ -2166,13 +2121,36 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <div>
-                    <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                      {t("settings.ui.windowHotkeysHeading")}
-                    </h4>
-                    <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
-                      {t("settings.ui.windowHotkeysDesc")}
-                    </p>
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                        {t("settings.ui.windowHotkeysHeading")}
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-[#94A3B8] mt-0.5">
+                        {t("settings.ui.windowHotkeysDesc")}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleResetWindowHotkeys}
+                      className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
+                    >
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="text-slate-400 dark:text-[#94A3B8] group-hover:text-slate-700 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors"
+                      >
+                        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                        <path d="M3 3v5h5" />
+                      </svg>
+                      <span>{t("common.resetDefault")}</span>
+                    </button>
                   </div>
                   <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
                     {HOTKEY_LIST.map((item) => {
@@ -2180,63 +2158,46 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       const parts = rawKey.split("+").map((s) => s.trim()).filter(Boolean);
                       const isRecording =
                         recordingTarget?.scope === "window" && recordingTarget.key === item.key;
-                      const rowFeedback =
-                        isRecording &&
-                        recordingFeedback?.scope === "window" &&
-                        recordingFeedback.key === item.key
-                          ? recordingFeedback
-                          : null;
 
                       return (
                         <button
                           key={item.key}
                           type="button"
                           onClick={() => {
-                            setRecordingFeedback(null);
                             setLiveModPreview("");
                             setRecordingTarget(
                               isRecording ? null : { scope: "window", key: item.key }
                             );
                           }}
-                          className="quartz-hover-surface w-full min-h-[40px] px-4 py-2 flex flex-col justify-center text-xs text-left focus:outline-none"
+                          className="quartz-hover-surface w-full min-h-[40px] px-4 py-2 flex items-center justify-between gap-3 text-xs text-left focus:outline-none"
                         >
-                          <div className="relative z-10 w-full flex items-center justify-between gap-3">
-                            <span className="text-slate-700 dark:text-[#E2E8F0] font-medium select-none min-w-0 truncate">
-                              {t(item.labelKey)}
-                            </span>
+                          <span className="relative z-10 text-slate-700 dark:text-[#E2E8F0] font-medium select-none min-w-0 truncate">
+                            {t(item.labelKey)}
+                          </span>
 
-                            <div className="flex items-center gap-1.5 shrink-0 max-w-[65%] select-none">
-                              {isRecording ? (
-                                <span
-                                  style={rowFeedback ? undefined : { color: "var(--ambient-accent, #D97706)" }}
-                                  className={`text-[11px] font-medium truncate ${
-                                    rowFeedback ? "text-red-600 dark:text-red-400" : ""
-                                  }`}
-                                >
-                                  {liveModPreview
-                                    ? `${liveModPreview} + ...`
-                                    : t("settings.ui.recordWindowHint")}
-                                </span>
-                              ) : (
-                                parts.map((p, idx) => (
-                                  <React.Fragment key={idx}>
-                                    {idx > 0 && (
-                                      <span className="text-[11px] text-slate-400 dark:text-[#64748B] font-sans mx-0.5 select-none">
-                                        +
-                                      </span>
-                                    )}
-                                    {renderKeyCap(p)}
-                                  </React.Fragment>
-                                ))
-                              )}
-                            </div>
+                          <div className="relative z-10 flex items-center gap-1.5 shrink-0 max-w-[65%] select-none">
+                            {isRecording ? (
+                              <span
+                                style={{ color: "var(--ambient-accent, #D97706)" }}
+                                className="text-[11px] font-medium truncate"
+                              >
+                                {liveModPreview
+                                  ? `${liveModPreview} + ...`
+                                  : t("settings.ui.recordWindowHint")}
+                              </span>
+                            ) : (
+                              parts.map((p, idx) => (
+                                <React.Fragment key={idx}>
+                                  {idx > 0 && (
+                                    <span className="text-[11px] text-slate-400 dark:text-[#64748B] font-sans mx-0.5 select-none">
+                                      +
+                                    </span>
+                                  )}
+                                  {renderKeyCap(p)}
+                                </React.Fragment>
+                              ))
+                            )}
                           </div>
-
-                          {rowFeedback && (
-                            <div className="relative z-10 mt-1 text-[11px] font-medium text-red-600 dark:text-red-400 leading-tight">
-                              {rowFeedback.message}
-                            </div>
-                          )}
                         </button>
                       );
                     })}
@@ -2253,37 +2214,27 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         {t("settings.ui.globalHotkeysDesc")}
                       </p>
                     </div>
-                    {globalHotkeysEnabled && (
-                      <button
-                        type="button"
-                        onClick={handleRecheckGlobalHotkeys}
-                        disabled={isRecheckingHotkeys}
-                        className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
+                    <button
+                      type="button"
+                      onClick={handleResetGlobalHotkeys}
+                      className="group quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
+                    >
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="text-slate-400 dark:text-[#94A3B8] group-hover:text-slate-700 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors"
                       >
-                        <svg
-                          width="12"
-                          height="12"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.1"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          style={isRecheckingHotkeys ? { color: "var(--ambient-accent, #D97706)" } : undefined}
-                          className={
-                            isRecheckingHotkeys
-                              ? "animate-spin shrink-0"
-                              : "text-slate-400 dark:text-[#94A3B8] group-hover:text-slate-700 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors"
-                          }
-                        >
-                          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                          <path d="M3 3v5h5" />
-                          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                          <path d="M16 21h5v-5" />
-                        </svg>
-                        <span>{t("settings.ui.recheckBtn")}</span>
-                      </button>
-                    )}
+                        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                        <path d="M3 3v5h5" />
+                      </svg>
+                      <span>{t("common.resetDefault")}</span>
+                    </button>
                   </div>
 
                   <div className="quartz-card overflow-hidden divide-y divide-slate-900/[0.07] dark:divide-white/[0.08]">
@@ -2296,7 +2247,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           checked={globalHotkeysEnabled}
                           onChange={async (next) => {
                             setRecordingTarget(null);
-                            setRecordingFeedback(null);
                             setLiveModPreview("");
                             const statuses = await setGlobalHotkeysEnabled(next);
                             if (next) {
@@ -2323,70 +2273,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       </div>
                     </div>
 
-                    <AnimatePresence initial={false}>
-                      {conflictEntries.length > 0 && (
-                        <motion.div
-                          key="global-hotkey-conflict-banner"
-                          initial={{ height: 0, opacity: 0 }}
-                          animate={{ height: "auto", opacity: 1 }}
-                          exit={{ height: 0, opacity: 0 }}
-                          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                          className="overflow-hidden"
-                        >
-                          <div className="px-4 py-2.5 bg-red-500/[0.07] dark:bg-red-500/[0.12] flex items-center justify-between gap-3 text-xs">
-                            <div className="flex items-start gap-2 min-w-0">
-                              <svg
-                                width="14"
-                                height="14"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2.0"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                className="text-red-600 dark:text-red-400 shrink-0 mt-0.5"
-                              >
-                                <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-                                <line x1="12" y1="9" x2="12" y2="13" />
-                                <line x1="12" y1="17" x2="12.01" y2="17" />
-                              </svg>
-                              <div className="flex flex-col min-w-0">
-                                <span className="font-semibold text-red-700 dark:text-red-300 leading-snug">
-                                  {t("settings.ui.conflictBannerTitle", { count: conflictEntries.length })}
-                                </span>
-                                <span className="text-[11px] text-red-600/90 dark:text-red-300/85 truncate leading-tight mt-0.5">
-                                  {conflictEntries.map((c) => `${c.label} (${c.combo})`).join(" · ")}
-                                </span>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={handleRecheckGlobalHotkeys}
-                              disabled={isRecheckingHotkeys}
-                              className="quartz-btn quartz-btn-sm quartz-btn-secondary shrink-0 whitespace-nowrap"
-                            >
-                              <span>
-                                {isRecheckingHotkeys
-                                  ? t("settings.ui.recheckingBtn")
-                                  : t("settings.ui.recheckBtn")}
-                              </span>
-                            </button>
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
                     {GLOBAL_HOTKEY_LIST.map((item) => {
                       const rawKey = globalHotkeys[item.key] || "";
                       const parts = rawKey.split("+").map((s) => s.trim()).filter(Boolean);
                       const isRecording =
                         recordingTarget?.scope === "global" && recordingTarget.key === item.key;
-                      const rowFeedback =
-                        isRecording &&
-                        recordingFeedback?.scope === "global" &&
-                        recordingFeedback.key === item.key
-                          ? recordingFeedback
-                          : null;
                       const entryStatus = globalHotkeyStatuses.find(
                         (s) => s.action === item.key
                       );
@@ -2407,88 +2298,72 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           key={item.key}
                           type="button"
                           onClick={() => {
-                            setRecordingFeedback(null);
                             setLiveModPreview("");
                             setRecordingTarget(
                               isRecording ? null : { scope: "global", key: item.key }
                             );
                           }}
-                          className={`quartz-hover-surface w-full min-h-[40px] px-4 py-2 flex flex-col justify-center text-xs text-left focus:outline-none ${
+                          className={`quartz-hover-surface w-full min-h-[40px] px-4 py-2 flex items-center justify-between gap-3 text-xs text-left focus:outline-none ${
                             globalHotkeysEnabled ? "" : "opacity-60"
                           }`}
                         >
-                          <div className="relative z-10 w-full flex items-center justify-between gap-3">
-                            <span className="text-slate-700 dark:text-[#E2E8F0] font-medium select-none min-w-0 truncate">
-                              {t(item.labelKey)}
-                            </span>
+                          <span className="relative z-10 text-slate-700 dark:text-[#E2E8F0] font-medium select-none min-w-0 truncate">
+                            {t(item.labelKey)}
+                          </span>
 
-                            <div className="flex items-center gap-2 shrink-0 max-w-[68%] select-none">
-                              {hasConflict && !isRecording && (
-                                <QuartzTooltip
-                                  content={localizedEntryError}
-                                  placement="top"
-                                >
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-semibold bg-red-500/10 dark:bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/20 dark:border-red-500/25 whitespace-nowrap">
-                                    <svg
-                                      width="10.5"
-                                      height="10.5"
-                                      viewBox="0 0 24 24"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="2.2"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                    >
-                                      <circle cx="12" cy="12" r="10" />
-                                      <line x1="12" y1="8" x2="12" y2="12" />
-                                      <line x1="12" y1="16" x2="12.01" y2="16" />
-                                    </svg>
-                                    <span>{conflictBadgeText}</span>
-                                  </span>
-                                </QuartzTooltip>
-                              )}
-                              {isRecording ? (
-                                <span
-                                  style={rowFeedback ? undefined : { color: "var(--ambient-accent, #D97706)" }}
-                                  className={`text-[11px] font-medium truncate ${
-                                    rowFeedback ? "text-red-600 dark:text-red-400" : ""
-                                  }`}
-                                >
-                                  {liveModPreview
-                                    ? `${liveModPreview} + ...`
-                                    : t("settings.ui.recordGlobalHint")}
+                          <div className="relative z-10 flex items-center gap-2 shrink-0 max-w-[68%] select-none">
+                            {hasConflict && !isRecording && (
+                              <QuartzTooltip
+                                content={localizedEntryError}
+                                placement="top"
+                              >
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-semibold bg-red-500/10 dark:bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/20 dark:border-red-500/25 whitespace-nowrap">
+                                  <svg
+                                    width="10.5"
+                                    height="10.5"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <circle cx="12" cy="12" r="10" />
+                                    <line x1="12" y1="8" x2="12" y2="12" />
+                                    <line x1="12" y1="16" x2="12.01" y2="16" />
+                                  </svg>
+                                  <span>{conflictBadgeText}</span>
                                 </span>
-                              ) : parts.length === 0 ? (
-                                <span className="text-[11px] text-slate-400 dark:text-[#64748B] font-normal">
-                                  {t("settings.ui.unbound")}
-                                </span>
-                              ) : (
-                                <div className="flex items-center gap-1.5">
-                                  {parts.map((p, idx) => (
-                                    <React.Fragment key={idx}>
-                                      {idx > 0 && (
-                                        <span className="text-[11px] text-slate-400 dark:text-[#64748B] font-sans mx-0.5 select-none">
-                                          +
-                                        </span>
-                                      )}
-                                      {renderKeyCap(p)}
-                                    </React.Fragment>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
+                              </QuartzTooltip>
+                            )}
+                            {isRecording ? (
+                              <span
+                                style={{ color: "var(--ambient-accent, #D97706)" }}
+                                className="text-[11px] font-medium truncate"
+                              >
+                                {liveModPreview
+                                  ? `${liveModPreview} + ...`
+                                  : t("settings.ui.recordGlobalHint")}
+                              </span>
+                            ) : parts.length === 0 ? (
+                              <span className="text-[11px] text-slate-400 dark:text-[#64748B] font-normal">
+                                {t("settings.ui.unbound")}
+                              </span>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                {parts.map((p, idx) => (
+                                  <React.Fragment key={idx}>
+                                    {idx > 0 && (
+                                      <span className="text-[11px] text-slate-400 dark:text-[#64748B] font-sans mx-0.5 select-none">
+                                        +
+                                      </span>
+                                    )}
+                                    {renderKeyCap(p)}
+                                  </React.Fragment>
+                                ))}
+                              </div>
+                            )}
                           </div>
-
-                          {rowFeedback && (
-                            <div className="relative z-10 mt-1 text-[11px] font-medium text-red-600 dark:text-red-400 leading-tight">
-                              {rowFeedback.message}
-                            </div>
-                          )}
-                          {!rowFeedback && hasConflict && !isRecording && entryStatus?.error && (
-                            <div className="relative z-10 mt-1 text-[11px] text-red-600/90 dark:text-red-400/90 leading-tight">
-                              {localizedEntryError}
-                            </div>
-                          )}
                         </button>
                       );
                     })}

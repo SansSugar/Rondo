@@ -25,18 +25,22 @@ pub struct GlobalHotkeyProbeResult {
     pub reason: Option<String>,
 }
 
-/// 将标准按键组合字符串（如 `"Ctrl + Alt + Space"`）解析为 Win32 `(modifiers_bits, vk)`。
+const MOD_ALT_BIT: u32 = 0x0001;
+const MOD_CTRL_BIT: u32 = 0x0002;
+const MOD_SHIFT_BIT: u32 = 0x0004;
+const MOD_NOREPEAT_BIT: u32 = 0x4000;
+
 /// 当主键为非功能键/非媒体键时，强制要求至少包含 `Ctrl`、`Alt` 或 `Shift` 修饰键。
 pub fn parse_hotkey_combo(combo: &str) -> Result<(u32, u32), String> {
+    parse_hotkey_combo_with_repeat(combo, false)
+}
+
+/// 音量类动作需允许长按连续触发，因此按 `allow_repeat` 决定是否省略 `MOD_NOREPEAT`。
+pub fn parse_hotkey_combo_with_repeat(combo: &str, allow_repeat: bool) -> Result<(u32, u32), String> {
     let trimmed = combo.trim();
     if trimmed.is_empty() {
         return Err(format_i18n("hotkeyEmpty"));
     }
-
-    const MOD_ALT_BIT: u32 = 0x0001;
-    const MOD_CTRL_BIT: u32 = 0x0002;
-    const MOD_SHIFT_BIT: u32 = 0x0004;
-    const MOD_NOREPEAT_BIT: u32 = 0x4000;
 
     let mut mods: u32 = 0;
     let mut main_key: Option<&str> = None;
@@ -66,7 +70,12 @@ pub fn parse_hotkey_combo(combo: &str) -> Result<(u32, u32), String> {
         return Err(format_i18n("hotkeyNeedModifier"));
     }
 
-    Ok((mods | MOD_NOREPEAT_BIT, vk))
+    let final_mods = if allow_repeat {
+        mods
+    } else {
+        mods | MOD_NOREPEAT_BIT
+    };
+    Ok((final_mods, vk))
 }
 
 fn parse_main_key_vk(key: &str) -> Result<(u32, bool), String> {
@@ -104,13 +113,16 @@ fn parse_main_key_vk(key: &str) -> Result<(u32, bool), String> {
     }
 }
 
-fn build_action_entries(config: &GlobalHotkeyConfig) -> [(&'static str, i32, &str); 5] {
+fn build_action_entries(config: &GlobalHotkeyConfig) -> [(&'static str, i32, &str, bool); 8] {
     [
-        ("playPause", 1, config.play_pause.as_str()),
-        ("previous", 2, config.previous.as_str()),
-        ("next", 3, config.next.as_str()),
-        ("volumeUp", 4, config.volume_up.as_str()),
-        ("volumeDown", 5, config.volume_down.as_str()),
+        ("playPause", 1, config.play_pause.as_str(), false),
+        ("previous", 2, config.previous.as_str(), false),
+        ("next", 3, config.next.as_str(), false),
+        ("volumeUp", 4, config.volume_up.as_str(), true),
+        ("volumeDown", 5, config.volume_down.as_str(), true),
+        ("toggleMute", 6, config.toggle_mute.as_str(), false),
+        ("abRepeat", 7, config.ab_repeat.as_str(), false),
+        ("toggleLyric", 8, config.toggle_lyric.as_str(), false),
     ]
 }
 
@@ -293,24 +305,6 @@ mod imp {
                 .unwrap_or_else(|_| self.status())
         }
 
-        pub fn recheck(&self) -> Vec<GlobalHotkeyEntryStatus> {
-            let tid = self.thread_id.load(Ordering::Acquire);
-            if tid == 0 {
-                return self.status();
-            }
-            let (ack_tx, ack_rx) = mpsc::channel();
-            {
-                let mut st = self.shared.lock();
-                st.pending_acks.push(ack_tx);
-            }
-            unsafe {
-                let _ = PostThreadMessageW(tid, WM_APP_SYNC, WPARAM(0), LPARAM(0));
-            }
-            ack_rx
-                .recv_timeout(std::time::Duration::from_millis(800))
-                .unwrap_or_else(|_| self.status())
-        }
-
         pub fn probe(&self, combo: &str) -> GlobalHotkeyProbeResult {
             let trimmed = combo.trim().to_string();
             if let Err(err) = parse_hotkey_combo(&trimmed) {
@@ -394,12 +388,15 @@ mod imp {
             3 => Some("next"),
             4 => Some("volumeUp"),
             5 => Some("volumeDown"),
+            6 => Some("toggleMute"),
+            7 => Some("abRepeat"),
+            8 => Some("toggleLyric"),
             _ => None,
         }
     }
 
     fn unregister_all() {
-        for id in 1..=5 {
+        for id in 1..=8 {
             unsafe {
                 let _ = UnregisterHotKey(None, id);
             }
@@ -413,8 +410,9 @@ mod imp {
         let trimmed = combo.trim();
         match parse_hotkey_combo(trimmed) {
             Ok((mods, vk)) => {
-                // Rondo 自身当前已注册的组合键直接视为可用，避免未挂起探测产生自冲突误报
-                if active_combos.contains(&(mods, vk)) {
+                // 剥离 MOD_NOREPEAT 再比对，确保允许连发的音量热键与普通热键按同一键位判重
+                let canonical = (mods & !MOD_NOREPEAT_BIT, vk);
+                if active_combos.contains(&canonical) {
                     return GlobalHotkeyProbeResult {
                         combo: trimmed.to_string(),
                         available: true,
@@ -467,7 +465,7 @@ mod imp {
         let mut seen_combos: HashMap<(u32, u32), &str> = HashMap::new();
         let mut active_combos: HashSet<(u32, u32)> = HashSet::new();
 
-        for (action, id, combo) in entries {
+        for (action, id, combo, allow_repeat) in entries {
             let trimmed = combo.trim();
             if !active || trimmed.is_empty() {
                 results.push(GlobalHotkeyEntryStatus {
@@ -480,9 +478,10 @@ mod imp {
                 continue;
             }
 
-            match parse_hotkey_combo(trimmed) {
+            match parse_hotkey_combo_with_repeat(trimmed, allow_repeat) {
                 Ok((mods, vk)) => {
-                    if let Some(prev_action) = seen_combos.get(&(mods, vk)) {
+                    let canonical = (mods & !MOD_NOREPEAT_BIT, vk);
+                    if let Some(prev_action) = seen_combos.get(&canonical) {
                         results.push(GlobalHotkeyEntryStatus {
                             action: action.to_string(),
                             combo: trimmed.to_string(),
@@ -492,12 +491,12 @@ mod imp {
                         });
                         continue;
                     }
-                    seen_combos.insert((mods, vk), action);
+                    seen_combos.insert(canonical, action);
 
                     let res = unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods), vk) };
                     match res {
                         Ok(()) => {
-                            active_combos.insert((mods, vk));
+                            active_combos.insert(canonical);
                             results.push(GlobalHotkeyEntryStatus {
                                 action: action.to_string(),
                                 combo: trimmed.to_string(),
@@ -547,7 +546,7 @@ mod imp {
         pub fn new(_app: AppHandle, _enabled: bool, config: GlobalHotkeyConfig) -> Self {
             let statuses = build_action_entries(&config)
                 .into_iter()
-                .map(|(action, _, combo)| GlobalHotkeyEntryStatus {
+                .map(|(action, _, combo, _)| GlobalHotkeyEntryStatus {
                     action: action.to_string(),
                     combo: combo.trim().to_string(),
                     registered: false,
@@ -563,7 +562,7 @@ mod imp {
         pub fn sync(&self, _enabled: bool, config: GlobalHotkeyConfig) -> Vec<GlobalHotkeyEntryStatus> {
             let next: Vec<_> = build_action_entries(&config)
                 .into_iter()
-                .map(|(action, _, combo)| GlobalHotkeyEntryStatus {
+                .map(|(action, _, combo, _)| GlobalHotkeyEntryStatus {
                     action: action.to_string(),
                     combo: combo.trim().to_string(),
                     registered: false,
@@ -573,10 +572,6 @@ mod imp {
                 .collect();
             *self.statuses.lock() = next.clone();
             next
-        }
-
-        pub fn recheck(&self) -> Vec<GlobalHotkeyEntryStatus> {
-            self.status()
         }
 
         pub fn probe(&self, combo: &str) -> GlobalHotkeyProbeResult {
@@ -623,6 +618,7 @@ mod tests {
         assert_eq!(parse_hotkey_combo("F8"), Ok((0x4000, 0x77)));
         assert_eq!(parse_hotkey_combo("MediaPlayPause"), Ok((0x4000, 0xB3)));
         assert_eq!(parse_hotkey_combo("Ctrl + Shift + A"), Ok((0x4006, 0x41)));
+        assert_eq!(parse_hotkey_combo_with_repeat("Ctrl + Alt + E", true), Ok((0x0003, 0x45)));
     }
 
     #[test]

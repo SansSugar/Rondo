@@ -34,9 +34,8 @@ export interface HotkeyConfig {
   next: string;
   volumeUp: string;
   volumeDown: string;
+  toggleMute: string;
   abRepeat: string;
-  toggleLibrary: string;
-  toggleEq: string;
 }
 
 /** Windows 系统原生全局热键绑定表（空字符串表示禁用该项）。 */
@@ -46,6 +45,9 @@ export interface GlobalHotkeyConfig {
   next: string;
   volumeUp: string;
   volumeDown: string;
+  toggleMute: string;
+  abRepeat: string;
+  toggleLyric: string;
 }
 
 /** 单项系统全局热键注册状态。 */
