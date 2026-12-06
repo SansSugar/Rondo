@@ -1,0 +1,582 @@
+/* Quartz 设计系统公共类：置于 @layer components 中以允许 Tailwind utility 覆盖尺寸、圆角与定位 */
+@layer components {
+  .quartz-divider {
+    height: 1px;
+    background: rgba(15, 23, 42, 0.08);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  /* L2 分组容器卡片 */
+  .quartz-card {
+    background: rgba(255, 255, 255, 0.90);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    border-radius: 14px;
+    box-shadow:
+      0 1px 3px rgba(15, 23, 42, 0.04),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  /* L1 内凹槽位容器 */
+  .quartz-well {
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    border-radius: 12px;
+    box-shadow:
+      inset 0 1px 2.5px rgba(15, 23, 42, 0.035),
+      0 1px 0 rgba(255, 255, 255, 0.95);
+  }
+
+  /* L1 分段控制器外槽 */
+  .quartz-segmented-track {
+    background: rgba(15, 23, 42, 0.042);
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow:
+      inset 0 1px 2px rgba(15, 23, 42, 0.035),
+      0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  /* L3 浮起选中态块（侧栏、过滤项、分段器滑块） */
+  .quartz-active-tile {
+    background: #FFFFFF;
+    border: 1px solid rgba(15, 23, 42, 0.13);
+    box-shadow:
+      0 1.5px 3.5px rgba(15, 23, 42, 0.07),
+      0 1px 1px rgba(15, 23, 42, 0.03),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-input {
+    background: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid rgba(15, 23, 42, 0.13);
+    box-shadow:
+      0 1px 2.5px rgba(15, 23, 42, 0.045),
+      inset 0 1px 0 #FFFFFF;
+    transition: border-color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                box-shadow 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .quartz-input::placeholder {
+    color: #94A3B8;
+  }
+
+  .quartz-input:hover:not(:disabled):not(:focus) {
+    border-color: rgba(15, 23, 42, 0.20);
+  }
+
+  .quartz-input:focus {
+    border-color: rgba(15, 23, 42, 0.36);
+    box-shadow:
+      0 0 0 2.5px rgba(15, 23, 42, 0.055),
+      inset 0 1px 0 #FFFFFF;
+    outline: none;
+  }
+
+  .quartz-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    flex-shrink: 0;
+    transition: background-color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                border-color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                box-shadow 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                transform 120ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .quartz-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .quartz-btn:disabled {
+    pointer-events: none;
+    transform: none;
+  }
+
+  .quartz-btn-sm {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 11px;
+    gap: 5px;
+  }
+
+  .quartz-btn-capsule {
+    border-radius: 9999px;
+  }
+
+  /* 主 CTA 按钮 */
+  .quartz-btn-primary {
+    background: #FFFFFF;
+    color: #0F172A;
+    font-weight: 600;
+    border: 1px solid rgba(15, 23, 42, 0.16);
+    box-shadow:
+      0 0 0 2px rgba(15, 23, 42, 0.035),
+      0 2px 5px -1px rgba(15, 23, 42, 0.075),
+      0 1px 1.5px rgba(15, 23, 42, 0.03),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-btn-primary:hover:not(:disabled) {
+    background: #FFFFFF;
+    border-color: rgba(15, 23, 42, 0.26);
+    box-shadow:
+      0 0 0 2.5px rgba(15, 23, 42, 0.055),
+      0 3px 8px -1px rgba(15, 23, 42, 0.10),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-btn-primary:active:not(:disabled) {
+    background: #F1F5F9;
+  }
+
+  .quartz-btn-primary:disabled {
+    background: rgba(255, 255, 255, 0.88);
+    border-color: rgba(15, 23, 42, 0.10);
+    color: rgba(148, 163, 184, 0.85);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+    opacity: 1;
+  }
+
+  /* 常规次操作按钮 */
+  .quartz-btn-secondary {
+    background: rgba(255, 255, 255, 0.92);
+    color: #334155;
+    font-weight: 500;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-btn-secondary:hover:not(:disabled) {
+    background: #FFFFFF;
+    color: #0F172A;
+    border-color: rgba(15, 23, 42, 0.20);
+    box-shadow:
+      0 2px 5px -1px rgba(15, 23, 42, 0.075),
+      0 1px 2px rgba(15, 23, 42, 0.035),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-btn-secondary:active:not(:disabled) {
+    background: #F1F5F9;
+  }
+
+  /* 下拉选择器触发器：保留物理按压缩放手感，抑制点击瞬间背景发灰暗闪 */
+  .quartz-select-trigger:active:not(:disabled) {
+    background: #FFFFFF;
+    box-shadow:
+      0 1px 1.5px rgba(15, 23, 42, 0.045),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-select-trigger[aria-expanded="true"]:not(:disabled) {
+    background: #FFFFFF;
+    color: #0F172A;
+    border-color: rgba(15, 23, 42, 0.22);
+    box-shadow:
+      0 2px 5px -1px rgba(15, 23, 42, 0.075),
+      0 1px 2px rgba(15, 23, 42, 0.035),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-btn-secondary:disabled {
+    background: rgba(255, 255, 255, 0.78);
+    border-color: rgba(15, 23, 42, 0.09);
+    color: rgba(148, 163, 184, 0.85);
+    box-shadow: none;
+    opacity: 1;
+  }
+
+  /* 视觉退让态按钮（如二级抽屉展开时主栏背景按钮） */
+  .quartz-btn-receded {
+    background: rgba(255, 255, 255, 0.78);
+    color: #94A3B8;
+    font-weight: 500;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow: none;
+  }
+
+  .quartz-btn-receded:hover:not(:disabled) {
+    background: #FFFFFF;
+    color: #475569;
+    border-color: rgba(15, 23, 42, 0.16);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  .quartz-btn-receded:active:not(:disabled) {
+    background: #F1F5F9;
+  }
+
+  .quartz-btn-receded:disabled {
+    opacity: 0.55;
+  }
+
+  /* 行内次级危险按钮：常态白底，Hover 转红 */
+  .quartz-btn-danger-subtle {
+    background: rgba(255, 255, 255, 0.92);
+    color: #475569;
+    font-weight: 500;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-btn-danger-subtle:hover:not(:disabled) {
+    background: rgba(254, 242, 242, 0.96);
+    color: #DC2626;
+    border-color: rgba(220, 38, 38, 0.28);
+    box-shadow:
+      0 2px 5px -1px rgba(220, 38, 38, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  .quartz-btn-danger-subtle:active:not(:disabled) {
+    background: rgba(254, 226, 226, 0.95);
+  }
+
+  .quartz-btn-danger-subtle:disabled {
+    background: rgba(255, 255, 255, 0.78);
+    border-color: rgba(15, 23, 42, 0.09);
+    color: rgba(148, 163, 184, 0.85);
+    box-shadow: none;
+    opacity: 1;
+  }
+
+  .quartz-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.045);
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+
+  .quartz-empty-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(15, 23, 42, 0.11);
+    color: #94A3B8;
+    box-shadow:
+      0 1.5px 3px rgba(15, 23, 42, 0.045),
+      inset 0 1px 0 #FFFFFF;
+  }
+
+  .quartz-kbd {
+    width: 48px;
+    height: 24px;
+    border-radius: 6px;
+    background: #FFFFFF;
+    border: 1px solid rgba(15, 23, 42, 0.13);
+    box-shadow:
+      0 1.5px 0 rgba(15, 23, 42, 0.06),
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      inset 0 1px 0 #FFFFFF;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: #334155;
+    user-select: none;
+    flex-shrink: 0;
+  }
+
+  /* GPU 合成悬浮表面：本体保持透明，由 ::before 持有目标底色并以 32-bit 浮点 opacity 过渡，
+     避免 Chromium 8-bit 预乘 Alpha 低透明度量化色偏与首尾帧 PaintChunk 增删闪烁 */
+  .quartz-hover-surface {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .quartz-hover-surface::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background-color: var(--hover-surface-bg, rgba(15, 23, 42, 0.042));
+    opacity: 0;
+    pointer-events: none;
+    z-index: 0;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+    transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                background-color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+                box-shadow 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .quartz-hover-surface:hover::before {
+    opacity: 1;
+  }
+
+  .quartz-hover-surface.quartz-hover-subtle {
+    --hover-surface-bg: rgba(15, 23, 42, 0.06);
+  }
+
+  .quartz-hover-surface.quartz-hover-danger {
+    --hover-surface-bg: rgba(220, 38, 38, 0.075);
+  }
+
+  .quartz-hover-surface.quartz-hover-danger::before {
+    box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.14);
+  }
+
+  .quartz-hover-surface[data-hover-disabled="true"]::before {
+    opacity: 0 !important;
+  }
+
+  .quartz-hover-surface[data-context-active="true"]:not([data-hover-disabled="true"])::before {
+    opacity: 1 !important;
+    background-color: var(--hover-surface-active-bg, rgba(15, 23, 42, 0.09));
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08) !important;
+  }
+
+  /* 午夜石英暗瓷（Dark Mode）：保持相同 L0~L3 海拔层级与 B0~B4 边线对比度 */
+  :root[data-theme="dark"] .quartz-divider {
+    background: rgba(255, 255, 255, 0.08);
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+  }
+
+  :root[data-theme="dark"] .quartz-card {
+    background: rgba(22, 29, 43, 0.74);
+    border-color: rgba(255, 255, 255, 0.10);
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, 0.28),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  :root[data-theme="dark"] .quartz-well {
+    background: rgba(9, 13, 22, 0.56);
+    border-color: rgba(255, 255, 255, 0.09);
+    box-shadow:
+      inset 0 1px 3px rgba(0, 0, 0, 0.35),
+      0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  :root[data-theme="dark"] .quartz-segmented-track {
+    background: rgba(255, 255, 255, 0.055);
+    border-color: rgba(255, 255, 255, 0.09);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.30),
+      0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  :root[data-theme="dark"] .quartz-active-tile {
+    background: rgba(36, 46, 66, 0.92);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, 0.36),
+      0 1px 1px rgba(0, 0, 0, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  :root[data-theme="dark"] .quartz-input {
+    background: rgba(15, 21, 33, 0.85);
+    color: #F1F5F9;
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.28),
+      0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  :root[data-theme="dark"] .quartz-input::placeholder {
+    color: #64748B;
+  }
+
+  :root[data-theme="dark"] .quartz-input:hover:not(:disabled):not(:focus) {
+    border-color: rgba(255, 255, 255, 0.22);
+  }
+
+  :root[data-theme="dark"] .quartz-input:focus {
+    border-color: rgba(255, 255, 255, 0.36);
+    box-shadow:
+      0 0 0 2.5px rgba(255, 255, 255, 0.07),
+      inset 0 1px 2px rgba(0, 0, 0, 0.24);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-primary {
+    background: rgba(45, 56, 78, 0.95);
+    color: #F8FAFC;
+    border-color: rgba(255, 255, 255, 0.20);
+    box-shadow:
+      0 0 0 2px rgba(255, 255, 255, 0.04),
+      0 2px 6px -1px rgba(0, 0, 0, 0.38),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-primary:hover:not(:disabled) {
+    background: rgba(56, 69, 95, 0.98);
+    border-color: rgba(255, 255, 255, 0.30);
+    box-shadow:
+      0 0 0 2.5px rgba(255, 255, 255, 0.07),
+      0 4px 10px -1px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-primary:active:not(:disabled) {
+    background: rgba(34, 43, 61, 0.98);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-primary:disabled {
+    background: rgba(30, 39, 56, 0.55);
+    border-color: rgba(255, 255, 255, 0.07);
+    color: rgba(148, 163, 184, 0.45);
+    box-shadow: none;
+  }
+
+  :root[data-theme="dark"] .quartz-btn-secondary {
+    background: rgba(32, 41, 59, 0.85);
+    color: #CBD5E1;
+    border-color: rgba(255, 255, 255, 0.11);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.26),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-secondary:hover:not(:disabled) {
+    background: rgba(42, 53, 75, 0.95);
+    color: #F8FAFC;
+    border-color: rgba(255, 255, 255, 0.20);
+    box-shadow:
+      0 2px 6px -1px rgba(0, 0, 0, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-secondary:active:not(:disabled) {
+    background: rgba(26, 34, 50, 0.96);
+  }
+
+  :root[data-theme="dark"] .quartz-select-trigger:active:not(:disabled) {
+    background: rgba(42, 53, 75, 0.95);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="dark"] .quartz-select-trigger[aria-expanded="true"]:not(:disabled) {
+    background: rgba(42, 53, 75, 0.96);
+    color: #F8FAFC;
+    border-color: rgba(255, 255, 255, 0.22);
+    box-shadow:
+      0 2px 6px -1px rgba(0, 0, 0, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-secondary:disabled {
+    background: rgba(24, 31, 46, 0.55);
+    border-color: rgba(255, 255, 255, 0.06);
+    color: rgba(148, 163, 184, 0.42);
+    box-shadow: none;
+  }
+
+  :root[data-theme="dark"] .quartz-btn-receded {
+    background: rgba(22, 29, 43, 0.60);
+    color: #64748B;
+    border-color: rgba(255, 255, 255, 0.07);
+    box-shadow: none;
+  }
+
+  :root[data-theme="dark"] .quartz-btn-receded:hover:not(:disabled) {
+    background: rgba(35, 45, 65, 0.88);
+    color: #CBD5E1;
+    border-color: rgba(255, 255, 255, 0.15);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-receded:active:not(:disabled) {
+    background: rgba(24, 31, 46, 0.95);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-danger-subtle {
+    background: rgba(32, 41, 59, 0.85);
+    color: #CBD5E1;
+    border-color: rgba(255, 255, 255, 0.11);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.26),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-danger-subtle:hover:not(:disabled) {
+    background: rgba(127, 29, 29, 0.36);
+    color: #FCA5A5;
+    border-color: rgba(248, 113, 113, 0.38);
+    box-shadow:
+      0 2px 6px -1px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-danger-subtle:active:not(:disabled) {
+    background: rgba(127, 29, 29, 0.52);
+  }
+
+  :root[data-theme="dark"] .quartz-btn-danger-subtle:disabled {
+    background: rgba(24, 31, 46, 0.55);
+    border-color: rgba(255, 255, 255, 0.06);
+    color: rgba(148, 163, 184, 0.42);
+    box-shadow: none;
+  }
+
+  :root[data-theme="dark"] .quartz-badge {
+    background: rgba(255, 255, 255, 0.075);
+    border-color: rgba(255, 255, 255, 0.11);
+  }
+
+  :root[data-theme="dark"] .quartz-empty-icon {
+    background: rgba(28, 37, 54, 0.80);
+    border-color: rgba(255, 255, 255, 0.11);
+    color: #64748B;
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, 0.26),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="dark"] .quartz-kbd {
+    background: rgba(30, 39, 57, 0.94);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow:
+      0 1.5px 0 rgba(0, 0, 0, 0.42),
+      0 1px 2px rgba(0, 0, 0, 0.28),
+      inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    color: #E2E8F0;
+  }
+
+  :root[data-theme="dark"] .quartz-hover-surface {
+    --hover-surface-bg: rgba(255, 255, 255, 0.055);
+    --hover-surface-active-bg: rgba(255, 255, 255, 0.10);
+  }
+
+  :root[data-theme="dark"] .quartz-hover-surface.quartz-hover-subtle {
+    --hover-surface-bg: rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="dark"] .quartz-hover-surface.quartz-hover-danger {
+    --hover-surface-bg: rgba(248, 113, 113, 0.14);
+  }
+
+  :root[data-theme="dark"] .quartz-hover-surface.quartz-hover-danger::before {
+    box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.24);
+  }
+
+  :root[data-theme="dark"] .quartz-hover-surface[data-context-active="true"]:not([data-hover-disabled="true"])::before {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11) !important;
+  }
+}

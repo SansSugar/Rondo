@@ -1,0 +1,193 @@
+:root[data-theme="dark"] .quartz-playing-row {
+  background-color: hsla(var(--ambient-hue, 38), calc(38% * var(--ambient-sat, 1)), 22%, 0.52);
+}
+
+:root[data-theme="dark"] .quartz-playing-row:hover {
+  background-color: hsla(var(--ambient-hue, 38), calc(42% * var(--ambient-sat, 1)), 26%, 0.62);
+}
+
+:root[data-theme="dark"] .quartz-playing-row[data-context-active="true"] {
+  background-color: hsla(var(--ambient-hue, 38), calc(46% * var(--ambient-sat, 1)), 28%, 0.78) !important;
+  box-shadow: inset 0 0 0 1px hsla(var(--ambient-hue, 38), calc(50% * var(--ambient-sat, 1)), 52%, 0.42) !important;
+}
+
+/* 正在播放曲目行：脱离通用灰色 ::before，改由 --ambient-hue 同色系驱动常态、悬停与右键激活态 */
+.quartz-playing-row {
+  background-color: hsla(var(--ambient-hue, 38), calc(38% * var(--ambient-sat, 1)), 93.5%, 0.65);
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: background-color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+              box-shadow 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.quartz-playing-row:hover {
+  background-color: hsla(var(--ambient-hue, 38), calc(40% * var(--ambient-sat, 1)), 92%, 0.72);
+}
+
+.quartz-playing-row[data-context-active="true"] {
+  background-color: hsla(var(--ambient-hue, 38), calc(45% * var(--ambient-sat, 1)), 89%, 0.82) !important;
+  box-shadow: inset 0 0 0 1px hsla(var(--ambient-hue, 38), calc(48% * var(--ambient-sat, 1)), 80%, 0.5) !important;
+}
+
+/* 歌曲列表最左侧 4 态图标（序号 / 播放三角 / 声波三竖线 / 暂停双竖线）：
+   统一由 GPU opacity + scale 驱动，旧图标 0ms 微缩淡出，新图标 55ms 错峰轻弹放大入场 */
+.track-left-icon-stage {
+  position: relative;
+  width: 24px;
+  height: 20px;
+  margin-left: auto;
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.track-left-icon-layer {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.62) translateZ(0);
+  pointer-events: none;
+  backface-visibility: hidden;
+  transition: opacity 90ms cubic-bezier(0.4, 0, 1, 1) 0ms,
+              transform 100ms cubic-bezier(0.4, 0, 1, 1) 0ms;
+}
+
+.track-left-icon-btn {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ambient-accent, #D97706);
+  pointer-events: none;
+  transform: translateZ(0);
+  transition: color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+              transform 120ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.group:hover .track-left-icon-btn,
+.group[data-context-active="true"] .track-left-icon-btn {
+  pointer-events: auto;
+}
+
+.track-left-icon-btn:active {
+  transform: scale(0.88) translateZ(0);
+}
+
+.group:not(:hover):not([data-context-active="true"]) .track-left-icon-stage[data-current="false"] .track-left-icon-layer.is-index,
+.group:not(:hover):not([data-context-active="true"]) .track-left-icon-stage[data-current="true"] .track-left-icon-layer.is-eq,
+.group:hover .track-left-icon-stage[data-current="false"] .track-left-icon-layer.is-play,
+.group[data-context-active="true"] .track-left-icon-stage[data-current="false"] .track-left-icon-layer.is-play,
+.group:hover .track-left-icon-stage[data-current="true"][data-playing="false"] .track-left-icon-layer.is-play,
+.group[data-context-active="true"] .track-left-icon-stage[data-current="true"][data-playing="false"] .track-left-icon-layer.is-play,
+.group:hover .track-left-icon-stage[data-current="true"][data-playing="true"] .track-left-icon-layer.is-pause,
+.group[data-context-active="true"] .track-left-icon-stage[data-current="true"][data-playing="true"] .track-left-icon-layer.is-pause {
+  opacity: 1;
+  transform: scale(1) translateZ(0);
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1) 55ms,
+              transform 190ms cubic-bezier(0.34, 1.45, 0.64, 1) 55ms;
+}
+
+@keyframes track-eq-bar-1 {
+  0%, 100% { transform: scaleY(0.3) translateZ(0); }
+  25% { transform: scaleY(1) translateZ(0); }
+  50% { transform: scaleY(0.45) translateZ(0); }
+  75% { transform: scaleY(0.85) translateZ(0); }
+}
+
+@keyframes track-eq-bar-2 {
+  0%, 100% { transform: scaleY(0.7) translateZ(0); }
+  25% { transform: scaleY(0.3) translateZ(0); }
+  50% { transform: scaleY(1) translateZ(0); }
+  75% { transform: scaleY(0.5) translateZ(0); }
+}
+
+@keyframes track-eq-bar-3 {
+  0%, 100% { transform: scaleY(0.4) translateZ(0); }
+  25% { transform: scaleY(0.85) translateZ(0); }
+  50% { transform: scaleY(0.35) translateZ(0); }
+  75% { transform: scaleY(1) translateZ(0); }
+}
+
+.track-eq-bar {
+  width: 2.5px;
+  height: 14px;
+  border-radius: 9999px;
+  display: inline-block;
+  background: var(--ambient-accent, #D97706);
+  transform-origin: bottom;
+  backface-visibility: hidden;
+  transition: transform 180ms ease-out;
+}
+
+.track-eq-bar.is-bar-1 { transform: scaleY(0.45) translateZ(0); }
+.track-eq-bar.is-bar-2 { transform: scaleY(0.7) translateZ(0); }
+.track-eq-bar.is-bar-3 { transform: scaleY(0.55) translateZ(0); }
+
+.track-left-icon-stage[data-current="true"][data-playing="true"] .track-eq-bar.is-bar-1 {
+  animation: track-eq-bar-1 0.9s ease-in-out infinite;
+}
+
+.track-left-icon-stage[data-current="true"][data-playing="true"] .track-eq-bar.is-bar-2 {
+  animation: track-eq-bar-2 0.8s ease-in-out 0.15s infinite;
+}
+
+.track-left-icon-stage[data-current="true"][data-playing="true"] .track-eq-bar.is-bar-3 {
+  animation: track-eq-bar-3 1s ease-in-out 0.3s infinite;
+}
+
+#main-window-root[data-window-suspended="true"] .track-eq-bar {
+  animation-play-state: paused !important;
+}
+
+/* 面板自定义滚动条：配合 scrollbar-gutter: stable 防止内容横移，不支持 ::-webkit-scrollbar 时回退 W3C 属性 */
+.custom-scrollbar {
+  scrollbar-gutter: stable;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .custom-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+  }
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 3px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 8px 0 16px 0;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.65);
+}
+
+:root[data-theme="dark"] .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+}
+
+:root[data-theme="dark"] .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}

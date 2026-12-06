@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { motion, MotionStyle } from "framer-motion";
+import React, { useEffect, useState } from "react";
+import { motion, MotionStyle, MotionValue } from "framer-motion";
 import { Track, Playlist } from "../../types/library";
 import { ScrollFadeText } from "../common/ScrollFadeText";
 import { useFixedRowVirtualizer } from "../../utils/useFixedRowVirtualizer";
@@ -269,10 +269,12 @@ export interface BatchAddFilterDrawerProps {
   enterDelay?: number;
   enterDuration?: number;
   exitDuration?: number;
+  widthMv?: MotionValue<number>;
   onDrawerEntered?: () => void;
 }
 
 const DRAWER_EASE: [number, number, number, number] = [0.1, 0.9, 0.2, 1];
+export const BATCH_ADD_DRAWER_WIDTH = 162;
 
 /**
  * 歌单批量添加的右侧 162px 筛选抽屉。
@@ -295,15 +297,23 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
   enterDelay = 0,
   enterDuration = 0.28,
   exitDuration = 0.28,
+  widthMv,
   onDrawerEntered,
 }) => {
   const [isDrawerEntered, setIsDrawerEntered] = useState(false);
   const { t } = useTranslation();
 
+  // 抽屉彻底卸载后兜底归零共享宽度，防止异常中断导致表头轨道停留在收缩态
+  useEffect(() => {
+    return () => {
+      widthMv?.set(0);
+    };
+  }, [widthMv]);
+
   const drawerVariants = {
     initial: { width: 0, opacity: 0 },
     animate: {
-      width: 162,
+      width: BATCH_ADD_DRAWER_WIDTH,
       opacity: 1,
       transition: {
         width: { delay: enterDelay, duration: enterDuration, ease: DRAWER_EASE },
@@ -322,6 +332,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
 
   return (
     <motion.div
+      style={widthMv ? { width: widthMv } : undefined}
       variants={drawerVariants}
       initial="initial"
       animate="animate"
@@ -332,7 +343,7 @@ export const BatchAddFilterDrawer: React.FC<BatchAddFilterDrawerProps> = ({
           (typeof definition === "object" &&
             definition !== null &&
             "width" in definition &&
-            (definition as { width?: number }).width === 162)
+            (definition as { width?: number }).width === BATCH_ADD_DRAWER_WIDTH)
         ) {
           setIsDrawerEntered(true);
           onDrawerEntered?.();

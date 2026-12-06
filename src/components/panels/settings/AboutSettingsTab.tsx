@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
-import { UpdateCheckResult, UpdateDownloadProgress } from "../../types/settings";
-import { toast } from "../../stores/useToastStore";
-import { useTranslation } from "../../i18n";
+import { UpdateCheckResult, UpdateDownloadProgress } from "../../../types/settings";
+import { toast } from "../../../stores/useToastStore";
+import { useTranslation } from "../../../i18n";
 
 const GITHUB_REPO_URL = "https://github.com/SansSugar/Rondo";
 const GITHUB_ISSUES_URL = "https://github.com/SansSugar/Rondo/issues";

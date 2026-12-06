@@ -1,0 +1,153 @@
+/* 封面高斯散景背景（三光斑受 --bass-energy 驱动缩放） */
+.window-dynamic-bokeh-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: var(--bg-base);
+  filter: blur(58px) saturate(140%);
+  opacity: 0.96;
+  overflow: hidden;
+}
+
+.bokeh-light-blob-1 {
+  position: absolute;
+  width: 480px;
+  height: 480px;
+  top: -60px;
+  left: -40px;
+  border-radius: 50%;
+  background: var(--ambient-blob1, hsla(38, 52%, 88%, 0.92));
+  transform: scale(calc(1 + var(--bass-energy, 0) * 0.16));
+  transition: background 0.8s ease, transform 0.18s ease-out;
+  will-change: transform;
+}
+
+.bokeh-light-blob-2 {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  bottom: -80px;
+  right: -60px;
+  border-radius: 50%;
+  background: var(--ambient-blob2, hsla(215, 46%, 90%, 0.88));
+  transform: scale(calc(1 + var(--bass-energy, 0) * 0.14));
+  transition: background 0.8s ease, transform 0.20s ease-out;
+  will-change: transform;
+}
+
+.bokeh-light-blob-3 {
+  position: absolute;
+  width: 380px;
+  height: 380px;
+  top: 30%;
+  left: 35%;
+  border-radius: 50%;
+  background: var(--ambient-blob3, hsla(218, 35%, 92%, 0.78));
+  transform: scale(calc(1 + var(--bass-energy, 0) * 0.12));
+  transition: background 0.8s ease, transform 0.22s ease-out;
+  will-change: transform;
+}
+
+.window-stage-row {
+  position: relative;
+  z-index: 10;
+  flex: 1;
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  align-items: center;
+  padding: 0 54px;
+  gap: 36px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.stage-cover-deck {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.album-frame-mount {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stage-track-info {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.stage-track-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: center;
+}
+
+.stage-track-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ink-primary, #0F172A);
+  letter-spacing: 0.02em;
+  max-width: 300px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.stage-track-hi-res-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  font-family: inherit;
+  color: var(--ambient-accent, #B45309);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06), inset 0 0.5px 0.5px rgba(255, 255, 255, 0.9);
+}
+
+:root[data-theme="dark"] .stage-track-hi-res-pill {
+  background: rgba(22, 29, 44, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.32), inset 0 0.5px 0.5px rgba(255, 255, 255, 0.14);
+}
+
+.stage-track-artist {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #475569;
+  max-width: 300px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+:root[data-theme="dark"] .stage-track-artist {
+  color: #94A3B8;
+}
+
+.stage-lyrics-column {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  overflow: hidden;
+  perspective: 900px;
+  perspective-origin: center center;
+}
