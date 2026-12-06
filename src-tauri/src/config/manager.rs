@@ -315,6 +315,15 @@ impl ConfigManager {
         self.state.lock().core.clone()
     }
 
+    /// 仅获取持久化播放队列与原始队列 ID 列表，供冷启动后台异步恢复队列使用。
+    pub fn snapshot_playback_queue(&self) -> (Vec<i64>, Vec<i64>) {
+        let guard = self.state.lock();
+        (
+            guard.queue.queue_track_ids.clone(),
+            guard.queue.unshuffled_queue_track_ids.clone(),
+        )
+    }
+
     /// 原子修改核心配置并执行校验钳制；仅当实际发生变化时递增修订号并投递防抖落盘信号。
     /// 若回调中写入了队列字段，会自动分流存储至独立队列状态并保持 `core` 轻量化。
     pub fn update<F: FnOnce(&mut AppConfig)>(&self, updater: F) -> AppConfig {

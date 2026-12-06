@@ -10,15 +10,10 @@ import {
   getCachedCoverCrop,
 } from "../../utils/coverEdgeAnalyzer";
 import {
-  getCachedThemeDeckAssets,
-  getCachedVinylMicroSpinUrl,
-  getCachedVinylSheenUrl,
-  getCachedVinylSurfaceUrl,
-  loadThemeDeckAssets,
-  loadVinylDiscAssets,
   preloadOtherThemeDeck,
-  ThemeDeckAssets,
+  THEME_DECK_ASSETS,
   TurntableTheme,
+  VINYL_DISC_ASSETS,
 } from "../../utils/vinylTexture";
 import {
   BEARING_CENTER_X,
@@ -29,7 +24,7 @@ import {
   REST_CENTER_X,
   REST_CENTER_Y,
   REST_LOGICAL_SIZE,
-} from "../../utils/vinylTextureCore";
+} from "../../utils/vinylTexture/shared";
 
 export interface TurntableDeckProps {
   track: Track | null;
@@ -204,7 +199,14 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     // 复用全局封面白边分析缓存（默认缩放 1.02），未命中时高优先级入队分析
     const cached = getCachedCoverCrop(coverUrl, 1.02);
     if (cached) {
-      setCropResult(cached);
+      setCropResult((prev) =>
+        prev.hasWhiteBorder === cached.hasWhiteBorder &&
+        prev.scale === cached.scale &&
+        prev.offsetXPercent === cached.offsetXPercent &&
+        prev.offsetYPercent === cached.offsetYPercent
+          ? prev
+          : cached
+      );
     } else {
       analyzeCoverCrop(coverUrl, 1.02, "high")
         .then((res) => {
@@ -531,66 +533,19 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  const [vinylSurfaceUrl, setVinylSurfaceUrl] = useState<string>(
-    () => getCachedVinylSurfaceUrl() ?? ""
-  );
-  const [vinylSpinUrl, setVinylSpinUrl] = useState<string>(
-    () => getCachedVinylMicroSpinUrl() ?? ""
-  );
-  const [vinylSheenUrl, setVinylSheenUrl] = useState<string>(
-    () => getCachedVinylSheenUrl() ?? ""
-  );
-  const [deckAssets, setDeckAssets] = useState<ThemeDeckAssets>(
-    () =>
-      getCachedThemeDeckAssets(themeMode) ?? {
-        plinthUrl: "",
-        bearingBaseUrl: "",
-        bearingCapUrl: "",
-        restUrl: "",
-        metalUrl: "",
-        shadowUrl: "",
-        contactShadowUrl: "",
-      }
-  );
+  const {
+    surfaceUrl: vinylSurfaceUrl,
+    microSpinUrl: vinylSpinUrl,
+    sheenUrl: vinylSheenUrl,
+  } = VINYL_DISC_ASSETS;
+  const deckAssets = THEME_DECK_ASSETS[themeMode];
 
   useEffect(() => {
-    let active = true;
-    void loadVinylDiscAssets().then((assets) => {
-      if (!active) return;
-      setVinylSurfaceUrl(assets.surfaceUrl);
-      setVinylSpinUrl(assets.microSpinUrl);
-      setVinylSheenUrl(assets.sheenUrl);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
+    applyDiscOpticalPose(angleRef.current);
+  }, [applyDiscOpticalPose]);
 
   useEffect(() => {
-    if (vinylSheenUrl) {
-      applyDiscOpticalPose(angleRef.current);
-    }
-  }, [vinylSheenUrl, applyDiscOpticalPose]);
-
-  useEffect(() => {
-    let active = true;
-    const cached = getCachedThemeDeckAssets(themeMode);
-    if (cached) {
-      setDeckAssets(cached);
-      preloadOtherThemeDeck(themeMode);
-      return;
-    }
-
-    // 未缓存主题在后台生成完成前保留旧贴图，避免切主题瞬间底座与唱臂闪空
-    void loadThemeDeckAssets(themeMode).then((assets) => {
-      if (!active) return;
-      setDeckAssets(assets);
-      preloadOtherThemeDeck(themeMode);
-    });
-
-    return () => {
-      active = false;
-    };
+    preloadOtherThemeDeck(themeMode);
   }, [themeMode]);
 
   // 优先通过 CSS 变量 --bass-energy 驱动阴影缩放，避免 60fps 触发 React 重渲染
@@ -690,15 +645,13 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
               />
 
               {/* 底层静止 4× 超采样物理 BRDF 黑胶表面（自带平滑亚像素透明外沿） */}
-              {vinylSurfaceUrl && (
-                <img
-                  src={vinylSurfaceUrl}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                  className="absolute inset-0 w-full h-full pointer-events-none select-none"
-                />
-              )}
+              <img
+                src={vinylSurfaceUrl}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                className="absolute inset-0 w-full h-full pointer-events-none select-none"
+              />
 
               {/* 旋转层：承载 4× 声纹光泽旋转微纹理、死蜡引出螺旋槽与 78px 无中轴遮挡纯净中心盘标 */}
               <div
@@ -736,6 +689,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                         <motion.img
                           src={labelCoverUrl ?? coverUrl}
                           alt="Vinyl Label"
+                          decoding="sync"
                           draggable={false}
                           initial={false}
                           animate={{
@@ -1012,6 +966,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                 exit="exit"
                 src={coverUrl}
                 alt={track?.title ?? "Album Cover"}
+                decoding="sync"
                 className="absolute inset-0 w-full h-full object-cover"
                 draggable={false}
               />

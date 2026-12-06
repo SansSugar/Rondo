@@ -26,11 +26,33 @@ const MAX_CONCURRENT_ANALYSES = 4;
 const IMAGE_LOAD_TIMEOUT_MS = 8000;
 const PERSIST_DEBOUNCE_MS = 4000;
 
+const RONDO_COVER_URL_RE =
+  /^(?:http:\/\/rondo-cover\.localhost|rondo-cover:\/\/localhost)\/([0-9a-f]{16})\/(?:stage|thumb)$/;
+
 /**
- * 计算 64-bit 双车道 FNV-1a 字符串指纹（16 字符十六进制）。
- * 长度超过 4096 的字符串（如 Base64 封面）仅采样首 128、中部 16 个 64 字符区间与尾 128 字符。
+ * 将 `rondo-cover` 协议的 stage 规格归一化为 256×256 thumb 规格，供白边检测（64×64）与调色板采样（48×48）轻量解码并复用缓存。
+ */
+export function toCoverAnalysisUrl(url: string): string {
+  if (
+    (url.startsWith("http://rondo-cover.localhost/") || url.startsWith("rondo-cover://localhost/")) &&
+    url.endsWith("/stage")
+  ) {
+    return `${url.slice(0, -"/stage".length)}/thumb`;
+  }
+  return url;
+}
+
+/**
+ * 计算封面缓存指纹（16 字符十六进制）。
+ * 对内容寻址 `rondo-cover` 协议 URL 直接提取其 16 位内容哈希，使 `/stage` 与 `/thumb` 共享同一缓存键；
+ * 其余 URL/Base64 回退至 64-bit 双车道 FNV-1a 采样指纹。
  */
 export function getCoverFingerprint(str: string): string {
+  const protocolMatch = RONDO_COVER_URL_RE.exec(str);
+  if (protocolMatch) {
+    return protocolMatch[1];
+  }
+
   let h1 = 2166136261;
   let h2 = 3359036103;
   const mix = (code: number, idx: number) => {
@@ -313,17 +335,18 @@ async function runEdgeAnalysis(
   const inFlight = inFlightPromises.get(key);
   if (inFlight) return inFlight;
 
+  const analysisUrl = toCoverAnalysisUrl(coverUrl);
   const promise = scheduleAnalysisTask(priority, async () => {
     // 排队等待期间可能已被前置任务写缓存
     const hitAfterWait = getLruEntry(key);
     if (hitAfterWait) return hitAfterWait;
 
-    const workerCrop = await analyzeCropInWorker(coverUrl);
+    const workerCrop = await analyzeCropInWorker(analysisUrl);
     if (workerCrop) {
       return workerCrop;
     }
 
-    return analyzeCoverOnMainThread(coverUrl);
+    return analyzeCoverOnMainThread(analysisUrl);
   })
     .then((result) => {
       if (result) {

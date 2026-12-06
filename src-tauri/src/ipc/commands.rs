@@ -16,6 +16,7 @@ use crate::config::{
 };
 use crate::file_associations::{self, FileAssociationStatus};
 use crate::hotkey::{GlobalHotkeyEntryStatus, GlobalHotkeyManager, GlobalHotkeyProbeResult};
+use crate::ipc::bootstrap::PrewarmedTrackMedia;
 use crate::ipc::stream::{RealtimeFrame, StreamManager};
 use crate::ipc::taskbar_lyric::LyricWindowManager;
 use crate::library::db::LibraryDatabase;
@@ -31,6 +32,7 @@ pub struct AppAudioState {
     pub config_mgr: Arc<ConfigManager>,
     pub win_integration: Arc<WindowsIntegrationManager>,
     pub pending_launch_tracks: Arc<Mutex<Vec<Track>>>,
+    pub prewarmed_media: Arc<Mutex<Option<PrewarmedTrackMedia>>>,
     pub frontend_ready: Arc<AtomicBool>,
     pub app_paths: AppPaths,
 }

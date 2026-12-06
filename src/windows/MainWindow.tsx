@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useState, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -48,7 +48,17 @@ import {
   IDLE_THEME_STORAGE_KEY,
 } from "../utils/poetryQuotes";
 import { localizeTrackMetaField, translate, useSyncBackendLocale, useTranslation } from "../i18n";
-import { extractPaletteFromImage, AmbientPalette, DEFAULT_AMBIENT_PALETTE } from "../utils/colorExtractor";
+import {
+  extractPaletteFromImage,
+  getCachedPaletteSync,
+  AmbientPalette,
+  DEFAULT_AMBIENT_PALETTE,
+} from "../utils/colorExtractor";
+import {
+  applyAmbientPaletteCssVars,
+  getMainWindowBootstrapPromise,
+  PlaybackQueueIdsPayload,
+} from "../stores/startupBootstrap";
 import { useResolvedTheme } from "../utils/theme";
 import {
   isEditableTarget,
@@ -158,7 +168,9 @@ export const MainWindow: React.FC = () => {
   const idlePoetry = getPoetryQuoteAt(idlePoetryIndex, locale);
   const idleTheme = getIdlePoeticThemeAt(idleThemeIndex, locale);
 
-  const [palette, setPalette] = useState<AmbientPalette>(DEFAULT_AMBIENT_PALETTE);
+  const [palette, setPalette] = useState<AmbientPalette>(
+    () => getCachedPaletteSync(useLibraryStore.getState().currentCoverUrl) ?? DEFAULT_AMBIENT_PALETTE
+  );
 
   const playbackStateSnapshotRef = useRef({
     isPlaying,
@@ -245,6 +257,12 @@ export const MainWindow: React.FC = () => {
   ]);
 
   useEffect(() => {
+    const syncHit = getCachedPaletteSync(currentCoverUrl);
+    if (syncHit) {
+      setPalette((prev) => (prev === syncHit ? prev : syncHit));
+      return;
+    }
+
     let isCancelled = false;
     extractPaletteFromImage(currentCoverUrl).then((res) => {
       if (!isCancelled) {
@@ -263,21 +281,10 @@ export const MainWindow: React.FC = () => {
   const effectiveBlob2 = isDark ? palette.darkBlob2Color : palette.blob2Color;
   const effectiveBlob3 = isDark ? palette.darkBlob3Color : palette.blob3Color;
 
-  // 同步主题色 CSS 变量至 documentElement，供挂载在 document.body 的 Portal 继承
-  useEffect(() => {
-    const rootStyle = document.documentElement.style;
-    rootStyle.setProperty("--ambient-hue", String(palette.primaryHue));
-    rootStyle.setProperty("--ambient-sat", String(palette.saturationScale));
-    rootStyle.setProperty("--ambient-accent", effectiveAccentColor);
-    rootStyle.setProperty("--ambient-accent-rgb", effectiveAccentRgb);
-    rootStyle.setProperty("--ambient-glow", effectiveAccentGlow);
-  }, [
-    palette.primaryHue,
-    palette.saturationScale,
-    effectiveAccentColor,
-    effectiveAccentRgb,
-    effectiveAccentGlow,
-  ]);
+  // 同步主题色 CSS 变量至 documentElement，供挂载在 document.body 的 Portal 首帧零闪烁继承
+  useLayoutEffect(() => {
+    applyAmbientPaletteCssVars(palette, isDark);
+  }, [palette, isDark]);
 
   // 60fps 低频能量仅直写至背景与舞台节点，避免触发根节点与二级面板样式重算
   const bokehRef = useRef<HTMLDivElement>(null);
@@ -529,11 +536,71 @@ export const MainWindow: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    let deferredTimer: number | null = null;
+    let deferredIdleId: number | null = null;
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const scheduleSecondaryHydration = () => {
+      const runSecondary = () => {
+        if (!active) return;
+        void fetchPlaylists();
+        void useLibraryStore.getState().fetchRecentTracks();
+        void useSettingsStore.getState().refreshGlobalHotkeyStatus();
+      };
+      deferredTimer = window.setTimeout(() => {
+        deferredTimer = null;
+        if (!active) return;
+        if (typeof w.requestIdleCallback === "function") {
+          deferredIdleId = w.requestIdleCallback(runSecondary, { timeout: 600 });
+        } else {
+          runSecondary();
+        }
+      }, 180);
+    };
 
     const bootstrap = async () => {
-      initStream();
-      fetchPlaylists();
-      useLibraryStore.getState().fetchRecentTracks();
+      const boot = await getMainWindowBootstrapPromise();
+      if (!active) return;
+
+      if (boot) {
+        // 首屏核心数据已由原子引导完成水合，立即接入 60fps 实时通道并后台异步补全曲库与播放队列
+        void initStream({ skipInitialSnapshot: true });
+
+        const tracksPromise = fetchTracks();
+        if (boot.launchTracks.length > 0) {
+          await useLibraryStore
+            .getState()
+            .adoptExternalLaunchTracks(boot.launchTracks, boot.config.playback.playMode, {
+              skipSnapshotSync: true,
+            });
+          await tracksPromise;
+        } else {
+          const queueIdsPromise = invoke<PlaybackQueueIdsPayload>("get_playback_queue_ids").catch(
+            () => ({ queueTrackIds: [], unshuffledQueueTrackIds: [] })
+          );
+          const [queueIds] = await Promise.all([queueIdsPromise, tracksPromise]);
+          if (!active) return;
+          await restoreSession(
+            {
+              ...boot.config.playback,
+              queueTrackIds: queueIds.queueTrackIds,
+              unshuffledQueueTrackIds: queueIds.unshuffledQueueTrackIds,
+            },
+            { skipSnapshotSync: true }
+          );
+        }
+
+        if (active) {
+          scheduleSecondaryHydration();
+        }
+        return;
+      }
+
+      // 降级兜底路径（仅在原子冷启动引导失败时启用）
+      void initStream();
 
       const appConfigPromise = invoke<AppConfig>("get_app_config")
         .then((cfg) => {
@@ -541,7 +608,6 @@ export const MainWindow: React.FC = () => {
             useSettingsStore.getState().hydrateFromAppConfig(cfg);
             useEqStore.getState().hydrateFromConfig(cfg.eq);
             useLibraryStore.getState().hydrateSortConfig(cfg.librarySort);
-            useSettingsStore.getState().refreshGlobalHotkeyStatus();
           }
           return cfg;
         })
@@ -570,11 +636,21 @@ export const MainWindow: React.FC = () => {
       } else if (appConfig) {
         await restoreSession(appConfig.playback);
       }
+
+      if (active) {
+        scheduleSecondaryHydration();
+      }
     };
 
-    bootstrap();
+    void bootstrap();
     return () => {
       active = false;
+      if (deferredTimer !== null) {
+        window.clearTimeout(deferredTimer);
+      }
+      if (deferredIdleId !== null && typeof w.cancelIdleCallback === "function") {
+        w.cancelIdleCallback(deferredIdleId);
+      }
     };
   }, [initStream, fetchTracks, fetchPlaylists, restoreSession]);
 
@@ -867,7 +943,8 @@ export const MainWindow: React.FC = () => {
         <motion.div
           ref={bokehRef}
           key={`bokeh-pulse-${switchSeq}`}
-          animate={{ scale: [1, 1.05, 1] }}
+          initial={false}
+          animate={switchSeq > 0 ? { scale: [1, 1.05, 1] } : undefined}
           transition={{ duration: 0.9, ease: [0.25, 1, 0.5, 1] }}
           className="window-dynamic-bokeh-bg"
         >
@@ -971,7 +1048,7 @@ export const MainWindow: React.FC = () => {
 
           {/* 锁定 84px 固定高度，防止曲目切换或空载态导致布局跳动 */}
           <div className="stage-track-info h-[84px] min-h-[84px] max-h-[84px] flex flex-col items-center justify-start overflow-hidden">
-            <AnimatePresence mode="wait">
+            <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={currentTrack ? `track-info-${currentTrack.id}` : `idle-${idleTheme.title}`}
                 initial={{ opacity: 0, y: 6 }}

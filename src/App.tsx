@@ -1,9 +1,39 @@
 import React, { Suspense, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { warmupTurntableAssets } from "./utils/vinylTexture";
+import type { StartupBootstrapPayload } from "./stores/startupBootstrap";
 
-const MainWindow = React.lazy(() =>
-  import("./windows/MainWindow").then((m) => ({ default: m.MainWindow }))
-);
+function resolveCurrentWindowLabel(): string {
+  try {
+    return getCurrentWindow().label;
+  } catch {
+    return "main";
+  }
+}
+
+const initialWindowLabel = resolveCurrentWindowLabel();
+
+// 主窗口在模块顶层第 0ms 即并发抢跑：唱机贴图预解码 + 原子冷启动快照 IPC + 首屏 Store 水合，不阻塞副窗口轻量化加载
+let mainWindowReadyPromise: Promise<void> | null = null;
+if (initialWindowLabel === "main") {
+  warmupTurntableAssets();
+  const prelaunchedBootstrap = invoke<StartupBootstrapPayload>("get_startup_bootstrap");
+  mainWindowReadyPromise = import("./stores/startupBootstrap")
+    .then((m) => {
+      void m.startMainWindowBootstrap(prelaunchedBootstrap);
+      return m.waitMainWindowBootstrapReady(120);
+    })
+    .catch(() => undefined);
+}
+
+const MainWindow = React.lazy(async () => {
+  const [mod] = await Promise.all([
+    import("./windows/MainWindow"),
+    mainWindowReadyPromise ?? Promise.resolve(),
+  ]);
+  return { default: mod.MainWindow };
+});
 const DesktopLyricWindow = React.lazy(() =>
   import("./windows/DesktopLyricWindow").then((m) => ({ default: m.DesktopLyricWindow }))
 );
@@ -13,13 +43,7 @@ const LyricToolbarWindow = React.lazy(() =>
 
 export const App: React.FC = () => {
   // 同步读取当前窗口 label，防止副窗口在首帧异步阶段误挂载 MainWindow
-  const [windowLabel] = useState<string>(() => {
-    try {
-      return getCurrentWindow().label;
-    } catch {
-      return "main";
-    }
-  });
+  const [windowLabel] = useState<string>(initialWindowLabel);
 
   if (windowLabel === "desktop-lyric") {
     return (

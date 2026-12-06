@@ -39,7 +39,8 @@ use ipc::{
     create_library_playlist, cycle_ab_repeat, delete_library_playlist, export_playlist_to_m3u8, extract_track_cover,
     fetch_and_apply_online_cover, fetch_and_apply_online_lyric, get_app_config, get_audio_output_status,
     get_file_association_status, get_global_hotkey_status, get_library_playlists,
-    get_library_tracks, get_monitored_folders, get_player_snapshot, get_playlist_tracks, get_recent_tracks, get_track_lyrics, get_track_waveform,
+    get_library_tracks, get_monitored_folders, get_playback_queue_ids, get_player_snapshot,
+    get_playlist_tracks, get_recent_tracks, get_startup_bootstrap, get_track_lyrics, get_track_waveform,
     list_audio_output_devices, open_windows_default_apps, pause_track, pick_folder, play_library_track, play_track,
     preload_next_library_track, probe_global_hotkey, reconfigure_audio_output, remove_monitored_folder, remove_recent_tracks,
     remove_track_from_playlist, remove_tracks_from_playlist, rename_library_playlist, reorder_playlist_tracks, reset_settings_config, resume_track,
@@ -187,6 +188,7 @@ pub fn run() {
                 config_mgr.clone(),
                 initial_cfg,
                 db_path,
+                app_paths.covers_cache_dir(),
                 raw_cli_args,
                 current_dir,
                 is_zh_sys,
@@ -221,6 +223,7 @@ pub fn run() {
                 startup_cfg,
                 launch_pending,
                 initial_integration_track,
+                prewarmed_media,
             } = match bg_init_handle {
                 Ok(handle) => match handle.join() {
                     Ok(Ok(bundle)) => bundle,
@@ -258,6 +261,7 @@ pub fn run() {
                 app_paths.covers_cache_dir(),
             );
             let pending_launch_tracks: Arc<Mutex<Vec<Track>>> = Arc::new(Mutex::new(launch_pending));
+            let prewarmed_media = Arc::new(Mutex::new(prewarmed_media));
             let frontend_ready = Arc::new(AtomicBool::new(false));
 
             let config_mgr_for_lyric = config_mgr.clone();
@@ -270,6 +274,7 @@ pub fn run() {
                 config_mgr,
                 win_integration: win_integration.clone(),
                 pending_launch_tracks,
+                prewarmed_media,
                 frontend_ready,
                 app_paths: app_paths.clone(),
             };
@@ -342,6 +347,8 @@ pub fn run() {
             set_replay_gain,
             cycle_ab_repeat,
             get_player_snapshot,
+            get_startup_bootstrap,
+            get_playback_queue_ids,
             start_realtime_stream,
             get_library_tracks,
             scan_library_folder,

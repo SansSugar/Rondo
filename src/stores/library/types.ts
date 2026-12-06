@@ -88,9 +88,16 @@ export interface QueueSlice {
   setPlayMode: (mode: PlayMode) => void;
   cyclePlayMode: () => PlayMode;
   /** 启动阶段从 `./data/config.json` 恢复播放模式、队列与上次曲目断点 */
-  restoreSession: (playback: PlaybackSessionConfig) => Promise<void>;
+  restoreSession: (
+    playback: PlaybackSessionConfig,
+    options?: { skipSnapshotSync?: boolean }
+  ) => Promise<void>;
   /** 接管冷启动命令行传入并已起播的外部曲目队列，避免二次打断音频流 */
-  adoptExternalLaunchTracks: (tracks: Track[], playMode?: PlayMode) => Promise<void>;
+  adoptExternalLaunchTracks: (
+    tracks: Track[],
+    playMode?: PlayMode,
+    options?: { skipSnapshotSync?: boolean }
+  ) => Promise<void>;
   /** 计算并同步预加载下一曲至 C 层备用槽位，实现零间隙无缝切换 */
   syncPreloadNextTrack: () => Promise<void>;
 }

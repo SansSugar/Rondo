@@ -1,4 +1,4 @@
-import { getCoverFingerprint } from "./coverEdgeAnalyzer";
+import { getCoverFingerprint, toCoverAnalysisUrl } from "./coverEdgeAnalyzer";
 import { analyzePaletteInWorker } from "./coverAnalyzerClient";
 import {
   AmbientPalette,
@@ -25,11 +25,124 @@ export {
   solveDesktopLyricColor,
 };
 
-const MAX_PALETTE_CACHE_ENTRIES = 128;
+const PALETTE_STORAGE_KEY = "rondo_cover_palette_cache_v1";
+const MAX_PALETTE_CACHE_ENTRIES = 256;
 const IMAGE_LOAD_TIMEOUT_MS = 8000;
+const PALETTE_PERSIST_DEBOUNCE_MS = 3000;
 
-const paletteCache = new Map<string, AmbientPalette>();
+function isValidAmbientPalette(v: unknown): v is AmbientPalette {
+  if (!v || typeof v !== "object") return false;
+  const p = v as Record<string, unknown>;
+  return (
+    typeof p.primaryHue === "number" &&
+    typeof p.secondaryHue === "number" &&
+    typeof p.blob1Color === "string" &&
+    typeof p.blob2Color === "string" &&
+    typeof p.blob3Color === "string" &&
+    typeof p.darkBlob1Color === "string" &&
+    typeof p.darkBlob2Color === "string" &&
+    typeof p.darkBlob3Color === "string" &&
+    typeof p.accentColor === "string" &&
+    typeof p.accentDarkColor === "string" &&
+    typeof p.accentDarkRgb === "string" &&
+    typeof p.accentDarkGlow === "string" &&
+    typeof p.desktopLyricColor === "string" &&
+    typeof p.desktopLyricGlowRgb === "string" &&
+    typeof p.accentRgb === "string" &&
+    typeof p.accentGlow === "string" &&
+    typeof p.saturationScale === "number" &&
+    typeof p.isMonochrome === "boolean"
+  );
+}
+
+function loadPersistedPaletteCache(): Map<string, AmbientPalette> {
+  const map = new Map<string, AmbientPalette>();
+  try {
+    if (typeof localStorage === "undefined") return map;
+    const raw = localStorage.getItem(PALETTE_STORAGE_KEY);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return map;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (map.size >= MAX_PALETTE_CACHE_ENTRIES) break;
+      if (isValidAmbientPalette(v)) {
+        map.set(k, v);
+      }
+    }
+  } catch (err) {
+    console.warn("[colorExtractor] 读取本地调色板缓存失败，已安全重置:", err);
+  }
+  return map;
+}
+
+const paletteCache = loadPersistedPaletteCache();
 const inFlightPromises = new Map<string, Promise<AmbientPalette>>();
+
+let paletteSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let paletteSaveIdleId: number | null = null;
+let hasDirtyPaletteCache = false;
+let palettePagehideRegistered = false;
+
+function flushPersistPaletteCache(): void {
+  if (paletteSaveTimer !== null) {
+    clearTimeout(paletteSaveTimer);
+    paletteSaveTimer = null;
+  }
+  if (
+    paletteSaveIdleId !== null &&
+    typeof window !== "undefined" &&
+    "cancelIdleCallback" in window
+  ) {
+    (
+      window as Window & { cancelIdleCallback: (id: number) => void }
+    ).cancelIdleCallback(paletteSaveIdleId);
+    paletteSaveIdleId = null;
+  }
+  if (!hasDirtyPaletteCache) return;
+  hasDirtyPaletteCache = false;
+
+  try {
+    if (typeof localStorage !== "undefined") {
+      const obj: Record<string, AmbientPalette> = {};
+      paletteCache.forEach((v, k) => {
+        obj[k] = v;
+      });
+      localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(obj));
+    }
+  } catch (err) {
+    console.warn("[colorExtractor] 持久化调色板缓存失败:", err);
+  }
+}
+
+function schedulePersistPaletteCache(): void {
+  hasDirtyPaletteCache = true;
+  if (!palettePagehideRegistered && typeof window !== "undefined") {
+    palettePagehideRegistered = true;
+    window.addEventListener("pagehide", () => {
+      flushPersistPaletteCache();
+    });
+  }
+  if (paletteSaveTimer !== null || paletteSaveIdleId !== null) return;
+
+  paletteSaveTimer = setTimeout(() => {
+    paletteSaveTimer = null;
+    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+      paletteSaveIdleId = (
+        window as Window & {
+          requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number;
+        }
+      ).requestIdleCallback(
+        () => {
+          paletteSaveIdleId = null;
+          flushPersistPaletteCache();
+        },
+        { timeout: 2000 }
+      );
+    } else {
+      flushPersistPaletteCache();
+    }
+  }, PALETTE_PERSIST_DEBOUNCE_MS);
+}
 
 function getCachedPalette(key: string): AmbientPalette | undefined {
   const hit = paletteCache.get(key);
@@ -49,6 +162,16 @@ function setCachedPalette(key: string, value: AmbientPalette): void {
     }
   }
   paletteCache.set(key, value);
+  schedulePersistPaletteCache();
+}
+
+/** 同步查询内存/本地持久化调色板缓存（供冷启动首帧零延迟直出动态配色）；未命中返回 `null`。 */
+export function getCachedPaletteSync(imageUrl: string | null | undefined): AmbientPalette | null {
+  if (!imageUrl) {
+    return DEFAULT_AMBIENT_PALETTE;
+  }
+  const cacheKey = getCoverFingerprint(imageUrl);
+  return getCachedPalette(cacheKey) ?? null;
 }
 
 /** 仅用于测试或诊断获取当前缓存条目数 */
@@ -56,9 +179,17 @@ export function getPaletteCacheSize(): number {
   return paletteCache.size;
 }
 
-/** 清理内存调色板缓存 */
+/** 清理内存与持久化调色板缓存 */
 export function clearPaletteCache(): void {
   paletteCache.clear();
+  hasDirtyPaletteCache = false;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(PALETTE_STORAGE_KEY);
+    }
+  } catch {
+    // 忽略本地存储清理异常
+  }
 }
 
 let sharedCanvas: HTMLCanvasElement | null = null;
@@ -153,15 +284,16 @@ export async function extractPaletteFromImage(
     return existingPromise;
   }
 
+  const analysisUrl = toCoverAnalysisUrl(imageUrl);
   const promise = (async (): Promise<AmbientPalette> => {
     try {
-      const workerPalette = await analyzePaletteInWorker(imageUrl);
+      const workerPalette = await analyzePaletteInWorker(analysisUrl);
       if (workerPalette) {
         setCachedPalette(cacheKey, workerPalette);
         return workerPalette;
       }
 
-      const outcome = await extractPaletteOnMainThread(imageUrl);
+      const outcome = await extractPaletteOnMainThread(analysisUrl);
       if (outcome.ok) {
         setCachedPalette(cacheKey, outcome.palette);
       }

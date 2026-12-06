@@ -68,6 +68,7 @@ export const DEFAULT_SETTINGS: SettingsConfig = {
 
 interface SettingsState extends SettingsConfig {
   taskbarAutoHide: boolean;
+  lyricWindowVisible: boolean;
   dockButtonOrder: string[];
   globalHotkeyStatuses: GlobalHotkeyEntryStatus[];
   audioDevices: AudioOutputDevice[];
@@ -101,6 +102,7 @@ interface SettingsState extends SettingsConfig {
   applyGlobalHotkeyStatuses: (statuses: GlobalHotkeyEntryStatus[]) => void;
   /** 合并后端下发的歌词窗口状态字段，无变更时跳过状态更新与持久化 */
   applyBackendLyricState: (partial: {
+    visible?: boolean;
     preferredMode?: string;
     locked?: boolean;
     autoHideFullscreen?: boolean;
@@ -206,6 +208,7 @@ function isMainWindow(): boolean {
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   ...DEFAULT_SETTINGS,
   taskbarAutoHide: false,
+  lyricWindowVisible: false,
   dockButtonOrder: [...DEFAULT_DOCK_BUTTON_ORDER],
   globalHotkeyStatuses: [],
   audioDevices: [],
@@ -491,6 +494,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const nextAutoHide = partial.autoHideFullscreen ?? cur.lyricAutoHideOnFullscreen;
     const nextAlwaysOnTop = partial.alwaysOnTop ?? cur.desktopLyricAlwaysOnTop;
     const nextTaskbarAutoHide = partial.taskbarAutoHide ?? cur.taskbarAutoHide;
+    const nextVisible = partial.visible ?? cur.lyricWindowVisible;
 
     const persistentChanged =
       nextMode !== cur.lyricPreferredMode ||
@@ -498,7 +502,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       nextAutoHide !== cur.lyricAutoHideOnFullscreen ||
       nextAlwaysOnTop !== cur.desktopLyricAlwaysOnTop;
 
-    if (!persistentChanged && nextTaskbarAutoHide === cur.taskbarAutoHide) {
+    if (
+      !persistentChanged &&
+      nextTaskbarAutoHide === cur.taskbarAutoHide &&
+      nextVisible === cur.lyricWindowVisible
+    ) {
       return;
     }
 
@@ -508,6 +516,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       lyricAutoHideOnFullscreen: nextAutoHide,
       desktopLyricAlwaysOnTop: nextAlwaysOnTop,
       taskbarAutoHide: nextTaskbarAutoHide,
+      lyricWindowVisible: nextVisible,
     });
 
     // 仅主窗口在完成初始化水合后将来自托盘/拖拽的歌词状态回写至 config.json
@@ -563,21 +572,9 @@ if (typeof window !== "undefined") {
     }).catch(() => {});
 
     if (isMainWindow()) {
-      invoke<{
-        preferredMode?: string;
-        locked?: boolean;
-        autoHideFullscreen?: boolean;
-        alwaysOnTop?: boolean;
-        taskbarAutoHide?: boolean;
-      }>("get_lyric_window_state")
-        .then((st) => {
-          if (st) {
-            useSettingsStore.getState().applyBackendLyricState(st);
-          }
-        })
-        .catch(() => {});
-
+      // 主窗口初始歌词窗口态由 get_startup_bootstrap 统一带回，此处仅监听后续状态广播
       listen<{
+        visible?: boolean;
         preferredMode?: string;
         locked?: boolean;
         autoHideFullscreen?: boolean;

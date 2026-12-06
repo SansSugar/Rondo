@@ -2,16 +2,88 @@ use std::borrow::Cow;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageFormat};
+use parking_lot::Mutex;
 
 use crate::library::db::LibraryDatabase;
 use crate::library::metadata::read_embedded_cover;
 
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const HOT_COVER_CACHE_CAPACITY: usize = 6;
+
+struct HotCoverEntry {
+    hash: String,
+    tier: CoverSizeTier,
+    mime: &'static str,
+    bytes: Vec<u8>,
+}
+
+static HOT_COVER_CACHE: OnceLock<Mutex<Vec<HotCoverEntry>>> = OnceLock::new();
+
+fn hot_cover_cache() -> &'static Mutex<Vec<HotCoverEntry>> {
+    HOT_COVER_CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(HOT_COVER_CACHE_CAPACITY)))
+}
+
+/// 同步查询内容寻址封面进程内热缓存（供 `rondo-cover://` 协议零 IO 秒回，哈希不可变故无脏数据风险）。
+pub fn lookup_hot_cover_cache(hash: &str, tier: CoverSizeTier) -> Option<(&'static str, Vec<u8>)> {
+    if !is_valid_cover_hash(hash) {
+        return None;
+    }
+    let mut cache = hot_cover_cache().lock();
+    let idx = cache
+        .iter()
+        .position(|entry| entry.hash == hash && entry.tier == tier)?;
+    let entry = cache.remove(idx);
+    let result = (entry.mime, entry.bytes.clone());
+    cache.push(entry);
+    Some(result)
+}
+
+fn insert_hot_cover_cache(hash: &str, tier: CoverSizeTier, mime: &'static str, bytes: Vec<u8>) {
+    if !is_valid_cover_hash(hash) || bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return;
+    }
+    let mut cache = hot_cover_cache().lock();
+    if let Some(idx) = cache
+        .iter()
+        .position(|entry| entry.hash == hash && entry.tier == tier)
+    {
+        cache.remove(idx);
+    } else if cache.len() >= HOT_COVER_CACHE_CAPACITY {
+        cache.remove(0);
+    }
+    cache.push(HotCoverEntry {
+        hash: hash.to_string(),
+        tier,
+        mime,
+        bytes,
+    });
+}
+
+/// 预读指定内容哈希的 `Stage`（大封面）与 `Thumb`（唱片机中心小封面）字节至进程内热缓存。
+pub fn prewarm_cover_hot_cache(cache_dir: &Path, hash: &str) {
+    if !is_valid_cover_hash(hash) {
+        return;
+    }
+    for tier in [CoverSizeTier::Stage, CoverSizeTier::Thumb] {
+        if lookup_hot_cover_cache(hash, tier).is_some() {
+            continue;
+        }
+        if let Some((mime, path)) = find_cached_cover_file(cache_dir, hash, tier) {
+            if let Ok(bytes) = std::fs::read(path) {
+                if !bytes.is_empty() {
+                    insert_hot_cover_cache(hash, tier, mime, bytes);
+                }
+            }
+        }
+    }
+}
 
 const CACHED_COVER_EXTENSIONS: &[(&str, &str)] = &[
     ("jpg", "image/jpeg"),
@@ -454,6 +526,7 @@ pub fn load_cached_cover_response(
     if let Some((mime, path)) = find_cached_cover_file(cache_dir, hash, tier) {
         if let Ok(bytes) = std::fs::read(path) {
             if !bytes.is_empty() {
+                insert_hot_cover_cache(hash, tier, mime, bytes.clone());
                 return Some((mime, bytes));
             }
         }
@@ -468,6 +541,7 @@ pub fn load_cached_cover_response(
     if bytes.is_empty() {
         return None;
     }
+    insert_hot_cover_cache(hash, tier, mime, bytes.clone());
     Some((mime, bytes))
 }
 

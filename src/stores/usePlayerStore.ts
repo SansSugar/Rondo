@@ -30,8 +30,8 @@ interface PlayerState {
       >
     >
   ) => void;
-  /** 初始化 60fps 实时推流通道并并发拉取一次状态快照；重复调用直接跳过 */
-  initStream: () => Promise<void>;
+  /** 初始化 60fps 实时推流通道并按需并发拉取一次状态快照；重复调用直接跳过 */
+  initStream: (options?: { skipInitialSnapshot?: boolean }) => Promise<void>;
   /** 在切歌前重置进度并开启 300ms 过渡锁，屏蔽旧音频流残留帧 */
   prepareTrackSwitch: (expectedDurationMs: number) => void;
   playTrack: (path: string) => Promise<void>;
@@ -122,32 +122,34 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }, 300);
   },
 
-  initStream: async () => {
+  initStream: async (options?: { skipInitialSnapshot?: boolean }) => {
     if (get().isStreamInitialized) return;
 
     // 同步立即置位，阻断 React.StrictMode 或并发调用创建多信道
     set({ isStreamInitialized: true });
 
     try {
-      // 并发拉取初始快照，确保首帧立即同步持久化音量与 AB 状态
-      invoke<PlayerSnapshot>("get_player_snapshot")
-        .then((snapshot) => {
-          realtimeBus.syncDiscrete({
-            positionMs: snapshot.position_ms,
-            durationMs: snapshot.duration_ms,
-            isPlaying: snapshot.is_playing,
-          });
-          set({
-            isPlaying: snapshot.is_playing,
-            positionMs: snapshot.position_ms,
-            durationMs: snapshot.duration_ms,
-            volume: snapshot.volume,
-            isMuted: snapshot.is_muted,
-            currentFile: snapshot.current_file,
-            abState: snapshot.ab_state,
-          });
-        })
-        .catch(() => {});
+      if (!options?.skipInitialSnapshot) {
+        // 并发拉取初始快照，确保首帧立即同步持久化音量与 AB 状态
+        invoke<PlayerSnapshot>("get_player_snapshot")
+          .then((snapshot) => {
+            realtimeBus.syncDiscrete({
+              positionMs: snapshot.position_ms,
+              durationMs: snapshot.duration_ms,
+              isPlaying: snapshot.is_playing,
+            });
+            set({
+              isPlaying: snapshot.is_playing,
+              positionMs: snapshot.position_ms,
+              durationMs: snapshot.duration_ms,
+              volume: snapshot.volume,
+              isMuted: snapshot.is_muted,
+              currentFile: snapshot.current_file,
+              abState: snapshot.ab_state,
+            });
+          })
+          .catch(() => {});
+      }
 
       const channel = new Channel<RealtimeFrame>();
       channel.onmessage = (frame: RealtimeFrame) => {

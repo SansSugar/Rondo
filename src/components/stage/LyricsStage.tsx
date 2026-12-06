@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Track, LyricLine } from "../../types/library";
 import { PoetryQuote } from "../../utils/poetryQuotes";
@@ -69,7 +69,7 @@ const KaraokeFocusText: React.FC<{
   const playedColor = isDark ? KARAOKE_DARK_PLAYED_COLOR : KARAOKE_PLAYED_COLOR;
   const unplayedColor = isDark ? KARAOKE_DARK_UNPLAYED_COLOR : KARAOKE_UNPLAYED_COLOR;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // 暂停态需保持冻结染色以与桌面歌词一致，故仅在寻轨态清除渐变
     if (isScrubbing) {
       if (singleRef.current) {
@@ -270,12 +270,26 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     [lyrics, currentTrack, durationMs]
   );
 
-  const [internalLyricIndex, setInternalLyricIndex] = useState<number>(-1);
-  const lyricIndexRef = useRef<number>(-1);
+  const [internalLyricIndex, setInternalLyricIndex] = useState<number>(() =>
+    lyrics && lyrics.length > 0 ? findLyricIndexAt(lyrics, realtimeBus.positionMs) : -1
+  );
+  const lyricIndexRef = useRef<number>(internalLyricIndex);
   const lastTrackedPosRef = useRef<number>(-1);
 
-  const [interludeState, setInterludeState] = useState<InterludeStateInfo>(EMPTY_INTERLUDE);
-  const lastInterludeKeyRef = useRef<string>("");
+  const [interludeState, setInterludeState] = useState<InterludeStateInfo>(() =>
+    lyrics && lyrics.length > 0
+      ? resolveInterludeStateFromStructure(lyricStructure, realtimeBus.positionMs)
+      : EMPTY_INTERLUDE
+  );
+  const lastInterludeKeyRef = useRef<string>(
+    interludeState.isInterlude
+      ? `${interludeState.mode}-${interludeState.remainSec}-${interludeState.stage}-${interludeState.anchorLineIndex ?? -1}`
+      : "none"
+  );
+  const hasCommittedFirstRenderRef = useRef<boolean>(false);
+  useEffect(() => {
+    hasCommittedFirstRenderRef.current = true;
+  }, []);
 
   // 锁定跳播目标，避免后端 IPC 尚未回传新进度前视图闪回旧行
   const seekLockTargetRef = useRef<{ index: number; timeMs: number } | null>(null);
@@ -440,7 +454,15 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     prevCenterIndexRef.current = viewCenterIndex;
   }
 
+  const prevTrackIdForResetRef = useRef<number | undefined>(currentTrack?.id);
+
   useEffect(() => {
+    // 跳过首次挂载时的强制归零，保留冷启动断点对应的初始歌词索引
+    if (prevTrackIdForResetRef.current === currentTrack?.id) {
+      return;
+    }
+    prevTrackIdForResetRef.current = currentTrack?.id;
+
     clearAllScrubTimers();
     stopSnapBackAnimation();
     if (wheelRafRef.current !== null) {
@@ -451,8 +473,9 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
       clearTimeout(seekTimeoutRef.current);
       seekTimeoutRef.current = null;
     }
+    const anchorIdx = activeLyricIndexRef.current;
     epochRef.current = 0;
-    prevCenterIndexRef.current = 0;
+    prevCenterIndexRef.current = anchorIdx;
     jumpDirRef.current = 1;
     stepDeltaRef.current = 0;
     seekLockTargetRef.current = null;
@@ -460,7 +483,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
     wheelAccumRef.current = 0;
     lastWheelDeltaAbsRef.current = 0;
     setIsScrubbing(false);
-    setScrubIndex(0);
+    setScrubIndex(anchorIdx);
   }, [currentTrack?.id]);
 
   const clearAllScrubTimers = () => {
@@ -1111,13 +1134,17 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                       >
                         <motion.div
                           key={`lyric-line-${targetIdx}`}
-                          initial={{
-                            y: initialY,
-                            scale: targetScale,
-                            rotateX: targetRotateX,
-                            opacity: 0,
-                            filter: initialFilter,
-                          }}
+                          initial={
+                            !hasCommittedFirstRenderRef.current
+                              ? false
+                              : {
+                                  y: initialY,
+                                  scale: targetScale,
+                                  rotateX: targetRotateX,
+                                  opacity: 0,
+                                  filter: initialFilter,
+                                }
+                          }
                           animate={{
                             y: targetY,
                             scale: targetScale,

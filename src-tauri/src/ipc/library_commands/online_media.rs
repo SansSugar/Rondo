@@ -185,6 +185,30 @@ pub async fn fetch_and_apply_online_cover(
     Ok(cover_path_str)
 }
 
+/// 同步读取并解析单曲歌词（优先级：手动绑定 `.lrc` -> 同级同名 `.lrc` -> 非分轨音频内嵌歌词）。
+pub fn load_lyrics_for_track(
+    db: &crate::library::db::LibraryDatabase,
+    track: &Track,
+) -> Vec<LyricLine> {
+    if let Some(lrc_path) = resolve_effective_lrc_path(db, track) {
+        if let Ok(bytes) = std::fs::read(&lrc_path) {
+            let content = read_text_smart(&bytes);
+            return parse_lrc(&content);
+        }
+    }
+
+    if track.cue_sheet_path.is_none() && track.cue_index.unwrap_or(0) == 0 {
+        if let Some(embedded) = read_embedded_lyrics(Path::new(&track.file_path)) {
+            let parsed = parse_lrc(&embedded);
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+
+    Vec::new()
+}
+
 /// 读取曲目歌词（优先级：手动绑定 `.lrc` -> 同级同名 `.lrc` -> 非分轨音频内嵌歌词）；未找到时返回空列表。
 #[tauri::command]
 pub async fn get_track_lyrics(
@@ -199,23 +223,7 @@ pub async fn get_track_lyrics(
             None => return Ok(Vec::new()),
         };
 
-        if let Some(lrc_path) = resolve_effective_lrc_path(&db, &track) {
-            if let Ok(bytes) = std::fs::read(&lrc_path) {
-                let content = read_text_smart(&bytes);
-                return Ok(parse_lrc(&content));
-            }
-        }
-
-        if track.cue_sheet_path.is_none() && track.cue_index.unwrap_or(0) == 0 {
-            if let Some(embedded) = read_embedded_lyrics(Path::new(&track.file_path)) {
-                let parsed = parse_lrc(&embedded);
-                if !parsed.is_empty() {
-                    return Ok(parsed);
-                }
-            }
-        }
-
-        Ok(Vec::new())
+        Ok(load_lyrics_for_track(&db, &track))
     })
     .await
     .map_err(|e| format!("读取歌词任务调度失败: {e}"))?

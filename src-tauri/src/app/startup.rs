@@ -8,7 +8,10 @@ use crate::audio::{backend_str_to_code, AudioEngine};
 use crate::config::{AppConfig, ConfigManager};
 use crate::file_associations;
 use crate::hotkey::GlobalHotkeyManager;
-use crate::ipc::{load_library_track_into_engine, AppAudioState, LyricWindowManager};
+use crate::ipc::{
+    load_library_track_into_engine, prewarm_track_media, AppAudioState, LyricWindowManager,
+    PrewarmedTrackMedia,
+};
 use crate::library::models::Track;
 use crate::library::scanner::{
     extract_audio_paths_from_args, import_audio_paths, sync_monitored_folders_on_startup,
@@ -357,12 +360,29 @@ pub(crate) struct StartupInitBundle {
     pub startup_cfg: AppConfig,
     pub launch_pending: Vec<Track>,
     pub initial_integration_track: Option<(Track, u32, u32, bool)>,
+    pub prewarmed_media: Option<PrewarmedTrackMedia>,
+}
+
+enum LastTrackLookup {
+    None,
+    Ready(Track),
+    MissingFile(String),
+    NotFound(i64),
+    DbError(String),
+}
+
+struct DbParallelInitOutput {
+    db: LibraryDatabase,
+    launch_tracks: Vec<Track>,
+    last_track_lookup: LastTrackLookup,
+    prewarmed_media: Option<PrewarmedTrackMedia>,
 }
 
 pub(crate) fn spawn_background_init(
     config_mgr: Arc<ConfigManager>,
     initial_cfg: AppConfig,
     db_path: PathBuf,
+    covers_cache_dir: PathBuf,
     raw_cli_args: Vec<String>,
     current_dir: Option<PathBuf>,
     is_zh_sys: bool,
@@ -376,11 +396,58 @@ pub(crate) fn spawn_background_init(
             let req_latency_ms = startup_cfg.settings.buffer_latency_ms;
             let req_gapless = startup_cfg.settings.gapless_playback;
             let req_device_id = startup_cfg.settings.audio_device_id.clone();
+            let last_track_id_for_db = startup_cfg.playback.last_track_id;
 
-            // 并行初始化音频引擎与 SQLite 曲库，并与主线程 WebView2 创建形成三路并发
+            // 利用 WASAPI 音频设备与主线程 WebView2 初始化的并行窗口，打开 SQLite 后顺手完成首曲封面热缓存、歌词解析与波形读取
             let db_join_handle = std::thread::Builder::new()
                 .name("rondo-db-init".to_string())
-                .spawn(move || LibraryDatabase::new(&db_path_bg));
+                .spawn(move || -> Result<DbParallelInitOutput, rusqlite::Error> {
+                    let db = LibraryDatabase::new(&db_path_bg)?;
+                    let cli_audio_paths =
+                        extract_audio_paths_from_args(&raw_cli_args, current_dir.as_deref());
+                    let launch_tracks = if !cli_audio_paths.is_empty() {
+                        import_audio_paths(&cli_audio_paths, &db)
+                    } else {
+                        Vec::new()
+                    };
+
+                    if let Some(first_launch) = launch_tracks.first() {
+                        let prewarmed =
+                            prewarm_track_media(&db, &covers_cache_dir, first_launch.clone());
+                        return Ok(DbParallelInitOutput {
+                            db,
+                            launch_tracks,
+                            last_track_lookup: LastTrackLookup::None,
+                            prewarmed_media: Some(prewarmed),
+                        });
+                    }
+
+                    let mut prewarmed_media = None;
+                    let last_track_lookup = if let Some(track_id) = last_track_id_for_db {
+                        match db.get_track_by_id(track_id) {
+                            Ok(Some(track)) if Path::new(&track.file_path).is_file() => {
+                                prewarmed_media = Some(prewarm_track_media(
+                                    &db,
+                                    &covers_cache_dir,
+                                    track.clone(),
+                                ));
+                                LastTrackLookup::Ready(track)
+                            }
+                            Ok(Some(track)) => LastTrackLookup::MissingFile(track.file_path),
+                            Ok(None) => LastTrackLookup::NotFound(track_id),
+                            Err(err) => LastTrackLookup::DbError(err.to_string()),
+                        }
+                    } else {
+                        LastTrackLookup::None
+                    };
+
+                    Ok(DbParallelInitOutput {
+                        db,
+                        launch_tracks,
+                        last_track_lookup,
+                        prewarmed_media,
+                    })
+                });
 
             let engine = AudioEngine::new_with_config(
                 req_backend_code,
@@ -423,7 +490,7 @@ pub(crate) fn spawn_background_init(
                 }
             }
 
-            let db_res = match db_join_handle {
+            let db_init_output = match db_join_handle {
                 Ok(h) => h.join().map_err(|_| {
                     if is_zh_sys {
                         "曲库数据库初始化线程异常中止".to_string()
@@ -431,9 +498,14 @@ pub(crate) fn spawn_background_init(
                         "Library database initialization thread terminated unexpectedly".to_string()
                     }
                 })?,
-                Err(_) => LibraryDatabase::new(&db_path),
-            };
-            let db = db_res.map(Arc::new).map_err(|err| {
+                Err(_) => LibraryDatabase::new(&db_path).map(|db| DbParallelInitOutput {
+                    db,
+                    launch_tracks: Vec::new(),
+                    last_track_lookup: LastTrackLookup::None,
+                    prewarmed_media: None,
+                }),
+            }
+            .map_err(|err| {
                 if is_zh_sys {
                     format!("曲库数据库初始化失败 ({}): {err}", db_path.display())
                 } else {
@@ -444,13 +516,13 @@ pub(crate) fn spawn_background_init(
                 }
             })?;
 
-            let cli_audio_paths =
-                extract_audio_paths_from_args(&raw_cli_args, current_dir.as_deref());
-            let launch_tracks = if !cli_audio_paths.is_empty() {
-                import_audio_paths(&cli_audio_paths, &db)
-            } else {
-                Vec::new()
-            };
+            let DbParallelInitOutput {
+                db: raw_db,
+                launch_tracks,
+                last_track_lookup,
+                mut prewarmed_media,
+            } = db_init_output;
+            let db = Arc::new(raw_db);
 
             let mut launch_pending = Vec::new();
             let mut initial_integration_track: Option<(Track, u32, u32, bool)> = None;
@@ -482,9 +554,16 @@ pub(crate) fn spawn_background_init(
                             }
                             changed
                         });
+                        if prewarmed_media
+                            .as_ref()
+                            .is_some_and(|media| media.track.id != loaded.id)
+                        {
+                            prewarmed_media = None;
+                        }
                         initial_integration_track = Some((loaded, pos_ms, dur_ms, true));
                         true
                     } else {
+                        prewarmed_media = None;
                         false
                     }
                 } else {
@@ -492,69 +571,70 @@ pub(crate) fn spawn_background_init(
                 };
 
                 if !loaded_from_launch {
-                    if let Some(track_id) = startup_cfg.playback.last_track_id {
-                        match db.get_track_by_id(track_id) {
-                            Ok(Some(track))
-                                if Path::new(&track.file_path).is_file() =>
-                            {
-                                match load_library_track_into_engine(
-                                    &mut eng,
-                                    &track,
-                                    Some(startup_cfg.playback.last_position_ms),
-                                    false,
-                                ) {
-                                    Ok(snap) => {
-                                        initial_integration_track = Some((
-                                            track,
-                                            snap.position_ms,
-                                            snap.duration_ms,
-                                            false,
-                                        ));
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            "启动恢复上次曲目失败 (id={track_id}): {err}"
-                                        );
-                                        config_mgr.update_fast(|cfg| {
-                                            let changed = cfg.playback.last_track_id.is_some()
-                                                || cfg.playback.last_position_ms != 0;
-                                            cfg.playback.last_track_id = None;
-                                            cfg.playback.last_position_ms = 0;
-                                            changed
-                                        });
-                                    }
+                    match last_track_lookup {
+                        LastTrackLookup::Ready(track) => {
+                            let track_id = track.id;
+                            match load_library_track_into_engine(
+                                &mut eng,
+                                &track,
+                                Some(startup_cfg.playback.last_position_ms),
+                                false,
+                            ) {
+                                Ok(snap) => {
+                                    initial_integration_track = Some((
+                                        track,
+                                        snap.position_ms,
+                                        snap.duration_ms,
+                                        false,
+                                    ));
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        "启动恢复上次曲目失败 (id={track_id}): {err}"
+                                    );
+                                    prewarmed_media = None;
+                                    config_mgr.update_fast(|cfg| {
+                                        let changed = cfg.playback.last_track_id.is_some()
+                                            || cfg.playback.last_position_ms != 0;
+                                        cfg.playback.last_track_id = None;
+                                        cfg.playback.last_position_ms = 0;
+                                        changed
+                                    });
                                 }
                             }
-                            Ok(Some(track)) => {
-                                tracing::warn!(
-                                    "启动恢复跳过缺失文件: {}",
-                                    track.file_path
-                                );
-                                config_mgr.update_fast(|cfg| {
-                                    let changed = cfg.playback.last_track_id.is_some()
-                                        || cfg.playback.last_position_ms != 0;
-                                    cfg.playback.last_track_id = None;
-                                    cfg.playback.last_position_ms = 0;
-                                    changed
-                                });
+                        }
+                        LastTrackLookup::MissingFile(path) => {
+                            tracing::warn!("启动恢复跳过缺失文件: {path}");
+                            prewarmed_media = None;
+                            config_mgr.update_fast(|cfg| {
+                                let changed = cfg.playback.last_track_id.is_some()
+                                    || cfg.playback.last_position_ms != 0;
+                                cfg.playback.last_track_id = None;
+                                cfg.playback.last_position_ms = 0;
+                                changed
+                            });
+                        }
+                        LastTrackLookup::NotFound(track_id) => {
+                            tracing::warn!(
+                                "启动恢复未找到曲目记录 (id={track_id})，清除失效断点"
+                            );
+                            prewarmed_media = None;
+                            config_mgr.update_fast(|cfg| {
+                                let changed = cfg.playback.last_track_id.is_some()
+                                    || cfg.playback.last_position_ms != 0;
+                                cfg.playback.last_track_id = None;
+                                cfg.playback.last_position_ms = 0;
+                                changed
+                            });
+                        }
+                        LastTrackLookup::DbError(err) => {
+                            if let Some(track_id) = startup_cfg.playback.last_track_id {
+                                tracing::warn!("启动查询上次曲目失败 (id={track_id}): {err}");
                             }
-                            Ok(None) => {
-                                tracing::warn!(
-                                    "启动恢复未找到曲目记录 (id={track_id})，清除失效断点"
-                                );
-                                config_mgr.update_fast(|cfg| {
-                                    let changed = cfg.playback.last_track_id.is_some()
-                                        || cfg.playback.last_position_ms != 0;
-                                    cfg.playback.last_track_id = None;
-                                    cfg.playback.last_position_ms = 0;
-                                    changed
-                                });
-                            }
-                            Err(err) => {
-                                tracing::warn!(
-                                    "启动查询上次曲目失败 (id={track_id}): {err}"
-                                );
-                            }
+                            prewarmed_media = None;
+                        }
+                        LastTrackLookup::None => {
+                            prewarmed_media = None;
                         }
                     }
                 }
@@ -566,6 +646,7 @@ pub(crate) fn spawn_background_init(
                 startup_cfg,
                 launch_pending,
                 initial_integration_track,
+                prewarmed_media,
             })
         })
 }
@@ -574,6 +655,8 @@ pub(crate) fn spawn_startup_library_scan(app: tauri::AppHandle, db: Arc<LibraryD
     if let Err(err) = std::thread::Builder::new()
         .name("startup-library-scan".to_string())
         .spawn(move || {
+            // 错峰让出冷启动首屏渲染与封面/曲库读取的磁盘 IOPS 与 SQLite 锁竞争窗口
+            std::thread::sleep(std::time::Duration::from_millis(1800));
             let summary = sync_monitored_folders_on_startup(&db);
             if summary.has_changes() {
                 tracing::info!(

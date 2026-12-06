@@ -201,7 +201,10 @@ export const createQueueSlice: LibrarySliceCreator<QueueSlice> = (set, get) => (
     return nextMode;
   },
 
-  restoreSession: async (playback: PlaybackSessionConfig) => {
+  restoreSession: async (
+    playback: PlaybackSessionConfig,
+    options?: { skipSnapshotSync?: boolean }
+  ) => {
     const allTracks = get().tracks;
     const trackMap = new Map<number, Track>();
     for (const t of allTracks) {
@@ -241,11 +244,17 @@ export const createQueueSlice: LibrarySliceCreator<QueueSlice> = (set, get) => (
       queueContextName: restoredContext,
     });
 
-    await get().syncFromSnapshot();
+    if (!options?.skipSnapshotSync) {
+      await get().syncFromSnapshot();
+    }
     await get().syncPreloadNextTrack();
   },
 
-  adoptExternalLaunchTracks: async (tracks: Track[], playMode?: PlayMode) => {
+  adoptExternalLaunchTracks: async (
+    tracks: Track[],
+    playMode?: PlayMode,
+    options?: { skipSnapshotSync?: boolean }
+  ) => {
     if (tracks.length === 0) return;
     const contextName = translate("library.categories.externalOpen");
     const deduped = dedupeTracksById(tracks);
@@ -273,7 +282,9 @@ export const createQueueSlice: LibrarySliceCreator<QueueSlice> = (set, get) => (
       },
     }).catch(() => {});
 
-    await get().syncFromSnapshot();
+    if (!options?.skipSnapshotSync) {
+      await get().syncFromSnapshot();
+    }
     await get().syncPreloadNextTrack();
   },
 

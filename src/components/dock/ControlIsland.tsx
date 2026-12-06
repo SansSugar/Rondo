@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence, useMotionValue, animate } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { usePlayerStore } from "../../stores/usePlayerStore";
 import { realtimeBus } from "../../stores/realtimeBus";
 import { useLibraryStore, getPlayModeLabel } from "../../stores/useLibraryStore";
@@ -172,7 +171,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   const isPointerDownOnDockRef = useRef<DockItemId | null>(null);
   const tooltipTimerRef = useRef<number | null>(null);
 
-  const [isDesktopLyricActive, setIsDesktopLyricActive] = useState(false);
+  const isDesktopLyricActive = useSettingsStore((s) => s.lyricWindowVisible);
   const isLiked = currentTrack?.is_favorite ?? false;
 
   const handleIslandPointerLeave = () => {
@@ -195,31 +194,6 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
       mouseY: e.clientY - rect.top,
     });
   };
-
-  useEffect(() => {
-    let active = true;
-    let unlisten: (() => void) | undefined;
-
-    invoke<{ visible: boolean }>("get_lyric_window_state")
-      .then((state) => {
-        if (active) setIsDesktopLyricActive(Boolean(state?.visible));
-      })
-      .catch(() => {});
-
-    listen<{ visible: boolean }>("lyric://window-state", (event) => {
-      if (active && event.payload) {
-        setIsDesktopLyricActive(Boolean(event.payload.visible));
-      }
-    }).then((fn) => {
-      if (active) unlisten = fn;
-      else fn();
-    });
-
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, []);
 
   // volume/more 互切时复用 sessionId，使 React 保留同一胶囊实例以触发平滑平移与宽度插值
   const openSmallMenu = useCallback(
@@ -649,7 +623,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     try {
       const next = await invoke<{ visible: boolean }>("toggle_lyric_window");
       const nextVisible = Boolean(next?.visible);
-      setIsDesktopLyricActive(nextVisible);
+      useSettingsStore.getState().applyBackendLyricState({ visible: nextVisible });
       return nextVisible;
     } catch (err) {
       console.warn("切换任务栏/桌面歌词窗口失败:", err);

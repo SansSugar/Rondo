@@ -222,6 +222,17 @@ pub(crate) fn handle_cover_protocol_request(
         return;
     };
 
+    // 命中冷启动或近期封面内存热缓存时直接同步响应，免去线程池切换与磁盘 stat/read
+    if let Some((mime, bytes)) = library::lookup_hot_cover_cache(&hash, tier) {
+        responder.respond(build_cover_http_response(
+            200,
+            mime,
+            "public, max-age=31536000, immutable",
+            bytes,
+        ));
+        return;
+    }
+
     tauri::async_runtime::spawn_blocking(move || {
         let Some(app_paths) = app_handle.try_state::<AppPaths>() else {
             responder.respond(build_cover_http_response(

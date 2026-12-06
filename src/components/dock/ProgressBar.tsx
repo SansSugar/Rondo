@@ -4,6 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { usePlayerStore } from "../../stores/usePlayerStore";
 import { realtimeBus } from "../../stores/realtimeBus";
 import { useLibraryStore } from "../../stores/useLibraryStore";
+import {
+  getCachedTrackWaveform,
+  normalizeWaveformPeaks,
+  setCachedTrackWaveform,
+} from "../../stores/startupBootstrap";
 import { useResolvedTheme } from "../../utils/theme";
 
 function formatTime(ms: number): string {
@@ -163,7 +168,7 @@ const ProgressBarInner: React.FC = () => {
     );
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!grooveRef.current) return;
     measureGrooveMetrics();
     window.addEventListener("resize", measureGrooveMetrics);
@@ -308,15 +313,23 @@ const ProgressBarInner: React.FC = () => {
     }
   }, []);
 
-  // 64 柱音频波形包络（由后端异步解码/缓存提供，加载中或失败时回退至 0.42 均匀占位）
-  const [waveformHeights, setWaveformHeights] = useState<number[]>(() =>
-    Array(64).fill(0.42)
-  );
+  // 64 柱音频波形包络（优先命中冷启动与前端 LRU 缓存，未命中时再由后端异步读取/解码）
+  const [waveformHeights, setWaveformHeights] = useState<number[]>(() => {
+    const initialId = currentTrack?.id;
+    const cached = initialId ? getCachedTrackWaveform(initialId) : undefined;
+    return cached ?? Array(64).fill(0.42);
+  });
 
   useEffect(() => {
     const trackId = currentTrack?.id;
     if (!trackId) {
       setWaveformHeights(Array(64).fill(0.42));
+      return;
+    }
+
+    const cached = getCachedTrackWaveform(trackId);
+    if (cached) {
+      setWaveformHeights((prev) => (prev === cached ? prev : cached));
       return;
     }
 
@@ -326,9 +339,9 @@ const ProgressBarInner: React.FC = () => {
     invoke<number[]>("get_track_waveform", { trackId })
       .then((peaks) => {
         if (cancelled || !Array.isArray(peaks) || peaks.length === 0) return;
-        setWaveformHeights(
-          peaks.map((v) => Math.min(Math.max(Number.isFinite(v) ? v : 0.35, 0.18), 1.0))
-        );
+        const normalized = normalizeWaveformPeaks(peaks);
+        setCachedTrackWaveform(trackId, normalized);
+        setWaveformHeights(normalized);
       })
       .catch((err) => {
         if (!cancelled) {

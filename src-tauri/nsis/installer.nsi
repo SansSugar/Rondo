@@ -83,6 +83,8 @@ Var ElevatedRelaunch
 Var StandardRadio
 Var PortableRadio
 Var PortableInstDir
+Var ReinstallVersionCmp
+Var ExistingInstallUseHKCU
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -293,9 +295,19 @@ Function PageReinstall
     Goto compare_version
   wix_loop_done:
 
-  ; Check if there is an existing installation, if not, abort the reinstall page
+  ; Check if there is an existing installation (prefer current SHCTX, fallback to HKCU when in AllUsers mode for legacy per-user installs)
+  StrCpy $ExistingInstallUseHKCU 0
   ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""
   ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+  ${If} "$R0$R1" == ""
+    ${If} $AllUsersMode = 1
+      ReadRegStr $R0 HKCU "${UNINSTKEY}" ""
+      ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
+      ${If} "$R0$R1" != ""
+        StrCpy $ExistingInstallUseHKCU 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
   ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
 
   ; Compare this installar version with the existing installation
@@ -304,6 +316,8 @@ Function PageReinstall
   StrCpy $R4 "$(older)"
   ${If} $WixMode = 1
     ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
+  ${ElseIf} $ExistingInstallUseHKCU = 1
+    ReadRegStr $R0 HKCU "${UNINSTKEY}" "DisplayVersion"
   ${Else}
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ${EndIf}
@@ -311,20 +325,21 @@ Function PageReinstall
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  StrCpy $ReinstallVersionCmp $R0
   ; Reinstalling the same version
-  ${If} $R0 = 0
+  ${If} $ReinstallVersionCmp = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
     StrCpy $R2 "$(addOrReinstall)"
     StrCpy $R3 "$(uninstallApp)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
   ; Upgrading
-  ${ElseIf} $R0 = 1
+  ${ElseIf} $ReinstallVersionCmp = 1
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     StrCpy $R3 "$(dontUninstall)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
   ; Downgrading
-  ${ElseIf} $R0 = -1
+  ${ElseIf} $ReinstallVersionCmp = -1
     StrCpy $R1 "$(newerVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     !if "${ALLOWDOWNGRADES}" == "true"
@@ -361,7 +376,7 @@ Function PageReinstall
     Pop $R3
     ; Disable this radio button if downgrading and downgrades are disabled
     !if "${ALLOWDOWNGRADES}" == "false"
-      ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
+      ${IfThen} $ReinstallVersionCmp = -1 ${|} EnableWindow $R3 0 ${|}
     !endif
     ${NSD_OnClick} $R3 PageReinstallUpdateSelection
 
@@ -399,23 +414,23 @@ Function PageLeaveReinstall
     Goto reinst_done
   ${EndIf}
 
-  ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
+  ; $ReinstallVersionCmp holds whether same(0)/upgrading(1)/downgrading(-1) version
   ; $R1 holds the radio buttons state:
   ;   1 => first choice was selected
   ;   0 => second choice was selected
-  ${If} $R0 = 0 ; Same version, proceed
+  ${If} $ReinstallVersionCmp = 0 ; Same version, proceed
     ${If} $R1 = 1              ; User chose to add/reinstall
       Goto reinst_done
     ${Else}                    ; User chose to uninstall
       Goto reinst_uninstall
     ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
+  ${ElseIf} $ReinstallVersionCmp = 1 ; Upgrading
     ${If} $R1 = 1              ; User chose to uninstall
       Goto reinst_uninstall
     ${Else}
       Goto reinst_done         ; User chose NOT to uninstall
     ${EndIf}
-  ${ElseIf} $R0 = -1 ; Downgrading
+  ${ElseIf} $ReinstallVersionCmp = -1 ; Downgrading
     ${If} $R1 = 1              ; User chose to uninstall
       Goto reinst_uninstall
     ${Else}
@@ -426,19 +441,28 @@ Function PageLeaveReinstall
   reinst_uninstall:
     HideWindow
     ClearErrors
+    StrCpy $4 $INSTDIR
 
     ${If} $WixMode = 1
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ${If} $4 == ""
-        ReadRegStr $4 SHCTX "Software\rondo\${PRODUCTNAME}" ""
+      ${If} $ExistingInstallUseHKCU = 1
+        ReadRegStr $4 HKCU "${MANUPRODUCTKEY}" ""
+        ${If} $4 == ""
+          ReadRegStr $4 HKCU "Software\rondo\${PRODUCTNAME}" ""
+        ${EndIf}
+        ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
+      ${Else}
+        ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+        ${If} $4 == ""
+          ReadRegStr $4 SHCTX "Software\rondo\${PRODUCTNAME}" ""
+        ${EndIf}
+        ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${EndIf}
       ${If} $4 == ""
         StrCpy $4 $INSTDIR
       ${EndIf}
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
       StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
@@ -450,7 +474,7 @@ Function PageLeaveReinstall
     ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
 
     ${If} $0 <> 0
-    ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${OrIf} ${FileExists} "$4\${MAINBINARYNAME}.exe"
       ; User cancelled wix uninstaller? return to select un/reinstall page
       ${If} $WixMode = 1
       ${AndIf} $0 = 1602
@@ -474,6 +498,12 @@ Function PageLeaveReinstall
     ${AndIf} $4 != ""
       Delete "$4\uninstall.exe"
       RMDir "$4"
+    ${EndIf}
+
+    ; 同版本维护页仅在选择“卸载 Rondo”时才会进入 reinst_uninstall，卸载完成后直接退出向导
+    ${If} $ReinstallVersionCmp = 0
+    ${AndIf} $WixMode = 0
+      Quit
     ${EndIf}
   reinst_done:
 FunctionEnd
@@ -623,26 +653,28 @@ Function .onInit
 
   !insertmacro SetContext
 
-  ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
-    ; Set default install location
-    !if "${INSTALLMODE}" == "perMachine"
-      ${If} ${RunningX64}
-        !if "${ARCH}" == "x64"
-          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
-        !else if "${ARCH}" == "arm64"
-          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
-        !else
+  !if "${INSTALLMODE}" != "both"
+    ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+      ; Set default install location
+      !if "${INSTALLMODE}" == "perMachine"
+        ${If} ${RunningX64}
+          !if "${ARCH}" == "x64"
+            StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+          !else if "${ARCH}" == "arm64"
+            StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+          !else
+            StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
+          !endif
+        ${Else}
           StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
-        !endif
-      ${Else}
-        StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
-      ${EndIf}
-    !else if "${INSTALLMODE}" == "currentUser"
-      StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
-    !endif
+        ${EndIf}
+      !else if "${INSTALLMODE}" == "currentUser"
+        StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+      !endif
 
-    Call RestorePreviousInstallLocation
-  ${EndIf}
+      Call RestorePreviousInstallLocation
+    ${EndIf}
+  !endif
 
 
   !if "${INSTALLMODE}" == "both"
@@ -993,7 +1025,15 @@ Function un.onInit
         StrCpy $R9 "/ELEVATED"
         ${IfThen} $PassiveMode = 1 ${|} StrCpy $R9 "$R9 /P" ${|}
         ${IfThen} $UpdateMode = 1  ${|} StrCpy $R9 "$R9 /UPDATE" ${|}
-        System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$EXEPATH", w "$R9", w "", i 1) i .R4'
+        ; NSIS 卸载器启动时会将自身复制到 %TEMP%\~nsu*.tmp 并以 _?=$INSTDIR 重启，
+        ; 此处必须优先提权原安装目录下的 uninstall.exe（而非 $EXEPATH 临时副本），
+        ; 否则提权后因缺失 _?= 会将 $INSTDIR 误判为 %TEMP%\~nsu*.tmp 且无法删除真实文件
+        ${If} ${FileExists} "$INSTDIR\uninstall.exe"
+          System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$INSTDIR\uninstall.exe", w "$R9", w "", i 1) i .R4'
+        ${Else}
+          StrCpy $R9 "$R9 _?=$INSTDIR"
+          System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$EXEPATH", w "$R9", w "", i 1) i .R4'
+        ${EndIf}
         Quit
       ${EndIf}
       SetShellVarContext all
