@@ -29,10 +29,13 @@ export const DEFAULT_DOCK_BUTTON_ORDER: string[] = [
 
 export const DEFAULT_GLOBAL_HOTKEYS: GlobalHotkeyConfig = {
   playPause: "Ctrl + Alt + Space",
-  previous: "Ctrl + Alt + Left",
-  next: "Ctrl + Alt + Right",
-  volumeUp: "Ctrl + Alt + Up",
-  volumeDown: "Ctrl + Alt + Down",
+  previous: "Ctrl + Alt + S",
+  next: "Ctrl + Alt + F",
+  volumeUp: "Ctrl + Alt + E",
+  volumeDown: "Ctrl + Alt + D",
+  toggleMute: "Ctrl + Alt + X",
+  abRepeat: "Ctrl + Alt + R",
+  toggleLyric: "Ctrl + Alt + C",
 };
 
 export const DEFAULT_SETTINGS: SettingsConfig = {
@@ -52,13 +55,12 @@ export const DEFAULT_SETTINGS: SettingsConfig = {
   lyricAutoHideOnFullscreen: true,
   hotkeys: {
     playPause: "Space",
-    previous: "Ctrl + Left",
-    next: "Ctrl + Right",
-    volumeUp: "Ctrl + Up",
-    volumeDown: "Ctrl + Down",
+    previous: "Ctrl + S",
+    next: "Ctrl + F",
+    volumeUp: "Ctrl + E",
+    volumeDown: "Ctrl + D",
+    toggleMute: "Ctrl + X",
     abRepeat: "Ctrl + R",
-    toggleLibrary: "Ctrl + M",
-    toggleEq: "Ctrl + E",
   },
   globalHotkeysEnabled: true,
   globalHotkeys: { ...DEFAULT_GLOBAL_HOTKEYS },
@@ -95,7 +97,7 @@ interface SettingsState extends SettingsConfig {
     key: string
   ) => Promise<GlobalHotkeyEntryStatus[]>;
   refreshGlobalHotkeyStatus: () => Promise<void>;
-  recheckGlobalHotkeys: () => Promise<GlobalHotkeyEntryStatus[]>;
+  resetGlobalHotkeys: () => Promise<GlobalHotkeyEntryStatus[]>;
   applyGlobalHotkeyStatuses: (statuses: GlobalHotkeyEntryStatus[]) => void;
   /** 合并后端下发的歌词窗口状态字段，无变更时跳过状态更新与持久化 */
   applyBackendLyricState: (partial: {
@@ -106,6 +108,7 @@ interface SettingsState extends SettingsConfig {
     taskbarAutoHide?: boolean;
   }) => void;
   updateHotkey: (action: keyof HotkeyConfig, key: string) => void;
+  resetHotkeys: () => void;
   resetAllSettings: () => Promise<void>;
 }
 
@@ -178,15 +181,17 @@ function areSettingsEqual(a: SettingsConfig, b: SettingsConfig): boolean {
     a.hotkeys.next === b.hotkeys.next &&
     a.hotkeys.volumeUp === b.hotkeys.volumeUp &&
     a.hotkeys.volumeDown === b.hotkeys.volumeDown &&
+    a.hotkeys.toggleMute === b.hotkeys.toggleMute &&
     a.hotkeys.abRepeat === b.hotkeys.abRepeat &&
-    a.hotkeys.toggleLibrary === b.hotkeys.toggleLibrary &&
-    a.hotkeys.toggleEq === b.hotkeys.toggleEq &&
     a.globalHotkeysEnabled === b.globalHotkeysEnabled &&
     a.globalHotkeys.playPause === b.globalHotkeys.playPause &&
     a.globalHotkeys.previous === b.globalHotkeys.previous &&
     a.globalHotkeys.next === b.globalHotkeys.next &&
     a.globalHotkeys.volumeUp === b.globalHotkeys.volumeUp &&
-    a.globalHotkeys.volumeDown === b.globalHotkeys.volumeDown
+    a.globalHotkeys.volumeDown === b.globalHotkeys.volumeDown &&
+    a.globalHotkeys.toggleMute === b.globalHotkeys.toggleMute &&
+    a.globalHotkeys.abRepeat === b.globalHotkeys.abRepeat &&
+    a.globalHotkeys.toggleLyric === b.globalHotkeys.toggleLyric
   );
 }
 
@@ -453,9 +458,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
 
-  recheckGlobalHotkeys: async () => {
+  resetGlobalHotkeys: async () => {
+    const nextGlobalHotkeys = { ...DEFAULT_GLOBAL_HOTKEYS };
+    set({ globalHotkeys: nextGlobalHotkeys });
     try {
-      const statuses = await invoke<GlobalHotkeyEntryStatus[]>("recheck_global_hotkeys");
+      const statuses = await invoke<GlobalHotkeyEntryStatus[]>("sync_global_hotkeys", {
+        enabled: get().globalHotkeysEnabled,
+        hotkeys: nextGlobalHotkeys,
+      });
       set({ globalHotkeyStatuses: statuses });
       return statuses;
     } catch {
@@ -519,6 +529,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const newHotkeys = { ...get().hotkeys, [action]: key };
     set({ hotkeys: newHotkeys });
     scheduleSettingsPersist(extractSettings({ ...get(), hotkeys: newHotkeys }), true);
+  },
+
+  resetHotkeys: () => {
+    const nextHotkeys = { ...DEFAULT_SETTINGS.hotkeys };
+    set({ hotkeys: nextHotkeys });
+    scheduleSettingsPersist(extractSettings({ ...get(), hotkeys: nextHotkeys }), true);
   },
 
   resetAllSettings: async () => {
