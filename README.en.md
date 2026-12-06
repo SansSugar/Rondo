@@ -88,3 +88,5 @@ Built with [miniaudio](https://github.com/mackron/miniaudio), [stb_vorbis](https
 ## License
 
 This project is open-sourced under the GNU GPL v3.0 license. See [LICENSE](./LICENSE) for the full text.
+
+Album artwork and lyrics shown in the screenshots belong to their respective copyright holders and are used solely to demonstrate the player interface. If you believe any content infringes your rights, please contact us via Issues or email for removal.

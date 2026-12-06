@@ -88,3 +88,5 @@ npm run build:release
 ## License
 
 本项目采用 GNU GPL v3.0 协议开源，完整许可条款请参阅 [LICENSE](./LICENSE) 文件。
+
+演示截图中的专辑封面与歌词版权归原版权方所有，仅用于展示播放器界面效果；如有侵权，请通过 Issue 或邮件联系删除。
