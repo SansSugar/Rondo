@@ -231,9 +231,9 @@ function computeModalMorphGeometry(
     if (slotEl) {
       const slotRect = slotEl.getBoundingClientRect();
 
-      // 胶囊底边需与 ControlIsland 中 bottom: calc(100% + 44px) 对齐，并换算为两者的中心坐标差
+      // 胶囊底边需与 ControlIsland 中 bottom: calc(100% + 45px) 对齐，并换算为两者的中心坐标差
       const anchorCenterX = slotRect.left + slotRect.width / 2;
-      const anchorBottomY = slotRect.top - 44;
+      const anchorBottomY = slotRect.top - 45;
       const anchorCenterY = anchorBottomY - tipHeight / 2;
 
       const targetCenterX = rect.left + rect.width / 2;

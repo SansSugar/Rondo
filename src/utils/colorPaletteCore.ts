@@ -36,7 +36,7 @@ export interface AmbientPalette {
   accentRgb: string;
   /** 半透明光晕色 `rgba(...)` */
   accentGlow: string;
-  /** `1` 表示彩色封面，`0` 表示黑白/低饱和度封面，映射至 `--ambient-sat` */
+  /** 彩色丰度系数 `[0, 1]`：`0` 为黑白封面，低饱和封面平滑衰减，高饱和封面为 `1`，映射至 `--ambient-sat` */
   saturationScale: number;
   /** 是否判定为黑白或极低饱和度封面 */
   isMonochrome: boolean;
@@ -47,11 +47,24 @@ const HUE_BIN_COUNT = 72; // 每桶 5°
 const BIN_STEP_DEG = 360 / HUE_BIN_COUNT;
 const SMOOTH_KERNEL = [0.06, 0.15, 0.24, 0.30, 0.24, 0.15, 0.06] as const;
 
-const MIN_CHROMATIC_OKLCH_C = 0.045;
-const MIN_CHROMATIC_OKLCH_L = 0.24;
-const MAX_CHROMATIC_OKLCH_L = 0.96;
-const MIN_CHROMATIC_AREA_RATIO = 0.035;
-const MIN_CHROMATIC_PIXEL_COUNT = 20;
+const MIN_BG_TINT_OKLCH_C = 0.012;
+const MAX_BG_TINT_OKLCH_C = 0.055;
+const MIN_BG_TINT_OKLCH_L = 0.48;
+const MAX_BG_TINT_OKLCH_L = 0.94;
+const MIN_BG_TINT_AREA_RATIO = 0.10;
+const MIN_BG_TINT_ANGLE_DEG = 45;
+
+const MIN_SIGNAL_OKLCH_C = 0.018;
+const SOFT_FULL_OKLCH_C = 0.052;
+const STRONG_CHROMATIC_OKLCH_C = 0.042;
+const MIN_CHROMATIC_OKLCH_L = 0.18;
+const MAX_CHROMATIC_OKLCH_L = 0.97;
+
+const MIN_SOFT_CHROMATIC_PIXEL_COUNT = 24;
+const MIN_STRONG_CHROMATIC_PIXEL_COUNT = 12;
+const MIN_EFFECTIVE_CHROMA_AREA = 0.025;
+const MIN_STRONG_CHROMA_AREA = 0.022;
+const MIN_SOFT_ONLY_CHROMA_AREA = 0.045;
 
 const MIN_PEAK_ANGLE_DEG = 32;
 const MIN_SECONDARY_PEAK_RATIO = 0.10;
@@ -282,13 +295,18 @@ function clampRange(val: number, min: number, max: number): number {
   return val < min ? min : val > max ? max : val;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
 /**
  * 求解桌面歌词与深色任务栏高亮色：
- * 钳制 OKLCH 明度 L ∈ [0.835, 0.868]、色度 C ∈ [0.075, 0.115]，
- * 对 sRGB 高明度不对称区（蓝紫 270°、黄绿 108°）做明度补偿；peakChroma < 0.03 时回退 `#F8FAFC`。
+ * 钳制 OKLCH 明度 L ∈ [0.835, 0.868]、色度 C ∈ [0.038, 0.115]（随峰值色度平滑收敛），
+ * 对 sRGB 高明度不对称区（蓝紫 270°、黄绿 108°）做明度补偿；peakChroma < 0.026 时回退 `#F8FAFC`。
  */
 export function solveDesktopLyricColor(hDeg: number, peakChroma: number): RgbTuple {
-  if (!Number.isFinite(peakChroma) || peakChroma < 0.03) {
+  if (!Number.isFinite(peakChroma) || peakChroma < 0.026) {
     return { r: 248, g: 250, b: 252 };
   }
 
@@ -303,7 +321,7 @@ export function solveDesktopLyricColor(hDeg: number, peakChroma: number): RgbTup
   }
 
   targetL = clampRange(targetL, 0.835, 0.868);
-  const desiredC = clampRange(peakChroma * 0.72, 0.075, 0.115);
+  const desiredC = clampRange(peakChroma * 0.85, 0.038, 0.115);
   return oklchToClampedSrgb(targetL, desiredC, hDeg);
 }
 
@@ -390,9 +408,18 @@ export function extractPaletteFromPixels(
   const binCosSum = new Float64Array(HUE_BIN_COUNT);
   const binSinSum = new Float64Array(HUE_BIN_COUNT);
 
+  // 低饱和环境底色直方图：供单主色封面拾取大面积冷/暖灰底或淡天空色，避免兜底捏造色相
+  const bgWeights = new Float64Array(HUE_BIN_COUNT);
+  const bgChromaSum = new Float64Array(HUE_BIN_COUNT);
+  const bgCosSum = new Float64Array(HUE_BIN_COUNT);
+  const bgSinSum = new Float64Array(HUE_BIN_COUNT);
+  const bgAreaBins = new Float64Array(HUE_BIN_COUNT);
+
   let totalValidWeight = 0;
-  let chromaticSpatialWeight = 0;
-  let chromaticPixelCount = 0;
+  let softChromaticSpatialWeight = 0;
+  let strongChromaticSpatialWeight = 0;
+  let softChromaticPixelCount = 0;
+  let strongChromaticPixelCount = 0;
 
   const halfW = Math.max(1, width * 0.5);
   const halfH = Math.max(1, height * 0.5);
@@ -411,9 +438,10 @@ export function extractPaletteFromPixels(
 
       const nx = (x - centerX) / halfW;
       const radial2 = Math.min(1, (nx * nx + ny * ny) * 0.5);
-      let spatialWeight = 1.0 - 0.65 * radial2;
+      // 温和径向衰减（角落仍保留 70% 权重），防止人像居中肤色压制四周天空与环境背景
+      let spatialWeight = 1.0 - 0.30 * radial2;
       if (isRowBorder || (applyBorderPenalty && (x < 2 || x >= width - 2))) {
-        spatialWeight *= 0.35;
+        spatialWeight *= 0.45;
       }
 
       totalValidWeight += spatialWeight;
@@ -424,28 +452,62 @@ export function extractPaletteFromPixels(
 
       const [L, C, h] = rgbToOklch(r, g, b);
 
-      // 过滤过暗、过亮与低感知色度的近黑/近白/灰度噪声像素
-      if (
-        L < MIN_CHROMATIC_OKLCH_L ||
-        L > MAX_CHROMATIC_OKLCH_L ||
-        C < MIN_CHROMATIC_OKLCH_C
-      ) {
+      if (L < MIN_CHROMATIC_OKLCH_L || L > MAX_CHROMATIC_OKLCH_L || C < MIN_BG_TINT_OKLCH_C) {
         continue;
       }
 
-      chromaticSpatialWeight += spatialWeight;
-      chromaticPixelCount += 1;
-
-      const lightnessWeight = Math.max(0.15, 1.0 - Math.abs(L - 0.58) * 1.15);
-      const weight = Math.pow(C, 1.35) * lightnessWeight * spatialWeight;
-
       const bin = Math.min(HUE_BIN_COUNT - 1, Math.floor((h % 360) / BIN_STEP_DEG));
       const hRad = (h * Math.PI) / 180;
+      const cosH = Math.cos(hRad);
+      const sinH = Math.sin(hRad);
+
+      // 仅采样中亮中性画布域（L >= 0.48），物理隔绝黑皮衣/深阴影反光偏色被误判为浅色背景
+      if (C < MAX_BG_TINT_OKLCH_C && L >= MIN_BG_TINT_OKLCH_L && L <= MAX_BG_TINT_OKLCH_L) {
+        const bgW = spatialWeight * smoothstep(MIN_BG_TINT_OKLCH_C, 0.024, C) * C;
+        bgWeights[bin] += bgW;
+        bgChromaSum[bin] += C * bgW;
+        bgCosSum[bin] += cosH * bgW;
+        bgSinSum[bin] += sinH * bgW;
+        bgAreaBins[bin] += spatialWeight;
+      }
+
+      if (C < MIN_SIGNAL_OKLCH_C) {
+        continue;
+      }
+
+      // 软色度门控：让大片低饱和天空/胶片灰蓝平滑入桶，避免单点硬阈值一刀切丢失
+      const chromaGate = smoothstep(MIN_SIGNAL_OKLCH_C, SOFT_FULL_OKLCH_C, C);
+      softChromaticSpatialWeight += spatialWeight * chromaGate;
+      if (chromaGate > 0.15) {
+        softChromaticPixelCount += 1;
+      }
+      if (C >= STRONG_CHROMATIC_OKLCH_C && L >= 0.22) {
+        strongChromaticSpatialWeight += spatialWeight;
+        strongChromaticPixelCount += 1;
+      }
+
+      // 平顶梯形明度权重：L ∈ [0.34, 0.78] 满权，对深蓝服装与明亮天空保持公平
+      let lightnessWeight = 1.0;
+      if (L < 0.34) {
+        lightnessWeight = clampRange(
+          0.30 + 0.70 * ((L - MIN_CHROMATIC_OKLCH_L) / (0.34 - MIN_CHROMATIC_OKLCH_L)),
+          0.30,
+          1.0
+        );
+      } else if (L > 0.78) {
+        lightnessWeight = clampRange(
+          0.25 + 0.75 * ((MAX_CHROMATIC_OKLCH_L - L) / (MAX_CHROMATIC_OKLCH_L - 0.78)),
+          0.25,
+          1.0
+        );
+      }
+
+      const weight = chromaGate * Math.pow(C, 1.25) * lightnessWeight * spatialWeight;
 
       binWeights[bin] += weight;
       binChromaSum[bin] += C * weight;
-      binCosSum[bin] += Math.cos(hRad) * weight;
-      binSinSum[bin] += Math.sin(hRad) * weight;
+      binCosSum[bin] += cosH * weight;
+      binSinSum[bin] += sinH * weight;
     }
   }
 
@@ -453,48 +515,65 @@ export function extractPaletteFromPixels(
     return DEFAULT_AMBIENT_PALETTE;
   }
 
-  // 黑白 / 极低饱和度封面识别：防止角落小印章或彩色文字劫持全应用配色
+  const effectiveChromaArea = softChromaticSpatialWeight / totalValidWeight;
+  const strongChromaArea = strongChromaticSpatialWeight / totalValidWeight;
+
+  // 黑白 / 极低饱和度封面识别：防止角落小印章或扫描灰噪劫持全应用配色，同时保留大片莫兰迪低饱和封面
   if (
-    chromaticPixelCount < MIN_CHROMATIC_PIXEL_COUNT ||
-    chromaticSpatialWeight / totalValidWeight < MIN_CHROMATIC_AREA_RATIO
+    softChromaticPixelCount < MIN_SOFT_CHROMATIC_PIXEL_COUNT ||
+    (effectiveChromaArea < MIN_EFFECTIVE_CHROMA_AREA && strongChromaArea < MIN_STRONG_CHROMA_AREA) ||
+    (strongChromaticPixelCount < MIN_STRONG_CHROMATIC_PIXEL_COUNT &&
+      effectiveChromaArea < MIN_SOFT_ONLY_CHROMA_AREA)
   ) {
     return MONOCHROME_AMBIENT_PALETTE;
   }
 
-  // 循环高斯核平滑（跨越 0°/360° 无缝卷积，彻底消除正红桶边界割裂）
-  const smoothed = new Float64Array(HUE_BIN_COUNT);
   const radius = 3;
-  for (let i = 0; i < HUE_BIN_COUNT; i++) {
-    let acc = 0;
-    for (let offset = -radius; offset <= radius; offset++) {
-      const targetBin = (i + offset + HUE_BIN_COUNT) % HUE_BIN_COUNT;
-      acc += binWeights[targetBin] * SMOOTH_KERNEL[offset + radius];
+  const smoothHistogram = (source: Float64Array): Float64Array => {
+    const out = new Float64Array(HUE_BIN_COUNT);
+    for (let i = 0; i < HUE_BIN_COUNT; i++) {
+      let acc = 0;
+      for (let offset = -radius; offset <= radius; offset++) {
+        const targetBin = (i + offset + HUE_BIN_COUNT) % HUE_BIN_COUNT;
+        acc += source[targetBin] * SMOOTH_KERNEL[offset + radius];
+      }
+      out[i] = acc;
     }
-    smoothed[i] = acc;
-  }
+    return out;
+  };
 
-  const resolvePeakStats = (centerBin: number): ExtractedPeak | null => {
+  const resolvePeakFrom = (
+    centerBin: number,
+    weights: Float64Array,
+    chromaSum: Float64Array,
+    cosSum: Float64Array,
+    sinSum: Float64Array,
+    smoothedWeights: Float64Array
+  ): ExtractedPeak | null => {
     let wSum = 0;
     let cSum = 0;
-    let cosSum = 0;
-    let sinSum = 0;
+    let cosAcc = 0;
+    let sinAcc = 0;
     for (let offset = -radius; offset <= radius; offset++) {
       const b = (centerBin + offset + HUE_BIN_COUNT) % HUE_BIN_COUNT;
-      wSum += binWeights[b];
-      cSum += binChromaSum[b];
-      cosSum += binCosSum[b];
-      sinSum += binSinSum[b];
+      wSum += weights[b];
+      cSum += chromaSum[b];
+      cosAcc += cosSum[b];
+      sinAcc += sinSum[b];
     }
     if (wSum <= 0) return null;
-    const hOk = ((Math.atan2(sinSum, cosSum) * 180) / Math.PI + 360) % 360;
+    const hOk = ((Math.atan2(sinAcc, cosAcc) * 180) / Math.PI + 360) % 360;
     const cOk = cSum / wSum;
     return {
       bin: centerBin,
-      weight: smoothed[centerBin],
+      weight: smoothedWeights[centerBin],
       hOk,
       cOk,
     };
   };
+
+  // 循环高斯核平滑（跨越 0°/360° 无缝卷积，彻底消除正红桶边界割裂）
+  const smoothed = smoothHistogram(binWeights);
 
   let bestBin1 = -1;
   let bestSmooth1 = 0;
@@ -505,7 +584,10 @@ export function extractPaletteFromPixels(
     }
   }
 
-  const peak1 = bestBin1 >= 0 ? resolvePeakStats(bestBin1) : null;
+  const peak1 =
+    bestBin1 >= 0
+      ? resolvePeakFrom(bestBin1, binWeights, binChromaSum, binCosSum, binSinSum, smoothed)
+      : null;
   if (!peak1) {
     return MONOCHROME_AMBIENT_PALETTE;
   }
@@ -523,7 +605,10 @@ export function extractPaletteFromPixels(
       bestBin2 = i;
     }
   }
-  const peak2 = bestBin2 >= 0 ? resolvePeakStats(bestBin2) : null;
+  const peak2 =
+    bestBin2 >= 0
+      ? resolvePeakFrom(bestBin2, binWeights, binChromaSum, binCosSum, binSinSum, smoothed)
+      : null;
 
   let bestBin3 = -1;
   let bestSmooth3 = 0;
@@ -541,13 +626,59 @@ export function extractPaletteFromPixels(
       }
     }
   }
-  const peak3 = bestBin3 >= 0 ? resolvePeakStats(bestBin3) : null;
+  const peak3 =
+    bestBin3 >= 0
+      ? resolvePeakFrom(bestBin3, binWeights, binChromaSum, binCosSum, binSinSum, smoothed)
+      : null;
 
-  const accentDesiredC = clampRange(peak1.cOk * 1.12, 0.115, 0.215);
+  // 单主色封面无次峰时，尝试从低饱和背景底色拾取真实冷/暖中性倾向（如大片冷灰底）
+  let bgTintPeak: ExtractedPeak | null = null;
+  if (!peak2) {
+    const bgSmoothed = smoothHistogram(bgWeights);
+    let bestBgBin = -1;
+    let bestBgSmooth = 0;
+    for (let i = 0; i < HUE_BIN_COUNT; i++) {
+      if (bgSmoothed[i] <= 0) continue;
+      const candidateHue = (i + 0.5) * BIN_STEP_DEG;
+      if (
+        getHueDistance(candidateHue, peak1.hOk) >= MIN_BG_TINT_ANGLE_DEG &&
+        bgSmoothed[i] > bestBgSmooth
+      ) {
+        bestBgSmooth = bgSmoothed[i];
+        bestBgBin = i;
+      }
+    }
+    if (bestBgBin >= 0) {
+      let bgWindowArea = 0;
+      for (let offset = -4; offset <= 4; offset++) {
+        bgWindowArea += bgAreaBins[(bestBgBin + offset + HUE_BIN_COUNT) % HUE_BIN_COUNT];
+      }
+      if (bgWindowArea / totalValidWeight >= MIN_BG_TINT_AREA_RATIO) {
+        bgTintPeak = resolvePeakFrom(
+          bestBgBin,
+          bgWeights,
+          bgChromaSum,
+          bgCosSum,
+          bgSinSum,
+          bgSmoothed
+        );
+      }
+    }
+  }
+
+  // 连续鲜艳度因子：低饱和胶片/莫兰迪封面自动克制收敛，高饱和封面维持通透饱满
+  const peakFactor = smoothstep(0.026, 0.100, peak1.cOk);
+  const areaFactor = smoothstep(0.035, 0.25, effectiveChromaArea);
+  const vividness = clampRange(0.25 + 0.75 * (0.65 * peakFactor + 0.35 * areaFactor), 0.25, 1.0);
+  const saturationScale = Math.round(clampRange(0.32 + 0.68 * vividness, 0.35, 1.0) * 1000) / 1000;
+
+  const lightAccentMinC = 0.048 + 0.067 * vividness;
+  const darkAccentMinC = 0.044 + 0.061 * vividness;
+  const accentDesiredC = clampRange(peak1.cOk * 1.12, lightAccentMinC, 0.215);
   const accentLightRgb = solveAccentColorForTargetY(peak1.hOk, accentDesiredC, TARGET_LIGHT_ACCENT_Y);
   const accentDarkRgb = solveAccentColorForTargetY(
     peak1.hOk,
-    clampRange(peak1.cOk * 1.05, 0.105, 0.195),
+    clampRange(peak1.cOk * 1.05, darkAccentMinC, 0.195),
     TARGET_DARK_ACCENT_Y
   );
   const desktopLyricRgb = solveDesktopLyricColor(peak1.hOk, peak1.cOk);
@@ -555,34 +686,74 @@ export function extractPaletteFromPixels(
   // 回算标准 HSL 色相供所有 CSS hsla(var(--ambient-hue), ...) 消费方使用
   const primaryHue = rgbToHslHue(accentLightRgb.r, accentLightRgb.g, accentLightRgb.b);
 
+  const secondarySource = peak2 ?? bgTintPeak;
+  const isRedZone = peak1.hOk <= 38 || peak1.hOk >= 345;
+  // 红色系兜底向品红/玫红方向微偏，避免 +偏移滑向封面不存在的橘黄色
+  const fallbackShift2 = isRedZone ? -14 : 14;
+  const fallbackShift3 = isRedZone ? 12 : -18;
+
   let secondaryHue: number;
-  if (peak2) {
+  if (secondarySource) {
     const secRepRgb = solveAccentColorForTargetY(
-      peak2.hOk,
-      clampRange(peak2.cOk, 0.09, 0.18),
+      secondarySource.hOk,
+      clampRange(secondarySource.cOk, 0.06, 0.18),
       0.20
     );
     secondaryHue = rgbToHslHue(secRepRgb.r, secRepRgb.g, secRepRgb.b);
   } else {
-    secondaryHue = (primaryHue + 26) % 360;
+    secondaryHue = (primaryHue + fallbackShift2 + 360) % 360;
   }
 
-  // 散景光斑采用高明度低色度 OKLCH；缺少第 2/3 色相峰时取 +26°/-24° 邻近色，避免 180° 互补色割裂
   const hOk1 = peak1.hOk;
-  const hOk2 = peak2 ? peak2.hOk : (hOk1 + 26) % 360;
-  const hOk3 = peak3 ? peak3.hOk : (hOk1 - 24 + 360) % 360;
+  const blob1MinC = 0.016 + 0.022 * vividness;
+  const blob1C = clampRange(peak1.cOk * 0.36, blob1MinC, 0.056);
+  const darkBlob1MinC = 0.018 + 0.024 * vividness;
+  const darkBlob1C = clampRange(peak1.cOk * 0.42, darkBlob1MinC, 0.068);
 
-  const blob1C = clampRange(peak1.cOk * 0.34, 0.038, 0.056);
-  const blob2C = peak2 ? clampRange(peak2.cOk * 0.32, 0.034, 0.050) : 0.042;
-  const blob3C = peak3 ? clampRange(peak3.cOk * 0.28, 0.028, 0.044) : 0.032;
+  let hOk2: number;
+  let blob2C: number;
+  let darkBlob2C: number;
+  if (peak2) {
+    hOk2 = peak2.hOk;
+    const p2Vivid = clampRange(0.25 + 0.75 * smoothstep(0.024, 0.095, peak2.cOk), 0.25, 1.0);
+    blob2C = clampRange(peak2.cOk * 0.38, 0.016 + 0.018 * p2Vivid, 0.050);
+    darkBlob2C = clampRange(peak2.cOk * 0.44, 0.018 + 0.020 * p2Vivid, 0.060);
+  } else if (bgTintPeak) {
+    hOk2 = bgTintPeak.hOk;
+    blob2C = clampRange(bgTintPeak.cOk * 0.85, 0.014, 0.024);
+    darkBlob2C = clampRange(bgTintPeak.cOk * 0.95, 0.016, 0.028);
+  } else {
+    hOk2 = (hOk1 + fallbackShift2 + 360) % 360;
+    blob2C = clampRange(blob1C * 0.62, 0.012, 0.032);
+    darkBlob2C = clampRange(darkBlob1C * 0.62, 0.014, 0.038);
+  }
+
+  let hOk3: number;
+  let blob3C: number;
+  let darkBlob3C: number;
+  if (peak3) {
+    hOk3 = peak3.hOk;
+    const p3Vivid = clampRange(0.25 + 0.75 * smoothstep(0.024, 0.095, peak3.cOk), 0.25, 1.0);
+    blob3C = clampRange(peak3.cOk * 0.32, 0.012 + 0.016 * p3Vivid, 0.044);
+    darkBlob3C = clampRange(peak3.cOk * 0.38, 0.014 + 0.018 * p3Vivid, 0.052);
+  } else if (bgTintPeak) {
+    hOk3 = bgTintPeak.hOk;
+    blob3C = clampRange(blob2C * 0.78, 0.010, 0.020);
+    darkBlob3C = clampRange(darkBlob2C * 0.78, 0.012, 0.024);
+  } else if (peak2) {
+    // 双色封面缺少第三峰时，中间过渡光斑压低色度做空气感衔接，避免干扰主次冷暖格局
+    hOk3 = (hOk1 + fallbackShift3 + 360) % 360;
+    blob3C = clampRange(Math.min(blob1C, blob2C) * 0.68, 0.012, 0.026);
+    darkBlob3C = clampRange(Math.min(darkBlob1C, darkBlob2C) * 0.68, 0.014, 0.030);
+  } else {
+    hOk3 = (hOk1 + fallbackShift3 + 360) % 360;
+    blob3C = clampRange(blob1C * 0.48, 0.010, 0.026);
+    darkBlob3C = clampRange(darkBlob1C * 0.48, 0.012, 0.030);
+  }
 
   const blob1Rgb = oklchToClampedSrgb(0.915, blob1C, hOk1);
   const blob2Rgb = oklchToClampedSrgb(0.925, blob2C, hOk2);
   const blob3Rgb = oklchToClampedSrgb(0.935, blob3C, hOk3);
-
-  const darkBlob1C = clampRange(peak1.cOk * 0.42, 0.042, 0.068);
-  const darkBlob2C = peak2 ? clampRange(peak2.cOk * 0.38, 0.038, 0.060) : 0.046;
-  const darkBlob3C = peak3 ? clampRange(peak3.cOk * 0.34, 0.032, 0.052) : 0.038;
 
   const darkBlob1Rgb = oklchToClampedSrgb(0.25, darkBlob1C, hOk1);
   const darkBlob2Rgb = oklchToClampedSrgb(0.22, darkBlob2C, hOk2);
@@ -605,7 +776,7 @@ export function extractPaletteFromPixels(
     desktopLyricGlowRgb: `${desktopLyricRgb.r}, ${desktopLyricRgb.g}, ${desktopLyricRgb.b}`,
     accentRgb: `${accentLightRgb.r}, ${accentLightRgb.g}, ${accentLightRgb.b}`,
     accentGlow: rgbToRgbaString(accentLightRgb, 0.28),
-    saturationScale: 1,
+    saturationScale,
     isMonochrome: false,
   };
 }

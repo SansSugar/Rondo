@@ -1,13 +1,22 @@
 /**
  * 程序化高分辨率拟真唱机表面资产生成器（Worker OffscreenCanvas 优先，主线程同步 Canvas 兜底）。
- * 包含：3× 超采样各向异性黑胶表面、轻量旋转微纹理，以及 4× 解析圆柱唱臂贴图。
- * 全部按主题做模块级单例缓存，零主线程长任务阻塞与零逐帧 CPU 开销。
+ * 包含：
+ * - 4× 超采样各向异性黑胶表面与轻量旋转微纹理（主题无关，全局单例缓存）
+ * - 主题联动唱机硬件组：3× 超采样 3D 超椭圆底座、4× 旋压铝轴承底座/轴帽、4× 液态铬唱臂与双高度阴影
  */
 
 import {
+  BEARING_CANVAS_SIZE,
+  BearingAssetPair,
+  PLINTH_CANVAS_SIZE,
+  PlinthAsset,
+  renderBearingAssetsToContexts,
+  renderPlinthToContext,
   renderTonearmAssetsToContexts,
+  renderTonearmRestToContext,
   renderVinylMicroSpinToContext,
   renderVinylSurfaceToContext,
+  REST_CANVAS_SIZE,
   TONEARM_METAL_SIZE,
   TONEARM_SHADOW_SIZE,
   TonearmAssetPair,
@@ -16,18 +25,39 @@ import {
   VINYL_SURFACE_SIZE,
 } from "./vinylTextureCore";
 
-export type { TonearmAssetPair, TurntableTheme };
+export type { BearingAssetPair, PlinthAsset, TonearmAssetPair, TurntableTheme };
+
+export interface ThemeDeckAssets {
+  plinthUrl: string;
+  bearingBaseUrl: string;
+  bearingCapUrl: string;
+  restUrl: string;
+  metalUrl: string;
+  shadowUrl: string;
+  contactShadowUrl: string;
+}
 
 let cachedSurfaceUrl: string | null = null;
 let cachedMicroSpinUrl: string | null = null;
-const cachedTonearmAssets: Partial<Record<TurntableTheme, TonearmAssetPair>> = {};
+const cachedThemeDeckAssets: Partial<Record<TurntableTheme, ThemeDeckAssets>> = {};
 
 let inFlightVinylPromise: Promise<{ surfaceUrl: string; microSpinUrl: string }> | null = null;
-const inFlightTonearmPromises: Partial<Record<TurntableTheme, Promise<TonearmAssetPair>>> = {};
+const inFlightThemeDeckPromises: Partial<Record<TurntableTheme, Promise<ThemeDeckAssets>>> = {};
 
 type WorkerResponse =
   | { id: number; kind: "vinyl"; ok: true; surfaceBlob: Blob; microSpinBlob: Blob }
-  | { id: number; kind: "tonearm"; ok: true; metalBlob: Blob; shadowBlob: Blob; contactShadowBlob: Blob }
+  | {
+      id: number;
+      kind: "themeDeck";
+      ok: true;
+      plinthBlob: Blob;
+      bearingBaseBlob: Blob;
+      bearingCapBlob: Blob;
+      restBlob: Blob;
+      metalBlob: Blob;
+      shadowBlob: Blob;
+      contactShadowBlob: Blob;
+    }
   | { id: number; ok: false; error: string };
 
 let sharedWorker: Worker | null = null;
@@ -83,7 +113,9 @@ function getOrCreateVinylWorker(): Worker | null {
   }
 }
 
-function postWorkerTask(payload: { kind: "vinyl" } | { kind: "tonearm"; theme: TurntableTheme }): Promise<WorkerResponse> {
+function postWorkerTask(
+  payload: { kind: "vinyl" } | { kind: "themeDeck"; theme: TurntableTheme }
+): Promise<WorkerResponse> {
   const worker = getOrCreateVinylWorker();
   if (!worker) {
     return Promise.reject(new Error("Offscreen worker unavailable"));
@@ -107,7 +139,7 @@ function createDomCanvas(size: number): [HTMLCanvasElement, CanvasRenderingConte
   return [canvas, canvas.getContext("2d")];
 }
 
-/** 同步生成或读取已缓存的 624×624 静止黑胶表面纹理 URL */
+/** 同步生成或读取已缓存的 840×840 静止黑胶表面纹理 URL */
 export function getVinylSurfaceDataUrl(): string {
   if (cachedSurfaceUrl) return cachedSurfaceUrl;
   if (typeof document === "undefined") return "";
@@ -120,7 +152,7 @@ export function getVinylSurfaceDataUrl(): string {
   return cachedSurfaceUrl;
 }
 
-/** 同步生成或读取已缓存的 312×312 旋转微纹理 URL */
+/** 同步生成或读取已缓存的 420×420 旋转微纹理 URL */
 export function getVinylMicroSpinDataUrl(): string {
   if (cachedMicroSpinUrl) return cachedMicroSpinUrl;
   if (typeof document === "undefined") return "";
@@ -133,27 +165,46 @@ export function getVinylMicroSpinDataUrl(): string {
   return cachedMicroSpinUrl;
 }
 
-/** 同步生成或读取已缓存的唱臂资产组 */
-export function getTonearmAssets(theme: TurntableTheme): TonearmAssetPair {
-  const existing = cachedTonearmAssets[theme];
+/** 同步生成或读取已缓存的主题唱机全套硬件资产（底座 + 轴承 + 唱臂 + 双影） */
+export function getThemeDeckAssets(theme: TurntableTheme): ThemeDeckAssets {
+  const existing = cachedThemeDeckAssets[theme];
   if (existing) return existing;
   if (typeof document === "undefined") {
-    return { metalUrl: "", shadowUrl: "", contactShadowUrl: "" };
+    return {
+      plinthUrl: "",
+      bearingBaseUrl: "",
+      bearingCapUrl: "",
+      restUrl: "",
+      metalUrl: "",
+      shadowUrl: "",
+      contactShadowUrl: "",
+    };
   }
 
+  const [canvasP, ctxP] = createDomCanvas(PLINTH_CANVAS_SIZE);
+  const [canvasBB, ctxBB] = createDomCanvas(BEARING_CANVAS_SIZE);
+  const [canvasBC, ctxBC] = createDomCanvas(BEARING_CANVAS_SIZE);
+  const [canvasR, ctxR] = createDomCanvas(REST_CANVAS_SIZE);
   const [canvasM, ctxM] = createDomCanvas(TONEARM_METAL_SIZE);
   const [canvasS, ctxS] = createDomCanvas(TONEARM_SHADOW_SIZE);
   const [canvasC, ctxC] = createDomCanvas(TONEARM_SHADOW_SIZE);
 
+  if (ctxP) renderPlinthToContext(theme, ctxP);
+  renderBearingAssetsToContexts(theme, ctxBB, ctxBC);
+  if (ctxR) renderTonearmRestToContext(theme, ctxR);
   renderTonearmAssetsToContexts(theme, ctxM, ctxS, ctxC);
 
-  const pair: TonearmAssetPair = {
+  const assets: ThemeDeckAssets = {
+    plinthUrl: ctxP ? canvasP.toDataURL("image/png") : "",
+    bearingBaseUrl: ctxBB ? canvasBB.toDataURL("image/png") : "",
+    bearingCapUrl: ctxBC ? canvasBC.toDataURL("image/png") : "",
+    restUrl: ctxR ? canvasR.toDataURL("image/png") : "",
     metalUrl: ctxM ? canvasM.toDataURL("image/png") : "",
     shadowUrl: ctxS ? canvasS.toDataURL("image/png") : "",
     contactShadowUrl: ctxC ? canvasC.toDataURL("image/png") : "",
   };
-  cachedTonearmAssets[theme] = pair;
-  return pair;
+  cachedThemeDeckAssets[theme] = assets;
+  return assets;
 }
 
 export function getCachedVinylSurfaceUrl(): string | null {
@@ -164,8 +215,8 @@ export function getCachedVinylMicroSpinUrl(): string | null {
   return cachedMicroSpinUrl;
 }
 
-export function getCachedTonearmAssets(theme: TurntableTheme): TonearmAssetPair | null {
-  return cachedTonearmAssets[theme] ?? null;
+export function getCachedThemeDeckAssets(theme: TurntableTheme): ThemeDeckAssets | null {
+  return cachedThemeDeckAssets[theme] ?? null;
 }
 
 /** 异步在离屏 Worker 中生成黑胶表面与微纹理 Blob URL（自动去重并降级回主线程同步渲染） */
@@ -209,49 +260,53 @@ export function loadVinylDiscAssets(): Promise<{ surfaceUrl: string; microSpinUr
   return req;
 }
 
-/** 异步在离屏 Worker 中生成指定主题的 4× 唱臂资产组 Blob URL（自动去重并降级回主线程） */
-export function loadTonearmAssets(theme: TurntableTheme): Promise<TonearmAssetPair> {
-  const cached = cachedTonearmAssets[theme];
+/** 异步在离屏 Worker 中生成指定主题的唱机全套硬件资产 Blob URL（自动去重并降级回主线程） */
+export function loadThemeDeckAssets(theme: TurntableTheme): Promise<ThemeDeckAssets> {
+  const cached = cachedThemeDeckAssets[theme];
   if (cached) {
     return Promise.resolve(cached);
   }
 
-  const existing = inFlightTonearmPromises[theme];
+  const existing = inFlightThemeDeckPromises[theme];
   if (existing) {
     return existing;
   }
 
-  const req = postWorkerTask({ kind: "tonearm", theme })
+  const req = postWorkerTask({ kind: "themeDeck", theme })
     .then((res) => {
-      if (!res.ok || res.kind !== "tonearm") {
+      if (!res.ok || res.kind !== "themeDeck") {
         throw new Error("Unexpected worker response");
       }
-      const pair: TonearmAssetPair = cachedTonearmAssets[theme] ?? {
+      const assets: ThemeDeckAssets = cachedThemeDeckAssets[theme] ?? {
+        plinthUrl: URL.createObjectURL(res.plinthBlob),
+        bearingBaseUrl: URL.createObjectURL(res.bearingBaseBlob),
+        bearingCapUrl: URL.createObjectURL(res.bearingCapBlob),
+        restUrl: URL.createObjectURL(res.restBlob),
         metalUrl: URL.createObjectURL(res.metalBlob),
         shadowUrl: URL.createObjectURL(res.shadowBlob),
         contactShadowUrl: URL.createObjectURL(res.contactShadowBlob),
       };
-      cachedTonearmAssets[theme] = pair;
-      return pair;
+      cachedThemeDeckAssets[theme] = assets;
+      return assets;
     })
-    .catch(() => getTonearmAssets(theme))
+    .catch(() => getThemeDeckAssets(theme))
     .finally(() => {
-      delete inFlightTonearmPromises[theme];
+      delete inFlightThemeDeckPromises[theme];
     });
 
-  inFlightTonearmPromises[theme] = req;
+  inFlightThemeDeckPromises[theme] = req;
   return req;
 }
 
-/** 空闲时静默预热另一套明暗主题唱臂资产，切换主题时零延迟直出 */
-export function preloadOtherTonearmTheme(currentTheme: TurntableTheme): void {
+/** 空闲时静默预热另一套明暗主题硬件资产，切换主题时零延迟直出 */
+export function preloadOtherThemeDeck(currentTheme: TurntableTheme): void {
   const otherTheme: TurntableTheme = currentTheme === "dark" ? "light" : "dark";
-  if (cachedTonearmAssets[otherTheme] || inFlightTonearmPromises[otherTheme]) {
+  if (cachedThemeDeckAssets[otherTheme] || inFlightThemeDeckPromises[otherTheme]) {
     return;
   }
 
   const run = () => {
-    void loadTonearmAssets(otherTheme);
+    void loadThemeDeckAssets(otherTheme);
   };
 
   if (typeof window !== "undefined" && "requestIdleCallback" in window) {

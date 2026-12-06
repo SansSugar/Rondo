@@ -27,17 +27,18 @@ function getProgressIndicatorShadow({
   ringWidth: number;
   hasGlow?: boolean;
 }): string {
-  const outlineWidth = ringWidth + 1;
+  const outlineWidth = ringWidth + 0.75;
   const outlineColor = isDark
-    ? "rgba(15, 23, 42, 0.22)"
-    : "rgba(15, 23, 42, 0.14)";
+    ? "rgba(15, 23, 42, 0.32)"
+    : "rgba(15, 23, 42, 0.13)";
   const dropShadow = isDark
     ? `0 1.5px 5px ${ringWidth}px rgba(0, 0, 0, 0.45)`
-    : `0 1px 3px ${ringWidth}px rgba(15, 23, 42, 0.22)`;
-  const glowShadow =
-    hasGlow && isExpanded
-      ? `0 0 ${isDragging ? 12 : 10}px ${ringWidth}px var(--ambient-glow, rgba(217, 119, 6, ${isDark ? 0.55 : 0.45}))`
-      : `0 0 0px ${ringWidth}px transparent`;
+    : `0 1.5px 4px ${ringWidth}px rgba(15, 23, 42, 0.20)`;
+  const glowShadow = hasGlow
+    ? isExpanded
+      ? `0 0 ${isDragging ? 13 : 10}px ${ringWidth}px var(--ambient-glow, rgba(217, 119, 6, ${isDark ? 0.55 : 0.45}))`
+      : `0 0 7px ${ringWidth}px var(--ambient-glow, rgba(217, 119, 6, ${isDark ? 0.34 : 0.26}))`
+    : `0 0 0px ${ringWidth}px transparent`;
 
   return [
     `0 0 0 ${ringWidth}px #FFFFFF`,
@@ -734,7 +735,7 @@ const ProgressBarInner: React.FC = () => {
       {/* 左端时间码：36px 居中对齐最左按钮中心，1Hz 直写 DOM 文本节点避免触发组件重渲染 */}
       <span
         ref={leftTimeRef}
-        className="text-[10px] font-sans font-semibold tabular-nums text-slate-500/90 dark:text-slate-400/90 w-9 shrink-0 text-center"
+        className="text-[10.5px] font-sans font-medium tracking-[0.01em] tabular-nums text-slate-500/90 dark:text-slate-400/90 w-9 shrink-0 text-center"
       >
         {formatTime(activePositionMs)}
       </span>
@@ -755,7 +756,7 @@ const ProgressBarInner: React.FC = () => {
               style={{
                 position: "absolute",
                 left: `${clampedCenterX}px`,
-                bottom: "calc(100% + 18px)",
+                bottom: "calc(100% + 19px)",
                 transform: "translateX(-50%)",
                 zIndex: 80,
                 pointerEvents: "none",
@@ -816,18 +817,18 @@ const ProgressBarInner: React.FC = () => {
 
         {/* 轨道高度、波形包络与指示针同频起止（无超冲、无延迟阶跃） */}
         <motion.div
-          animate={{ height: isExpanded ? 14 : 3.5 }}
+          animate={{ height: isExpanded ? 14 : 3 }}
           transition={
             isExpanded ? GROOVE_EXPAND_TRANSITION : GROOVE_COLLAPSE_TRANSITION
           }
           className="relative w-full rounded-full overflow-hidden flex items-center justify-between"
           style={{
-            background: isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(15, 23, 42, 0.08)",
+            background: isDark ? "rgba(255, 255, 255, 0.13)" : "rgba(15, 23, 42, 0.085)",
             boxShadow: isExpanded
               ? "none"
               : isDark
-              ? "inset 0 0.75px 1.5px rgba(0, 0, 0, 0.36)"
-              : "inset 0 0.75px 1.5px rgba(15, 23, 42, 0.11), 0 0.5px 0 rgba(255, 255, 255, 0.78)",
+              ? "inset 0 0.75px 1.5px rgba(0, 0, 0, 0.40), 0 0.5px 0 rgba(255, 255, 255, 0.06)"
+              : "inset 0 0.75px 1.5px rgba(15, 23, 42, 0.12), 0 0.5px 0 rgba(255, 255, 255, 0.84)",
           }}
         >
           {/* 区间循环底带：MarkedA 覆盖 [A, 当前进度]，ActiveLoop 覆盖 [A, B] */}
@@ -850,7 +851,7 @@ const ProgressBarInner: React.FC = () => {
             )}
           </AnimatePresence>
 
-          {/* 常态 3.5px 细轨层：与波形包络同周期平滑溶变交接 */}
+          {/* 常态 3px 细轨层：与波形包络同周期平滑溶变交接 */}
           <motion.div
             initial={false}
             animate={{ opacity: isExpanded ? 0 : 1 }}
@@ -859,9 +860,9 @@ const ProgressBarInner: React.FC = () => {
                 ? { duration: 0.1, ease: [0.4, 0, 0.2, 1] }
                 : { duration: 0.14, delay: 0.05, ease: [0.4, 0, 0.15, 1] }
             }
-            className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[3.5px] rounded-full overflow-hidden pointer-events-none"
+            className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[3px] rounded-full overflow-hidden pointer-events-none"
           >
-            {/* 区间循环高亮段置于底层（保持完整 3.5px 高度，避免退出时纵向压缩产生细线残影） */}
+            {/* 区间循环高亮段置于底层（保持完整 3px 高度，避免退出时纵向压缩产生细线残影） */}
             <AnimatePresence initial={false}>
               {aPercent !== null && (
                 <motion.div
@@ -889,11 +890,12 @@ const ProgressBarInner: React.FC = () => {
               <motion.div
                 className="absolute inset-0 rounded-full"
                 style={{
-                  backgroundColor: "var(--ambient-accent, #D97706)",
+                  background:
+                    "linear-gradient(90deg, color-mix(in srgb, var(--ambient-accent, #D97706) 62%, transparent) 0%, var(--ambient-accent, #D97706) 86%, color-mix(in srgb, var(--ambient-accent, #D97706) 84%, #FFFFFF) 100%)",
                   transform: playedBarTransform,
                   willChange: "transform",
                   transition:
-                    "background-color 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+                    "background 280ms cubic-bezier(0.22, 1, 0.36, 1)",
                 }}
               />
               <motion.div
@@ -950,7 +952,7 @@ const ProgressBarInner: React.FC = () => {
             animate={
               isExpanded
                 ? { width: 2.5, height: 14, borderRadius: 999 }
-                : { width: 5, height: 5, borderRadius: 999 }
+                : { width: 2.5, height: 7.5, borderRadius: 999 }
             }
             transition={
               isExpanded ? GROOVE_EXPAND_TRANSITION : GROOVE_COLLAPSE_TRANSITION
@@ -962,7 +964,7 @@ const ProgressBarInner: React.FC = () => {
                 isDark,
                 isExpanded,
                 isDragging,
-                ringWidth: isExpanded ? 2 : 2.5,
+                ringWidth: 2,
                 hasGlow: true,
               }),
               transition: isExpanded
@@ -1031,7 +1033,7 @@ const ProgressBarInner: React.FC = () => {
                       animate={
                         isExpanded
                           ? { width: 2, height: 12, borderRadius: 999 }
-                          : { width: 4.5, height: 4.5, borderRadius: 999 }
+                          : { width: 2, height: 6.5, borderRadius: 999 }
                       }
                       transition={
                         isExpanded ? GROOVE_EXPAND_TRANSITION : GROOVE_COLLAPSE_TRANSITION
@@ -1042,7 +1044,7 @@ const ProgressBarInner: React.FC = () => {
                         boxShadow: getProgressIndicatorShadow({
                           isDark,
                           isExpanded,
-                          ringWidth: isExpanded ? 1.75 : 2.25,
+                          ringWidth: 1.75,
                         }),
                         transition: isExpanded
                           ? "background-color 280ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms cubic-bezier(0.19, 1, 0.22, 1)"
@@ -1057,7 +1059,7 @@ const ProgressBarInner: React.FC = () => {
       </div>
 
       {/* 右端时间码：36px 居中对齐最右按钮中心，配合 6px 间距使进度槽终点落在倒数第 1、2 按钮中点 42px 处 */}
-      <span className="text-[10px] font-sans font-semibold tabular-nums text-slate-500/90 dark:text-slate-400/90 w-9 shrink-0 text-center">
+      <span className="text-[10.5px] font-sans font-medium tracking-[0.01em] tabular-nums text-slate-500/90 dark:text-slate-400/90 w-9 shrink-0 text-center">
         {formatTime(durationMs || 0)}
       </span>
     </div>

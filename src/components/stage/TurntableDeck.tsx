@@ -10,15 +10,25 @@ import {
   getCachedCoverCrop,
 } from "../../utils/coverEdgeAnalyzer";
 import {
-  getCachedTonearmAssets,
+  getCachedThemeDeckAssets,
   getCachedVinylMicroSpinUrl,
   getCachedVinylSurfaceUrl,
-  loadTonearmAssets,
+  loadThemeDeckAssets,
   loadVinylDiscAssets,
-  preloadOtherTonearmTheme,
-  TonearmAssetPair,
+  preloadOtherThemeDeck,
+  ThemeDeckAssets,
   TurntableTheme,
 } from "../../utils/vinylTexture";
+import {
+  BEARING_CENTER_X,
+  BEARING_CENTER_Y,
+  BEARING_LOGICAL_SIZE,
+  PLINTH_LOGICAL_SIZE,
+  PLINTH_OVERSCAN,
+  REST_CENTER_X,
+  REST_CENTER_Y,
+  REST_LOGICAL_SIZE,
+} from "../../utils/vinylTextureCore";
 
 export interface TurntableDeckProps {
   track: Track | null;
@@ -34,10 +44,10 @@ export interface TurntableDeckProps {
   isCoverLoading?: boolean;
 }
 
-// 唱臂循迹角度常量（248×248 底座坐标系，轴承圆心 213, 35）
-const TONEARM_PARK_ANGLE = -17.5;
-const TONEARM_START_ANGLE = -7.2;
-const TONEARM_END_ANGLE = 14.5;
+// 唱臂循迹角度常量（248×248 底座坐标系，轴承圆心 214.5, 36.0，黑胶 210×210，停靠支架 238.36, 148.64）
+const TONEARM_PARK_ANGLE = -18.2;
+const TONEARM_START_ANGLE = -9.2;
+const TONEARM_END_ANGLE = 11.0;
 const TONEARM_SWEEP_SPAN = TONEARM_END_ANGLE - TONEARM_START_ANGLE;
 
 // 仅 next/prev 切歌启用位移过渡，direct 切换保持原位淡入；纯合成属性避免低端核显模糊重绘
@@ -285,12 +295,13 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     };
   }, [isPlaying, suspended]);
 
-  // 唱臂升降杆抬起状态（true 时放大投影与轻微上浮）
-  const [isCueUp, setIsCueUp] = useState<boolean>(!isPlaying);
+  // 唱臂升降杆抬起状态（true 时放大投影与轻微上浮；静止停靠于支架时落稳为 false）
+  const [isCueUp, setIsCueUp] = useState<boolean>(false);
   // 归位序列期间临时覆盖循迹角度
   const [overrideAngle, setOverrideAngle] = useState<number | null>(null);
 
   const prevTrackIdRef = useRef<string | number | null>(track?.id ?? null);
+  const wasPlayingForCueRef = useRef<boolean>(isPlaying);
   const prevPositionRef = useRef<number>(0);
   const cueSeqIdRef = useRef<number>(0);
   const activeCueControlsRef = useRef<Array<{ stop: () => void }>>([]);
@@ -357,14 +368,29 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   useEffect(() => {
     const isTrackChanged = track?.id !== undefined && track?.id !== prevTrackIdRef.current;
     const isFirstSpin = prevTrackIdRef.current === null;
+    const wasPlaying = wasPlayingForCueRef.current;
     prevTrackIdRef.current = track?.id ?? null;
+    wasPlayingForCueRef.current = isPlaying;
 
     if (!isPlaying) {
       cancelCueSequence();
       setIsDiscSwapping(false);
       setOverrideAngle(null);
-      setIsCueUp(true);
-      return;
+      if (wasPlaying) {
+        // 播放切暂停：抬臂摆回休止位，到位后稳稳落入 CNC 支架凹槽消除悬空感
+        const seqId = cueSeqIdRef.current;
+        setIsCueUp(true);
+        void awaitMotionBeat(0.30, seqId).then((ok) => {
+          if (ok) {
+            setIsCueUp(false);
+          }
+        });
+      } else {
+        setIsCueUp(false);
+      }
+      return () => {
+        cancelCueSequence();
+      };
     }
 
     if (isTrackChanged) {
@@ -406,8 +432,8 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   const trackDurationRef = useRef<number>(track?.duration_ms ?? 0);
   trackDurationRef.current = track?.duration_ms ?? 0;
 
-  // 唱臂循迹角度几何标定（统一 248×248 坐标系，轴承圆心 213, 35，黑胶 196×196）：
-  // 引入槽 -7.2° (r ≈ 92.4px 盘径，rn ≈ 0.943) -> 引出槽 +14.5° (r ≈ 46.1px 盘径，唱头左缘稳居未收起封套右侧)
+  // 唱臂循迹角度几何标定（统一 248×248 坐标系，轴承圆心 215, 35.5，黑胶 210×210）：
+  // 引入槽 -9.2° (rn ≈ 0.93 外槽) -> 引出槽 +11.0° (rn ≈ 0.50 内槽，且唱头稳居未收起封套右侧)
   const initialArmAngle =
     overrideAngle !== null
       ? overrideAngle
@@ -497,9 +523,13 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   const [vinylSpinUrl, setVinylSpinUrl] = useState<string>(
     () => getCachedVinylMicroSpinUrl() ?? ""
   );
-  const [tonearmAssets, setTonearmAssets] = useState<TonearmAssetPair>(
+  const [deckAssets, setDeckAssets] = useState<ThemeDeckAssets>(
     () =>
-      getCachedTonearmAssets(themeMode) ?? {
+      getCachedThemeDeckAssets(themeMode) ?? {
+        plinthUrl: "",
+        bearingBaseUrl: "",
+        bearingCapUrl: "",
+        restUrl: "",
         metalUrl: "",
         shadowUrl: "",
         contactShadowUrl: "",
@@ -520,18 +550,18 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
 
   useEffect(() => {
     let active = true;
-    const cached = getCachedTonearmAssets(themeMode);
+    const cached = getCachedThemeDeckAssets(themeMode);
     if (cached) {
-      setTonearmAssets(cached);
-      preloadOtherTonearmTheme(themeMode);
+      setDeckAssets(cached);
+      preloadOtherThemeDeck(themeMode);
       return;
     }
 
-    // 未缓存主题在后台生成完成前保留旧贴图，避免切主题瞬间唱臂闪空
-    void loadTonearmAssets(themeMode).then((assets) => {
+    // 未缓存主题在后台生成完成前保留旧贴图，避免切主题瞬间底座与唱臂闪空
+    void loadThemeDeckAssets(themeMode).then((assets) => {
       if (!active) return;
-      setTonearmAssets(assets);
-      preloadOtherTonearmTheme(themeMode);
+      setDeckAssets(assets);
+      preloadOtherThemeDeck(themeMode);
     });
 
     return () => {
@@ -587,7 +617,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
           className="absolute inset-0 w-full h-full flex items-center justify-center"
         >
           <div className="relative w-[248px] h-[248px] flex-shrink-0">
-            {/* 独立分层空气感外投影（含左上轻柔反光包边与通透冷灰阴影） */}
+            {/* 3× 超采样物理 3D 超椭圆缎面瓷/曜石底座 + 下沉凹槽 + 真实多尺度柔光投影 */}
             <motion.div
               initial={false}
               transformTemplate={keepGpuTransform}
@@ -597,53 +627,59 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                   : { opacity: 0, scale: 0.92 }
               }
               transition={{ type: "spring", stiffness: 320, damping: 28 }}
-              style={{ backfaceVisibility: "hidden" }}
-              className="absolute inset-0 z-0 rounded-[58px] rondo-plinth-shadow pointer-events-none"
-            />
-
-            {/* 三层定向光感缎面瓷底座 + 微颗粒肌理 + 双层精加工转盘凹槽 */}
-            <motion.div
-              initial={false}
-              transformTemplate={keepGpuTransform}
-              animate={
-                isFullVinylMode
-                  ? { opacity: 1, scale: 1 }
-                  : { opacity: 0, scale: 0.92 }
-              }
-              transition={{ type: "spring", stiffness: 320, damping: 28 }}
-              style={{ backfaceVisibility: "hidden" }}
-              className="absolute inset-0 z-0 rounded-[58px] rondo-turntable-plinth flex items-center justify-center pointer-events-none"
+              style={{
+                left: `-${PLINTH_OVERSCAN}px`,
+                top: `-${PLINTH_OVERSCAN}px`,
+                width: `${PLINTH_LOGICAL_SIZE}px`,
+                height: `${PLINTH_LOGICAL_SIZE}px`,
+                backfaceVisibility: "hidden",
+              }}
+              className="absolute z-0 pointer-events-none select-none"
             >
-              <div className="w-[208px] h-[208px] rounded-full rondo-platter-well flex items-center justify-center">
-                <div className="w-full h-full rounded-full rondo-platter-cavity" />
-              </div>
+              {deckAssets.plinthUrl && (
+                <img
+                  src={deckAssets.plinthUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  className="w-full h-full pointer-events-none select-none"
+                />
+              )}
             </motion.div>
 
-            {/* 196×196 物理级各向异性黑胶唱盘主体（嵌于 200×200 深黑内腔，留出 2px 物理空气缝隙） */}
+            {/* 210×210 物理级 4× 各向异性黑胶唱盘主体（移除外层 CSS rounded-full/纯色背景硬裁切，彻底消除 3D 变换下的锯齿毛刺） */}
             <div
-              className="absolute z-10 w-[196px] h-[196px] rounded-full flex items-center justify-center bg-[#09090b]"
+              className="absolute z-10 w-[210px] h-[210px] flex items-center justify-center"
               style={{
-                left: "26px",
-                top: "26px",
-                boxShadow:
-                  "0 1.5px 5px rgba(0, 0, 0, 0.82), inset 0 0 0 0.75px rgba(255, 255, 255, 0.07)",
+                left: "19px",
+                top: "19px",
               }}
             >
-              {/* 底层静止 3× 超采样物理 BRDF 黑胶表面 */}
+              {/* 仅封套半露态使用的内缩 2px 柔光底影，始终藏于 4× 抗锯齿黑胶外沿之内 */}
+              <div
+                className="absolute inset-[2px] rounded-full pointer-events-none transition-opacity duration-200"
+                style={{
+                  opacity: isFullVinylMode ? 0 : 1,
+                  boxShadow:
+                    "0 12px 28px -6px rgba(15, 23, 42, 0.32), 0 3px 8px rgba(0, 0, 0, 0.24)",
+                }}
+              />
+
+              {/* 底层静止 4× 超采样物理 BRDF 黑胶表面（自带平滑亚像素透明外沿） */}
               {vinylSurfaceUrl && (
                 <img
                   src={vinylSurfaceUrl}
                   alt=""
                   aria-hidden="true"
                   draggable={false}
-                  className="absolute inset-0 w-full h-full rounded-full pointer-events-none select-none"
+                  className="absolute inset-0 w-full h-full pointer-events-none select-none"
                 />
               )}
 
-              {/* 旋转层：仅承载轻量旋转微纹理与 72px 中心盘标 */}
+              {/* 旋转层：承载轻量旋转微纹理与 78px 无中轴遮挡纯净中心盘标 */}
               <div
                 ref={discRef}
-                className="relative w-full h-full rounded-full flex items-center justify-center overflow-hidden transform-gpu"
+                className="relative w-full h-full flex items-center justify-center transform-gpu"
               >
                 {vinylSpinUrl && (
                   <img
@@ -651,16 +687,16 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                     alt=""
                     aria-hidden="true"
                     draggable={false}
-                    className="absolute inset-0 w-full h-full rounded-full pointer-events-none select-none opacity-80"
+                    className="absolute inset-0 w-full h-full pointer-events-none select-none opacity-80"
                   />
                 )}
 
-                {/* 72px 中心盘标（死蜡颈圈、压边暗槽与纸标微压痕） */}
+                {/* 78px 中心盘标（与图标同比例，去除中心轴点以保持专辑封面完整美观） */}
                 <div
-                  className="relative w-[72px] h-[72px] rounded-full overflow-hidden flex items-center justify-center bg-[#0f172a] select-none"
+                  className="relative w-[78px] h-[78px] rounded-full overflow-hidden flex items-center justify-center bg-[#0e1420] select-none"
                   style={{
                     boxShadow:
-                      "0 0 0 1.5px rgba(0, 0, 0, 0.85), 0 0 0 2.5px rgba(255, 255, 255, 0.06)",
+                      "0 0 0 1px rgba(0, 0, 0, 0.88), 0 0 0 2px rgba(255, 255, 255, 0.045)",
                   }}
                 >
                   <AnimatePresence initial={false}>
@@ -703,7 +739,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                           className="absolute inset-0 w-full h-full select-none"
                           style={{
                             background:
-                              "radial-gradient(circle at 46% 42%, #f8fbff 0%, #e7eff8 68%, #cfe0f2 100%)",
+                              "radial-gradient(circle at 44% 40%, #eef5fc 0%, #dce9f6 64%, #c2d7ec 100%)",
                           }}
                         >
                           <svg
@@ -711,13 +747,11 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                             viewBox="0 0 84 84"
                           >
                             <defs>
-                              {/* 上半圆弧 R=30.5 */}
                               <path
                                 id="arcTopLabel"
                                 d="M 11.5 42 A 30.5 30.5 0 0 1 72.5 42"
                                 fill="none"
                               />
-                              {/* 下半圆弧 R=29.0（内缩补偿字形基线） */}
                               <path
                                 id="arcBotLabel"
                                 d="M 71.0 42 A 29.0 29.0 0 0 1 13.0 42"
@@ -728,37 +762,34 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                             <circle
                               cx="42"
                               cy="42"
-                              r="37"
+                              r="37.5"
                               fill="none"
-                              stroke="#476b94"
+                              stroke="#5c7ea3"
+                              strokeWidth="0.7"
+                              strokeOpacity="0.34"
+                            />
+                            <circle
+                              cx="42"
+                              cy="42"
+                              r="19"
+                              fill="rgba(255, 255, 255, 0.42)"
+                              stroke="#5c7ea3"
                               strokeWidth="0.65"
-                              strokeOpacity="0.35"
+                              strokeOpacity="0.28"
                             />
-                            <circle
-                              cx="42"
-                              cy="42"
-                              r="18"
-                              fill="none"
-                              stroke="#1e3a5f"
-                              strokeWidth="0.75"
-                              strokeDasharray="2, 2"
-                              strokeOpacity="0.32"
-                            />
-                            <circle
-                              cx="42"
-                              cy="42"
-                              r="9.5"
-                              fill="none"
-                              stroke="#476b94"
-                              strokeWidth="0.6"
-                              strokeOpacity="0.45"
+                            <path
+                              d="M37.5 34.8 L49.5 42 L37.5 49.2 Z"
+                              fill="#6d89aa"
+                              stroke="#526f90"
+                              strokeWidth="0.7"
+                              strokeLinejoin="round"
                             />
 
                             {/* 使用单行字符串字面量，避免 JSX 换行空白导致 textPath 偏心 */}
                             <text
-                              fontSize="5.2"
+                              fontSize="5.0"
                               fontWeight="700"
-                              fill="#1e3a5f"
+                              fill="#2c4a6e"
                               letterSpacing="0.18em"
                               textAnchor="middle"
                             >
@@ -767,9 +798,9 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                               </textPath>
                             </text>
                             <text
-                              fontSize="4.3"
+                              fontSize="4.2"
                               fontWeight="600"
-                              fill="#476b94"
+                              fill="#557599"
                               letterSpacing="0.13em"
                               textAnchor="middle"
                             >
@@ -777,126 +808,115 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                                 {"HIGH FIDELITY · 33⅓ RPM"}
                               </textPath>
                             </text>
-
-                            <polygon
-                              points="15.5,42 17,40.8 18.5,42 17,43.2"
-                              fill="#3b6ea5"
-                            />
-                            <polygon
-                              points="68.5,42 67,40.8 65.5,42 67,43.2"
-                              fill="#3b6ea5"
-                            />
                           </svg>
                         </motion.div>
                       )
                     )}
                   </AnimatePresence>
 
-                  {/* 纸标压边与内压痕微环 */}
-                  <div className="absolute inset-[1.5px] rounded-full pointer-events-none border border-black/20" />
-                  <div className="absolute inset-[18px] rounded-full pointer-events-none border border-black/[0.08]" />
+                  {/* 纸标外沿极细压边阴影 */}
+                  <div className="absolute inset-[1px] rounded-full pointer-events-none border border-black/15" />
                 </div>
               </div>
 
-              {/* 静止顶光微反光层与印刷纸标压边高光（固定于碟面上方，有效切开深色封面边界） */}
+              {/* 静止顶光微反光层与外缘压边高光（固定于碟面上方，不遮挡封面中心） */}
               <div
-                className="absolute w-[72px] h-[72px] rounded-full pointer-events-none z-10"
+                className="absolute w-[78px] h-[78px] rounded-full pointer-events-none z-10"
                 style={{
                   background:
-                    "linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, transparent 48%, rgba(0, 0, 0, 0.16) 100%)",
+                    "linear-gradient(135deg, rgba(255, 255, 255, 0.11) 0%, transparent 46%, rgba(0, 0, 0, 0.10) 100%)",
                   boxShadow:
-                    "inset 0.75px 0.75px 0.75px rgba(255, 255, 255, 0.26), inset -0.75px -0.75px 1.25px rgba(0, 0, 0, 0.34), 0 0 0 0.6px rgba(255, 255, 255, 0.15)",
+                    "inset 0.65px 0.65px 0.8px rgba(255, 255, 255, 0.22), inset -0.65px -0.65px 1.1px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.10)",
                 }}
               />
-
-              {/* 6px 克制精细拉丝钢中轴 (Spindle) */}
-              <div className="absolute w-[6px] h-[6px] rounded-full pointer-events-none z-20 rondo-spindle" />
             </div>
 
-            {/* 统一 248×248 坐标系右上角零侵入精巧 CNC 唱臂总成（圆心精确锁定 213, 35） */}
+            {/* 统一 248×248 坐标系右上角 CNC 旋压铝轴承与液态铬唱臂总成（圆心 215, 35.5） */}
             <div className="absolute inset-0 z-20 pointer-events-none">
-              {/* 底层精巧多层 CNC 轴承座（26 / 23.5 / 21.5px，居中于 213, 35） */}
-              <div
-                style={{ left: "200px", top: "22px" }}
-                className="absolute z-0 w-[26px] h-[26px] rounded-full rondo-bearing-socket flex items-center justify-center"
-              >
-                <div className="w-[23.5px] h-[23.5px] rounded-full rondo-bearing-dark-ring flex items-center justify-center">
-                  <div className="w-[21.5px] h-[21.5px] rounded-full rondo-tonearm-bearing" />
-                </div>
-              </div>
+              {/* 底层 4× 超采样 CNC 阳极铝轴承法兰底座 */}
+              {deckAssets.bearingBaseUrl && (
+                <img
+                  src={deckAssets.bearingBaseUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  style={{
+                    left: `${BEARING_CENTER_X - BEARING_LOGICAL_SIZE / 2}px`,
+                    top: `${BEARING_CENTER_Y - BEARING_LOGICAL_SIZE / 2}px`,
+                    width: `${BEARING_LOGICAL_SIZE}px`,
+                    height: `${BEARING_LOGICAL_SIZE}px`,
+                  }}
+                  className="absolute z-0 pointer-events-none select-none"
+                />
+              )}
 
-              {/* 唱臂休止支架（锁定于 -17.5° 停靠位臂管 t=88 处，与唱臂总成同层常驻显示） */}
-              <div
-                style={{
-                  left: "234.9px",
-                  top: "120.2px",
-                  transform: "translate(-50%, -50%)",
-                }}
-                className="absolute z-0 w-[12px] h-[12px] flex items-center justify-center pointer-events-none"
-              >
-                <div className="w-[9.5px] h-[9.5px] rounded-full rondo-rest-socket flex items-center justify-center">
-                  <div className="w-[7px] h-[7px] rounded-full rondo-rest-post" />
-                </div>
-                <div
-                  style={{ transform: "rotate(-14.4deg)" }}
-                  className="absolute w-[10px] h-[5.2px] rounded-[1.8px] rondo-rest-cradle flex items-stretch justify-between overflow-hidden"
-                >
-                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
-                  <div className="w-[4.4px] h-full rondo-rest-groove" />
-                  <div className="w-[2.8px] h-full rondo-rest-jaw" />
-                </div>
-              </div>
+              {/* 底层 4× 超采样 CNC 唱臂休止支架（严密对齐 PARK = -17.2° 停靠位臂管，消除暂停悬空感） */}
+              {deckAssets.restUrl && (
+                <img
+                  src={deckAssets.restUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  style={{
+                    left: `${REST_CENTER_X - REST_LOGICAL_SIZE / 2}px`,
+                    top: `${REST_CENTER_Y - REST_LOGICAL_SIZE / 2}px`,
+                    width: `${REST_LOGICAL_SIZE}px`,
+                    height: `${REST_LOGICAL_SIZE}px`,
+                  }}
+                  className="absolute z-0 pointer-events-none select-none"
+                />
+              )}
 
-              {/* 中层 4× 超采样修长解析圆柱唱臂（以 213px, 35px 为轴心） */}
+              {/* 中层 4× 超采样液态铬唱臂与 CNC 拉丝铝唱头（以 214.5px, 36.0px 为轴心） */}
               <motion.div
                 initial={false}
                 transformTemplate={keepGpuTransform}
                 style={{
-                  transformOrigin: "213px 35px",
+                  transformOrigin: `${BEARING_CENTER_X}px ${BEARING_CENTER_Y}px`,
                   rotate: armSpringAngle,
                   backfaceVisibility: "hidden",
                 }}
                 animate={{
-                  scale: isCueUp ? 1.02 : 1.0,
+                  scale: isCueUp ? 1.018 : 1.0,
                 }}
                 transition={{ duration: 0.22, ease: "easeOut" }}
                 className="absolute inset-0 z-10 w-full h-full"
               >
-                {tonearmAssets.shadowUrl && (
+                {deckAssets.shadowUrl && (
                   <motion.img
-                    src={tonearmAssets.shadowUrl}
+                    src={deckAssets.shadowUrl}
                     alt=""
                     aria-hidden="true"
                     draggable={false}
                     initial={false}
                     animate={{
-                      x: isCueUp ? 6.5 : 3.5,
-                      y: isCueUp ? 9 : 5.0,
-                      opacity: isCueUp ? 0.52 : 0.85,
+                      x: isCueUp ? 5.2 : isPlaying ? 2.6 : 2.3,
+                      y: isCueUp ? 7.0 : isPlaying ? 3.4 : 2.9,
+                      opacity: isCueUp ? 0.50 : 0.86,
                     }}
                     transition={{ duration: 0.22, ease: "easeOut" }}
                     className="absolute inset-0 w-full h-full pointer-events-none select-none transform-gpu"
                   />
                 )}
-                {tonearmAssets.contactShadowUrl && (
+                {deckAssets.contactShadowUrl && (
                   <motion.img
-                    src={tonearmAssets.contactShadowUrl}
+                    src={deckAssets.contactShadowUrl}
                     alt=""
                     aria-hidden="true"
                     draggable={false}
                     initial={false}
                     animate={{
-                      x: 0.8,
-                      y: 1.2,
-                      opacity: isCueUp ? 0 : 0.76,
+                      x: isCueUp ? 2.4 : isPlaying ? 1.5 : 1.9,
+                      y: isCueUp ? 3.2 : isPlaying ? 1.9 : 2.4,
+                      opacity: isCueUp ? 0 : isPlaying ? 0.82 : 0.36,
                     }}
                     transition={{ duration: 0.22, ease: "easeOut" }}
                     className="absolute inset-0 w-full h-full pointer-events-none select-none transform-gpu"
                   />
                 )}
-                {tonearmAssets.metalUrl && (
+                {deckAssets.metalUrl && (
                   <img
-                    src={tonearmAssets.metalUrl}
+                    src={deckAssets.metalUrl}
                     alt=""
                     aria-hidden="true"
                     draggable={false}
@@ -905,15 +925,22 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
                 )}
               </motion.div>
 
-              {/* 顶层完整 CNC 同心车削拉丝铝轴帽（18px，精确居中于 213, 35，中心配 3.2px 金属轴销） */}
-              <div
-                style={{ left: "204px", top: "26px" }}
-                className="absolute z-20 w-[18px] h-[18px] rounded-full rondo-tonearm-cap flex items-center justify-center"
-              >
-                <div className="w-[3.2px] h-[3.2px] rounded-full rondo-bearing-pin flex items-center justify-center">
-                  <div className="w-[1.2px] h-[1.2px] rounded-full bg-[#eaedf2] dark:bg-white/75 -translate-x-[0.3px] -translate-y-[0.3px]" />
-                </div>
-              </div>
+              {/* 顶层 4× 超采样径向旋压拉丝铝轴帽（覆于臂管根部之上，形成真实机械层级） */}
+              {deckAssets.bearingCapUrl && (
+                <img
+                  src={deckAssets.bearingCapUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  style={{
+                    left: `${BEARING_CENTER_X - BEARING_LOGICAL_SIZE / 2}px`,
+                    top: `${BEARING_CENTER_Y - BEARING_LOGICAL_SIZE / 2}px`,
+                    width: `${BEARING_LOGICAL_SIZE}px`,
+                    height: `${BEARING_LOGICAL_SIZE}px`,
+                  }}
+                  className="absolute z-20 pointer-events-none select-none"
+                />
+              )}
             </div>
           </div>
         </motion.div>
