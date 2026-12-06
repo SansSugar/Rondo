@@ -5,7 +5,9 @@
     "nativeName": "简体中文",
     "bcp47": "zh-CN",
     "order": 10,
-    "matchPrefixes": ["zh"]
+    "matchPrefixes": [
+      "zh"
+    ]
   },
   "common": {
     "clearSearch": "清空搜索",
@@ -382,10 +384,7 @@
       "windowHotkeysDesc": "主窗口激活时生效，点击条目可修改快捷键。",
       "globalHotkeysHeading": "系统全局热键",
       "globalHotkeysDesc": "后台运行或最小化到托盘时仍可控制播放，点击条目可修改。",
-      "recheckBtn": "重新检测",
-      "recheckingBtn": "检测中...",
       "enableGlobalHotkeys": "启用系统全局热键",
-      "conflictBannerTitle": "检测到 {count} 项全局热键冲突",
       "conflictBadgeDuplicate": "软件内重复",
       "conflictBadgeSystem": "系统占用",
       "conflictDefaultTip": "该热键已被系统或其他应用占用，请点击重新录制",
@@ -398,9 +397,9 @@
         "next": "下一曲",
         "volumeUp": "音量增加",
         "volumeDown": "音量减少",
+        "toggleMute": "静音切换",
         "abRepeat": "区间循环",
-        "toggleLibrary": "打开 / 关闭音乐库",
-        "toggleEq": "打开 / 关闭均衡器"
+        "toggleLyric": "任务栏 / 桌面歌词"
       },
       "toastGlobalCleared": "已清除该全局热键绑定",
       "toastWindowReset": "已恢复该项默认快捷键",
@@ -414,11 +413,12 @@
       "errReservedAltF4": "Alt + F4 为系统关闭窗口快捷键，请换用其他组合",
       "errReservedAltSpace": "Alt + Space 为系统窗口菜单快捷键，请换用其他组合",
       "errReservedF12": "单独的 F12 受 Windows 系统调试热键保留，请搭配修饰键或换用其他按键",
-      "toastRecheckOk": "全部全局热键检测通过，当前无冲突",
-      "toastRecheckConflicts": "仍有 {count} 项全局热键存在冲突，请重新录制",
       "toastGlobalEnabled": "已启用系统全局热键",
       "toastGlobalEnabledWithConflicts": "全局热键已启用，但有 {count} 项存在冲突：{labels}",
-      "listSeparator": "、"
+      "listSeparator": "、",
+      "toastWindowResetAll": "已恢复窗口内默认快捷键",
+      "toastGlobalResetAll": "已恢复系统全局默认热键",
+      "toastGlobalResetAllWithConflicts": "已恢复全局默认热键，但有 {count} 项存在冲突：{labels}"
     },
     "about": {
       "tagline": "简洁纯粹的本地无损音乐播放器",
