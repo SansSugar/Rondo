@@ -1,15 +1,20 @@
 use std::collections::HashMap;
-use std::io::Write;
-use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 
-use crate::library::playlist::replace_file_safely;
+use crate::library::fs_utils::write_bytes_atomic;
 use crate::locale::{format_i18n, format_i18n_param};
 
+const MAX_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
 const MAX_COVER_REDIRECTS: usize = 3;
+const HTTP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+
+static API_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static COVER_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OnlineMatchCandidate {
@@ -26,12 +31,20 @@ pub struct OnlineLyricResult {
     pub tlyric: Option<String>,
 }
 
-fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())
+/// 复用全局 API HTTP 客户端（禁用跨站重定向、启用连接/总超时并复用 TLS/TCP 连接池）。
+fn get_api_http_client() -> Result<&'static reqwest::Client, String> {
+    API_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(HTTP_USER_AGENT)
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10))
+                .redirect(Policy::none())
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn is_allowed_cover_domain(host: &str) -> bool {
@@ -90,43 +103,79 @@ fn normalize_cover_url(raw: &str) -> Option<String> {
         .map(|u| u.to_string())
 }
 
-fn build_cover_http_client() -> Result<reqwest::Client, String> {
-    let redirect_policy = Policy::custom(|attempt| {
-        if attempt.previous().len() >= MAX_COVER_REDIRECTS {
-            return attempt.error("封面下载重定向次数过多");
-        }
-        if let Err(err) = validate_and_normalize_cover_url(attempt.url().as_str()) {
-            return attempt.error(err);
-        }
-        attempt.follow()
-    });
+/// 复用全局封面下载 HTTP 客户端（逐跳校验重定向域名白名单，限制最多 3 次跳转）。
+fn get_cover_http_client() -> Result<&'static reqwest::Client, String> {
+    COVER_HTTP_CLIENT
+        .get_or_init(|| {
+            let redirect_policy = Policy::custom(|attempt| {
+                if attempt.previous().len() >= MAX_COVER_REDIRECTS {
+                    return attempt.error("封面下载重定向次数过多");
+                }
+                if let Err(err) = validate_and_normalize_cover_url(attempt.url().as_str()) {
+                    return attempt.error(err);
+                }
+                attempt.follow()
+            });
 
-    reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-        .timeout(Duration::from_secs(10))
-        .redirect(redirect_policy)
-        .build()
-        .map_err(|e| e.to_string())
+            reqwest::Client::builder()
+                .user_agent(HTTP_USER_AGENT)
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10))
+                .redirect(redirect_policy)
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// 根据图片字节魔数识别真实格式后缀（JPEG / PNG / WebP / BMP / GIF）；非受支持图片格式返回 `None`。
+pub(crate) fn detect_image_ext_from_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.len() >= 8 && bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.len() >= 2 && bytes.starts_with(b"BM") {
+        return Some("bmp");
+    }
+    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return Some("gif");
+    }
+    None
 }
 
 /// 校验图片字节流魔数是否属于受支持的常见位图格式（JPEG / PNG / WebP / BMP / GIF）。
 pub(crate) fn is_valid_image_magic(bytes: &[u8]) -> bool {
-    if bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return true;
+    detect_image_ext_from_magic(bytes).is_some()
+}
+
+/// 分块限流读取 JSON 响应体，防止异常网关或劫持页返回超大响应体耗尽内存。
+async fn read_json_bounded(
+    mut res: reqwest::Response,
+    max_bytes: usize,
+) -> Result<serde_json::Value, String> {
+    if res.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return Err(format!("JSON 响应体超过安全上限 ({max_bytes} 字节)"));
     }
-    if bytes.len() >= 8 && bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return true;
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("JSON 响应体超过安全上限 ({max_bytes} 字节)"));
+        }
+        bytes.extend_from_slice(&chunk);
     }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return true;
-    }
-    if bytes.len() >= 2 && bytes.starts_with(b"BM") {
-        return true;
-    }
-    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
-        return true;
-    }
-    false
+
+    serde_json::from_slice(&bytes).map_err(|e| format!("解析 JSON 失败: {e}"))
 }
 
 fn check_netease_response_code(json: &serde_json::Value) -> Result<(), String> {
@@ -157,7 +206,9 @@ pub(crate) fn parse_search_candidates_json(
             let title = song
                 .get("name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("未知")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未知歌曲")
                 .to_string();
 
             let artist_names: Vec<&str> = song
@@ -172,7 +223,7 @@ pub(crate) fn parse_search_candidates_json(
                 })
                 .unwrap_or_default();
             let artist = if artist_names.is_empty() {
-                "未知".to_string()
+                "未知艺术家".to_string()
             } else {
                 artist_names.join(" / ")
             };
@@ -181,7 +232,9 @@ pub(crate) fn parse_search_candidates_json(
                 .get("album")
                 .and_then(|alb| alb.get("name"))
                 .and_then(|n| n.as_str())
-                .unwrap_or("未知")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未知专辑")
                 .to_string();
 
             let cover_url = song
@@ -264,7 +317,7 @@ async fn fetch_batch_cover_urls(client: &reqwest::Client, song_ids: &[i64]) -> H
         }
     };
 
-    let json: serde_json::Value = match res.json().await {
+    let json = match read_json_bounded(res, MAX_JSON_RESPONSE_BYTES).await {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!("解析歌曲封面详情 JSON 失败: {e}");
@@ -294,7 +347,7 @@ async fn fetch_batch_cover_urls(client: &reqwest::Client, song_ids: &[i64]) -> H
 
 /// 通过网易云公开搜索端点检索最多 8 条候选曲目，识别风控并拼接多歌手名，批量补全 HTTPS 专辑封面 URL。
 pub async fn search_online_candidates(keyword: &str) -> Result<Vec<OnlineMatchCandidate>, String> {
-    let client = build_http_client()?;
+    let client = get_api_http_client()?;
 
     let url = format!(
         "https://music.163.com/api/search/get/web?csrf_token=&hlpretag=&hlposttag=&s={}&type=1&offset=0&total=true&limit=8",
@@ -310,7 +363,7 @@ pub async fn search_online_candidates(keyword: &str) -> Result<Vec<OnlineMatchCa
         .error_for_status()
         .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?;
 
-    let json: serde_json::Value = res.json().await.map_err(|e| format!("解析 JSON 失败: {e}"))?;
+    let json = read_json_bounded(res, MAX_JSON_RESPONSE_BYTES).await?;
     let mut candidates = parse_search_candidates_json(&json)?;
 
     let missing_ids: Vec<i64> = candidates
@@ -320,7 +373,7 @@ pub async fn search_online_candidates(keyword: &str) -> Result<Vec<OnlineMatchCa
         .collect();
 
     if !missing_ids.is_empty() {
-        let cover_map = fetch_batch_cover_urls(&client, &missing_ids).await;
+        let cover_map = fetch_batch_cover_urls(client, &missing_ids).await;
         for candidate in &mut candidates {
             if candidate.cover_url.is_none() {
                 if let Some(url) = cover_map.get(&candidate.id) {
@@ -335,7 +388,7 @@ pub async fn search_online_candidates(keyword: &str) -> Result<Vec<OnlineMatchCa
 
 /// 按网易云歌曲 ID 获取原始 LRC 歌词与可选双语译文（无译文时 `tlyric` 为 `None`）。
 pub async fn fetch_online_lyrics(song_id: i64) -> Result<OnlineLyricResult, String> {
-    let client = build_http_client()?;
+    let client = get_api_http_client()?;
 
     let url = format!(
         "https://music.163.com/api/song/lyric?os=pc&id={}&lv=-1&kv=-1&tv=-1",
@@ -351,14 +404,14 @@ pub async fn fetch_online_lyrics(song_id: i64) -> Result<OnlineLyricResult, Stri
         .error_for_status()
         .map_err(|e| format_i18n_param("onlineNetworkError", "detail", &e.to_string()))?;
 
-    let json: serde_json::Value = res.json().await.map_err(|e| format!("解析 JSON 失败: {e}"))?;
+    let json = read_json_bounded(res, MAX_JSON_RESPONSE_BYTES).await?;
     parse_lyric_response_json(&json)
 }
 
-/// 安全下载远程封面图片（校验域名白名单、限制重定向与 10 MiB 上限、核验图片魔数）并原子写入 `target_path`。
-pub async fn download_cover_to_file(cover_url: &str, target_path: &Path) -> Result<(), String> {
+/// 安全下载远程封面字节流（校验域名白名单、限制重定向与 10 MiB 上限、核验图片魔数），返回 `(图片字节, 真实格式扩展名)`。
+pub async fn download_cover_bytes(cover_url: &str) -> Result<(Vec<u8>, &'static str), String> {
     let safe_url = validate_and_normalize_cover_url(cover_url)?;
-    let client = build_cover_http_client()?;
+    let client = get_cover_http_client()?;
 
     let mut res = client
         .get(safe_url)
@@ -385,44 +438,20 @@ pub async fn download_cover_to_file(cover_url: &str, target_path: &Path) -> Resu
         bytes.extend_from_slice(&chunk);
     }
 
-    if bytes.is_empty() || !is_valid_image_magic(&bytes) {
+    let Some(real_ext) = detect_image_ext_from_magic(&bytes) else {
         return Err(format_i18n("onlineInvalidImage"));
-    }
+    };
 
-    if let Some(parent) = target_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
-        }
-    }
+    Ok((bytes, real_ext))
+}
 
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let file_name = target_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("cover.jpg");
-    let tmp_path = target_path.with_file_name(format!(".{file_name}.{nanos}.tmp"));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp_path)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("写入临时封面文件失败: {e}"));
-    }
-
-    if let Err(e) = replace_file_safely(&tmp_path, target_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("写入封面文件失败: {e}"));
-    }
-
-    Ok(())
+/// 安全下载远程封面图片并按真实魔数后缀原子落盘，返回最终写入路径。
+pub async fn download_cover_to_file(cover_url: &str, target_path: &Path) -> Result<PathBuf, String> {
+    let (bytes, real_ext) = download_cover_bytes(cover_url).await?;
+    let final_path = target_path.with_extension(real_ext);
+    write_bytes_atomic(&final_path, "online_cover", &bytes, true)
+        .map_err(|e| format!("写入封面文件失败: {e}"))?;
+    Ok(final_path)
 }
 
 fn urlencoding_simple(s: &str) -> String {
@@ -459,9 +488,12 @@ mod tests {
         assert!(validate_and_normalize_cover_url("https://user:pass@p1.music.126.net/x.jpg").is_err());
         assert!(validate_and_normalize_cover_url("https://p1.music.126.net:8443/x.jpg").is_err());
 
-        assert!(is_valid_image_magic(&[0xFF, 0xD8, 0xFF, 0xE0]));
-        assert!(is_valid_image_magic(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
-        assert!(is_valid_image_magic(b"RIFF1234WEBP"));
+        assert_eq!(detect_image_ext_from_magic(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(
+            detect_image_ext_from_magic(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            Some("png")
+        );
+        assert_eq!(detect_image_ext_from_magic(b"RIFF1234WEBP"), Some("webp"));
         assert!(!is_valid_image_magic(b"<html>not an image</html>"));
     }
 

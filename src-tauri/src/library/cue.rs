@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use crate::library::fs_utils::read_file_bounded;
 use crate::library::models::{CueSheetInfo, CueTrackInfo};
 
 const SUPPORTED_CUE_AUDIO_EXTS: &[&str] = &["flac", "wav", "mp3", "ogg"];
+const MAX_CUE_FILE_BYTES: usize = 2 * 1024 * 1024;
 
 /// 将 CUE `mm:ss:ff` 时间戳换算为毫秒（CDDA 标准为 75 帧/秒）；格式非法或溢出返回 `None`。
 pub fn parse_cue_timestamp(time_str: &str) -> Option<u32> {
@@ -340,9 +342,19 @@ fn resolve_safe_cue_audio_path(cue_path: &Path, referenced_file: &str) -> Option
     None
 }
 
-/// 读取并解析 `.cue` 文件，逐轨安全解析对应音频文件路径；所有音轨均无有效安全底包音频时返回 `None`。
+/// 读取并解析 `.cue` 文件，逐轨安全解析对应音频文件路径；所有音轨均无有效安全底包音频或超 2 MiB 上限时返回 `None`。
 pub fn parse_cue_file_resolved(cue_path: &Path) -> Option<(CueSheetInfo, Vec<(CueTrackInfo, PathBuf)>)> {
-    let bytes = std::fs::read(cue_path).ok()?;
+    let bytes = match read_file_bounded(cue_path, MAX_CUE_FILE_BYTES) {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            tracing::warn!(
+                "跳过体积超过 2 MiB 上限的异常 CUE 文件: {}",
+                cue_path.display()
+            );
+            return None;
+        }
+        Err(_) => return None,
+    };
     let content = read_text_smart(&bytes);
     let cue_info = parse_cue_content(&content)?;
 

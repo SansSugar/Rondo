@@ -142,32 +142,35 @@ pub fn run() {
             }
 
             let is_zh_sys = is_system_chinese();
-            if let Err(err) = std::fs::create_dir_all(&app_paths.data_dir) {
+            if let Err(err) = library::fs_utils::probe_dir_writable(&app_paths.data_dir) {
                 show_startup_fatal_error(
                     app.handle(),
                     &app_paths.panic_log_path(),
                     &if is_zh_sys {
-                        format!("无法创建应用数据目录 ({}): {err}", app_paths.data_dir.display())
+                        format!(
+                            "应用数据目录不可写 ({}): {err}\n\n请检查目录写权限，或将便携版移至具备写入权限的文件夹。",
+                            app_paths.data_dir.display()
+                        )
                     } else {
                         format!(
-                            "Failed to create application data directory ({}): {err}",
+                            "Application data directory is not writable ({}): {err}\n\nPlease check folder write permissions or move the portable copy to a writable folder.",
                             app_paths.data_dir.display()
                         )
                     },
                 );
             }
-            if let Err(err) = std::fs::create_dir_all(&app_paths.webview_dir) {
+            if let Err(err) = library::fs_utils::probe_dir_writable(&app_paths.webview_dir) {
                 show_startup_fatal_error(
                     app.handle(),
                     &app_paths.panic_log_path(),
                     &if is_zh_sys {
                         format!(
-                            "无法创建 WebView 缓存目录 ({}): {err}",
+                            "WebView 缓存目录不可写 ({}): {err}\n\n请检查目录写权限，或将便携版移至具备写入权限的文件夹。",
                             app_paths.webview_dir.display()
                         )
                     } else {
                         format!(
-                            "Failed to create WebView cache directory ({}): {err}",
+                            "WebView cache directory is not writable ({}): {err}\n\nPlease check folder write permissions or move the portable copy to a writable folder.",
                             app_paths.webview_dir.display()
                         )
                     },
@@ -286,7 +289,11 @@ pub fn run() {
                 handle_forwarded_instance_args(app.handle(), &argv, &cwd);
             }
 
-            spawn_startup_library_scan(app.handle().clone(), startup_scan_db);
+            spawn_startup_library_scan(
+                app.handle().clone(),
+                startup_scan_db,
+                app_paths.covers_cache_dir(),
+            );
 
             if let Some((ref track, pos_ms, dur_ms, is_playing)) = initial_integration_track {
                 let custom_cover = db

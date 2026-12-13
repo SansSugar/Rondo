@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::library::cue::read_text_smart;
-use crate::library::playlist::replace_file_safely;
+use crate::library::fs_utils::{read_file_bounded, write_bytes_atomic};
+
+const MAX_LRC_FILE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LyricLine {
@@ -213,35 +212,28 @@ pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
     parsed_rows.into_iter().map(|(_, _, line)| line).collect()
 }
 
-// 采用同目录临时文件 + 原子替换，防止写盘中断导致用户原歌词文件损坏
+// 采用同目录临时文件 + 带重试单步原子替换，防止写盘中断或文件锁竞争导致用户原歌词文件损坏
 pub fn save_lrc_file(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let file_name = path
+    let prefix = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("lyric.lrc");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{nanos}.tmp"));
+    write_bytes_atomic(path, prefix, content.as_bytes(), true)
+}
 
-    {
-        let mut file = File::create(&tmp_path)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
+/// 带 2 MiB 体积上限安全读取本地 `.lrc` 歌词文本（自动识别编码），超限或读取失败时返回 `None`。
+pub fn read_lrc_file_bounded(path: &Path) -> Option<String> {
+    match read_file_bounded(path, MAX_LRC_FILE_BYTES) {
+        Ok(Some(bytes)) => Some(read_text_smart(&bytes)),
+        Ok(None) => {
+            tracing::warn!(
+                "跳过体积超过 2 MiB 上限的异常歌词文件: {}",
+                path.display()
+            );
+            None
+        }
+        Err(_) => None,
     }
-
-    if let Err(err) = replace_file_safely(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
 }
 
 pub fn format_lrc_timestamp(ms: u32) -> String {
@@ -327,10 +319,8 @@ fn shift_timestamps_in_line(line: &str, total_delta_ms: i64) -> String {
     out
 }
 
-// 吸收并移除已有 [offset:] 标签，防止重复微调时外部播放器与本应用对偏移量产生双重叠加
-pub fn adjust_lrc_offset_on_disk(lrc_path: &Path, delta_ms: i32) -> std::io::Result<()> {
-    let bytes = std::fs::read(lrc_path)?;
-    let content = read_text_smart(&bytes);
+/// 吸收单篇 LRC 文本内部的 `[offset:]` 标签并平移所有时间戳（同时剥离 `[offset:]` 标签）。
+pub fn normalize_lrc_offsets(content: &str, extra_delta_ms: i64) -> String {
     let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
 
     let mut existing_offset_ms: i64 = 0;
@@ -340,7 +330,7 @@ pub fn adjust_lrc_offset_on_disk(lrc_path: &Path, delta_ms: i32) -> std::io::Res
         }
     }
 
-    let total_delta_ms = existing_offset_ms.saturating_add(delta_ms as i64);
+    let total_delta_ms = existing_offset_ms.saturating_add(extra_delta_ms);
     let has_trailing_newline = content.ends_with('\n') || content.ends_with('\r');
 
     let mut output_lines: Vec<String> = Vec::new();
@@ -356,6 +346,33 @@ pub fn adjust_lrc_offset_on_disk(lrc_path: &Path, delta_ms: i32) -> std::io::Res
     if has_trailing_newline && !out_content.is_empty() {
         out_content.push_str(line_ending);
     }
+    out_content
+}
+
+/// 合并主歌词与双语译文：在拼接前各自独立吸收自身的 `[offset:]` 标签，防止译文 `[offset:0]` 覆盖主歌词偏移导致双语错位。
+pub fn merge_bilingual_lrc(primary_lrc: &str, translation_lrc: Option<&str>) -> String {
+    let Some(trans) = translation_lrc.filter(|s| !s.trim().is_empty()) else {
+        return primary_lrc.to_string();
+    };
+    let normalized_primary = normalize_lrc_offsets(primary_lrc, 0);
+    let normalized_trans = normalize_lrc_offsets(trans, 0);
+    format!(
+        "{}\n{}",
+        normalized_primary.trim_end_matches(['\r', '\n']),
+        normalized_trans.trim_start_matches(['\r', '\n'])
+    )
+}
+
+// 吸收并移除已有 [offset:] 标签，防止重复微调时外部播放器与本应用对偏移量产生双重叠加
+pub fn adjust_lrc_offset_on_disk(lrc_path: &Path, delta_ms: i32) -> std::io::Result<()> {
+    let Some(bytes) = read_file_bounded(lrc_path, MAX_LRC_FILE_BYTES)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "歌词文件体积超过 2 MiB 上限",
+        ));
+    };
+    let content = read_text_smart(&bytes);
+    let out_content = normalize_lrc_offsets(&content, delta_ms as i64);
 
     save_lrc_file(lrc_path, &out_content)?;
     Ok(())
@@ -372,6 +389,7 @@ pub fn find_local_lrc_for_audio(audio_path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn test_parse_lrc() {
@@ -527,5 +545,18 @@ mod tests {
         assert!(clamped.contains("[00:00.000]你<00:00.000>好(和声)"));
 
         let _ = std::fs::remove_file(&temp_file);
+    }
+
+    #[test]
+    fn test_merge_bilingual_lrc_preserves_independent_offsets() {
+        let primary = "[offset:500]\n[00:10.00]Original Line\n";
+        let trans = "[offset:0]\n[00:10.50]中文译文\n";
+        let merged = merge_bilingual_lrc(primary, Some(trans));
+        assert!(!merged.contains("[offset:"));
+        let parsed = parse_lrc(&merged);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].time_ms, 10_500);
+        assert_eq!(parsed[0].text, "Original Line");
+        assert_eq!(parsed[0].translation.as_deref(), Some("中文译文"));
     }
 }

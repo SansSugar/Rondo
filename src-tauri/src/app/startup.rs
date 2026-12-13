@@ -12,6 +12,7 @@ use crate::ipc::{
     load_library_track_into_engine, prewarm_track_media, AppAudioState, LyricWindowManager,
     PrewarmedTrackMedia,
 };
+use crate::library::cover_cache::gc_orphan_cover_cache;
 use crate::library::models::Track;
 use crate::library::scanner::{
     extract_audio_paths_from_args, import_audio_paths, sync_monitored_folders_on_startup,
@@ -657,7 +658,11 @@ pub(crate) fn spawn_background_init(
         })
 }
 
-pub(crate) fn spawn_startup_library_scan(app: tauri::AppHandle, db: Arc<LibraryDatabase>) {
+pub(crate) fn spawn_startup_library_scan(
+    app: tauri::AppHandle,
+    db: Arc<LibraryDatabase>,
+    covers_cache_dir: PathBuf,
+) {
     if let Err(err) = std::thread::Builder::new()
         .name("startup-library-scan".to_string())
         .spawn(move || {
@@ -672,6 +677,7 @@ pub(crate) fn spawn_startup_library_scan(app: tauri::AppHandle, db: Arc<LibraryD
                 );
                 let _ = app.emit("library://tracks-updated", ());
             }
+            let _ = gc_orphan_cover_cache(&db, &covers_cache_dir);
         })
     {
         tracing::warn!("启动目录扫描线程创建失败: {err}");

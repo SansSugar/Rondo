@@ -551,27 +551,27 @@ fn test_expression_indexes_query_plan_and_read_write_split() {
         };
 
         let plan_upsert = explain(
-            "SELECT id FROM tracks WHERE LOWER(REPLACE(file_path, '/', '\\')) = LOWER(REPLACE('d:/x.flac', '/', '\\')) AND COALESCE(cue_index, 0) = 0 LIMIT 1",
+            "SELECT id FROM tracks WHERE norm_file_path = 'd:/x.flac' AND cue_index = 0 LIMIT 1",
         );
         assert!(
-            plan_upsert.contains("idx_tracks_norm_path_cue"),
-            "upsert 查询应命中 idx_tracks_norm_path_cue，实际计划: {plan_upsert}"
+            plan_upsert.contains("idx_tracks_v3_norm_path_cue"),
+            "upsert 查询应命中 idx_tracks_v3_norm_path_cue，实际计划: {plan_upsert}"
         );
 
         let plan_has_file = explain(
-            "SELECT 1 FROM tracks WHERE LOWER(REPLACE(file_path, '/', '\\')) = LOWER(REPLACE('d:/x.flac', '/', '\\')) LIMIT 1",
+            "SELECT 1 FROM tracks WHERE norm_file_path = 'd:/x.flac' LIMIT 1",
         );
         assert!(
-            plan_has_file.contains("idx_tracks_norm_path_cue"),
-            "has_track_path 文件探测应命中 idx_tracks_norm_path_cue，实际计划: {plan_has_file}"
+            plan_has_file.contains("idx_tracks_v3_norm_path_cue"),
+            "has_track_path 文件探测应命中 idx_tracks_v3_norm_path_cue，实际计划: {plan_has_file}"
         );
 
         let plan_cue = explain(
-            "SELECT id FROM tracks WHERE LOWER(REPLACE(COALESCE(cue_sheet_path, ''), '/', '\\')) = LOWER(REPLACE('d:/a.cue', '/', '\\'))",
+            "SELECT id FROM tracks WHERE norm_cue_sheet_path = 'd:/a.cue'",
         );
         assert!(
-            plan_cue.contains("idx_tracks_norm_cue_sheet"),
-            "CUE 查询应命中 idx_tracks_norm_cue_sheet，实际计划: {plan_cue}"
+            plan_cue.contains("idx_tracks_v3_norm_cue_sheet"),
+            "CUE 查询应命中 idx_tracks_v3_norm_cue_sheet，实际计划: {plan_cue}"
         );
 
         let plan_all = explain(
@@ -595,4 +595,82 @@ fn test_expression_indexes_query_plan_and_read_write_split() {
     assert_eq!(db2.get_all_tracks().unwrap().len(), 1);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_unicode_monitored_folder_removal_nested_protection_and_cache_invalidation() {
+    let db = LibraryDatabase::new(":memory:").unwrap();
+
+    let fid_unicode = db.add_monitored_folder(r"D:\Музыка\Été").unwrap();
+    let fid_unicode_dup = db.add_monitored_folder(r"d:/музыка/été/").unwrap();
+    assert_eq!(fid_unicode, fid_unicode_dup);
+
+    let fid_parent = db.add_monitored_folder(r"D:\Music").unwrap();
+    let fid_child = db.add_monitored_folder(r"D:\Music\Lossless").unwrap();
+
+    let make = |path: &str, size: u64, mtime: u64, start: Option<u32>, end: Option<u32>| Track {
+        id: 0,
+        file_path: path.to_string(),
+        title: "T".to_string(),
+        artist: "A".to_string(),
+        album: "Al".to_string(),
+        genre: None,
+        year: None,
+        track_number: Some(1),
+        duration_ms: 1000,
+        bitrate: None,
+        sample_rate: None,
+        channels: None,
+        bit_depth: None,
+        format: "FLAC".to_string(),
+        file_size: size,
+        mtime,
+        cue_sheet_path: None,
+        cue_index: Some(0),
+        cue_start_ms: start,
+        cue_end_ms: end,
+        is_favorite: false,
+        favorite_added_at: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+
+    let t_unicode = make(r"D:\МУЗЫКА\ÉTÉ\Track.flac", 100, 10, None, None);
+    let t_parent = make(r"D:\Music\Root.flac", 200, 20, None, None);
+    let t_child = make(r"D:\Music\Lossless\HiRes.flac", 300, 30, None, None);
+
+    let id_unicode = db.upsert_track(&t_unicode).unwrap();
+    let id_parent = db.upsert_track(&t_parent).unwrap();
+    let id_child = db.upsert_track(&t_child).unwrap();
+
+    // 验证非 ASCII 大写路径移除可正确清理其下曲目
+    assert!(db.has_track_path(r"d:/музыка/été/track.flac").unwrap());
+    db.remove_monitored_folder(fid_unicode).unwrap();
+    assert!(db.get_track_by_id(id_unicode).unwrap().is_none());
+
+    // 验证嵌套监控目录：移除父目录时，仍被子监控目录覆盖的曲目必须保留
+    db.remove_monitored_folder(fid_parent).unwrap();
+    assert!(db.get_track_by_id(id_parent).unwrap().is_none());
+    assert!(db.get_track_by_id(id_child).unwrap().is_some());
+
+    // 验证音频变更触发波形与封面缓存同步失效
+    db.save_track_waveform(id_child, &[0.2, 0.8, 0.5]).unwrap();
+    db.set_track_cover_cache(id_child, "embedded|300|30", Some("0123456789abcdef"))
+        .unwrap();
+    assert!(db.get_track_waveform(id_child).unwrap().is_some());
+    assert!(db.get_track_cover_cache(id_child).unwrap().is_some());
+
+    // 元数据不变时保留缓存
+    db.upsert_track(&t_child).unwrap();
+    assert!(db.get_track_waveform(id_child).unwrap().is_some());
+    assert!(db.get_track_cover_cache(id_child).unwrap().is_some());
+
+    // 文件大小或修改时间变化时，旧波形与封面缓存立即清除
+    let mut t_child_modified = t_child;
+    t_child_modified.mtime = 99;
+    db.upsert_track(&t_child_modified).unwrap();
+    assert!(db.get_track_waveform(id_child).unwrap().is_none());
+    assert!(db.get_track_cover_cache(id_child).unwrap().is_none());
+
+    let _ = fid_child;
 }

@@ -1,5 +1,8 @@
+use std::collections::HashSet;
+use std::path::Path;
 use rusqlite::{params, OptionalExtension, Result as SqlResult};
 
+use crate::library::fs_utils::normalize_compare_path;
 use crate::library::models::RecentTrack;
 use super::{current_timestamp, current_timestamp_ms, LibraryDatabase};
 
@@ -235,5 +238,44 @@ impl LibraryDatabase {
         )?;
         stmt.query_row(params![cover_hash], |row| row.get(0))
             .optional()
+    }
+
+    /// 读取曲库中当前仍被引用的全部有效封面内容哈希集合（供磁盘封面缓存孤儿文件 GC 使用）。
+    pub fn get_all_referenced_cover_hashes(&self) -> SqlResult<HashSet<String>> {
+        let conn = self.read_conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT cover_hash FROM track_cover_cache WHERE cover_hash IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut set = HashSet::new();
+        for r in rows {
+            set.insert(r?);
+        }
+        Ok(set)
+    }
+
+    /// 检查给定本地词封路径是否已在 `track_media_bindings` 中被除 `exclude_track_id` 外的其他曲目手动绑定。
+    pub fn is_media_path_bound_to_other_track(
+        &self,
+        path: &Path,
+        exclude_track_id: i64,
+        is_lyric: bool,
+    ) -> SqlResult<bool> {
+        let target_key = normalize_compare_path(path);
+        let conn = self.read_conn.lock();
+        let sql = if is_lyric {
+            "SELECT lyric_path FROM track_media_bindings WHERE track_id != ?1 AND lyric_path IS NOT NULL"
+        } else {
+            "SELECT cover_path FROM track_media_bindings WHERE track_id != ?1 AND cover_path IS NOT NULL"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params![exclude_track_id], |row| row.get::<_, String>(0))?;
+        for r in rows {
+            let bound = r?;
+            if normalize_compare_path(Path::new(&bound)) == target_key {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }

@@ -1,18 +1,16 @@
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use parking_lot::Mutex;
+
+use crate::library::fs_utils;
 
 use super::schema::{
     default_queue_context_name, AppConfig, PlaybackQueueFile, PlaybackSessionConfig,
     PlaybackSessionPatch,
 };
-
-static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct ConfigState {
     core: AppConfig,
@@ -28,7 +26,7 @@ enum ConfigMsg {
 }
 
 /// 便携化配置管理器（对应 `./data/config.json` 与独立的 `./data/playback_queue.json`），
-/// 采用防抖异步落盘（常规 200ms / 进度心跳 1500ms）与临时文件 rename 原子写入。
+/// 采用防抖异步落盘（常规 200ms / 进度心跳 1500ms）与带重试的临时文件 rename 原子写入。
 pub struct ConfigManager {
     config_path: PathBuf,
     queue_path: PathBuf,
@@ -225,8 +223,54 @@ impl ConfigManager {
         }
     }
 
+    /// 配置文件解析或读取失败时，为现有损坏文件保留带时间戳的 `.bak.<ts>` 备份，避免后续自动写盘静默抹除用户原配置。
+    fn backup_corrupted_file(path: &Path) {
+        if !path.is_file() {
+            return;
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("config.json");
+        let backup_path = path.with_file_name(format!("{file_name}.bak.{ts}"));
+        match fs::copy(path, &backup_path) {
+            Ok(_) => {
+                tracing::warn!(
+                    "已将异常配置文件备份至 {}，防止默认配置回写覆盖现场",
+                    backup_path.display()
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "备份异常配置文件 {} 失败: {err}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    fn read_to_string_with_retry(path: &Path) -> std::io::Result<String> {
+        const BACKOFF_MS: [u64; 3] = [20, 50, 100];
+        let mut attempt = 0usize;
+        loop {
+            match fs::read_to_string(path) {
+                Ok(content) => return Ok(content),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(err),
+                Err(_) if attempt < BACKOFF_MS.len() => {
+                    std::thread::sleep(Duration::from_millis(BACKOFF_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
     fn load_from_disk(path: &Path) -> AppConfig {
-        match fs::read_to_string(path) {
+        match Self::read_to_string_with_retry(path) {
             Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
                 Ok(mut cfg) => {
                     cfg.sanitize();
@@ -234,59 +278,41 @@ impl ConfigManager {
                 }
                 Err(err) => {
                     tracing::warn!("解析 {} 失败，回退默认配置: {err}", path.display());
+                    Self::backup_corrupted_file(path);
                     AppConfig::default()
                 }
             },
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
             Err(err) => {
                 tracing::warn!("读取 {} 失败，回退默认配置: {err}", path.display());
+                Self::backup_corrupted_file(path);
                 AppConfig::default()
             }
         }
     }
 
     fn load_queue_from_disk(path: &Path) -> Option<PlaybackQueueFile> {
-        match fs::read_to_string(path) {
+        match Self::read_to_string_with_retry(path) {
             Ok(raw) => match serde_json::from_str::<PlaybackQueueFile>(&raw) {
                 Ok(q) => Some(q),
                 Err(err) => {
                     tracing::warn!("解析 {} 失败，忽略异常队列缓存: {err}", path.display());
+                    Self::backup_corrupted_file(path);
                     None
                 }
             },
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => {
                 tracing::warn!("读取 {} 失败，忽略异常队列缓存: {err}", path.display());
+                Self::backup_corrupted_file(path);
                 None
             }
         }
     }
 
     fn write_bytes_atomic(path: &Path, tmp_prefix: &str, bytes: &[u8]) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
-        }
-        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!("{tmp_prefix}.{}.{}.tmp", std::process::id(), seq);
-        let tmp_path = path.with_file_name(tmp_name);
-
-        let write_res = (|| -> Result<(), String> {
-            let mut file = fs::File::create(&tmp_path)
-                .map_err(|e| format!("创建临时配置失败: {e}"))?;
-            file.write_all(bytes)
-                .map_err(|e| format!("写入临时配置失败: {e}"))?;
-            file.sync_all()
-                .map_err(|e| format!("刷新临时配置磁盘缓存失败: {e}"))?;
-            drop(file);
-            fs::rename(&tmp_path, path)
-                .map_err(|e| format!("替换配置文件失败: {e}"))?;
-            Ok(())
-        })();
-
-        if write_res.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        write_res
+        fs_utils::write_bytes_atomic(path, tmp_prefix, bytes, true)
+            .map_err(|e| format!("原子写入配置文件失败: {e}"))
     }
 
     fn write_to_disk(path: &Path, cfg: &AppConfig) -> Result<(), String> {
@@ -325,39 +351,25 @@ impl ConfigManager {
     }
 
     /// 原子修改核心配置并执行校验钳制；仅当实际发生变化时递增修订号并投递防抖落盘信号。
-    /// 若回调中写入了队列字段，会自动分流存储至独立队列状态并保持 `core` 轻量化。
+    /// 播放队列读写已独立拆盘，请统一通过 `update_playback_session` / `snapshot_playback_queue` 操作。
     pub fn update<F: FnOnce(&mut AppConfig)>(&self, updater: F) -> AppConfig {
-        let (next, any_changed) = {
+        let (next, cfg_changed) = {
             let mut guard = self.state.lock();
             let before = guard.core.clone();
             updater(&mut guard.core);
 
-            let touched_queue = !guard.core.playback.queue_track_ids.is_empty()
-                || !guard.core.playback.unshuffled_queue_track_ids.is_empty();
-            let mut queue_changed = false;
-            if touched_queue {
-                let mut next_q = PlaybackQueueFile {
-                    queue_track_ids: std::mem::take(&mut guard.core.playback.queue_track_ids),
-                    unshuffled_queue_track_ids: std::mem::take(
-                        &mut guard.core.playback.unshuffled_queue_track_ids,
-                    ),
-                };
-                next_q.sanitize();
-                if next_q != guard.queue {
-                    guard.queue = next_q;
-                    guard.queue_revision = guard.queue_revision.wrapping_add(1);
-                    queue_changed = true;
-                }
-            }
+            // 保持核心配置轻量化，防止外部回调意外写入队列数组污染 config.json
+            guard.core.playback.queue_track_ids.clear();
+            guard.core.playback.unshuffled_queue_track_ids.clear();
 
             guard.core.sanitize();
-            let cfg_changed = guard.core != before;
-            if cfg_changed {
+            let changed = guard.core != before;
+            if changed {
                 guard.config_revision = guard.config_revision.wrapping_add(1);
             }
-            (guard.core.clone(), cfg_changed || queue_changed)
+            (guard.core.clone(), changed)
         };
-        if any_changed {
+        if cfg_changed {
             let _ = self.tx.send(ConfigMsg::MarkDirty);
         }
         next
@@ -546,11 +558,13 @@ impl ConfigManager {
         });
     }
 
-    /// 强制刷盘当前脏配置，最多等待写线程 500ms；写线程已退出时降级为当前线程同步写入。
+    /// 强制刷盘当前脏配置，最多等待写线程 2500ms（适配 U 盘/慢盘 sync_all 与杀软锁重试）；写线程已退出时降级为当前线程同步写入。
     pub fn flush(&self) {
         let (ack_tx, ack_rx) = mpsc::channel();
         if self.tx.send(ConfigMsg::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_millis(500));
+            if ack_rx.recv_timeout(Duration::from_millis(2500)).is_err() {
+                tracing::warn!("退出等待配置刷盘超时 (2500ms)");
+            }
         } else {
             let (core, queue) = {
                 let guard = self.state.lock();
@@ -559,258 +573,5 @@ impl ConfigManager {
             let _ = Self::write_to_disk(&self.config_path, &core);
             let _ = Self::write_queue_to_disk(&self.queue_path, &queue);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use super::super::schema::DEFAULT_DOCK_BUTTON_ORDER;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_config_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        std::env::temp_dir()
-            .join(format!("rondo_test_{name}_{nanos}"))
-            .join("config.json")
-    }
-
-    #[test]
-    fn test_legacy_volume_only_config_compat() {
-        let path = temp_config_path("legacy_volume");
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&path, r#"{"volume": 0.42}"#).unwrap();
-
-        let mgr = ConfigManager::new(path.clone());
-        let cfg = mgr.snapshot();
-        assert!((cfg.volume - 0.42).abs() < 1e-6);
-        assert!(!cfg.muted);
-        assert_eq!(cfg.settings.audio_backend, "WASAPI_Shared");
-        assert_eq!(cfg.settings.buffer_latency_ms, 50);
-        assert_eq!(cfg.settings.theme_mode, "system");
-        assert_eq!(cfg.eq.active_preset, "Flat");
-        assert_eq!(cfg.playback.play_mode, "repeat-all");
-        assert_eq!(cfg.dock_button_order.len(), DEFAULT_DOCK_BUTTON_ORDER.len());
-
-        if let Some(parent) = path.parent() {
-            let _ = fs::remove_dir_all(parent);
-        }
-    }
-
-    #[test]
-    fn test_config_save_flush_and_reload() {
-        let path = temp_config_path("save_reload");
-        {
-            let mgr = ConfigManager::new(path.clone());
-            assert!((mgr.volume() - 1.0).abs() < 1e-6);
-            assert!(!mgr.is_muted());
-            mgr.schedule_save_volume_state(0.35, true);
-            mgr.flush();
-        }
-
-        let mgr2 = ConfigManager::new(path.clone());
-        assert!((mgr2.volume() - 0.35).abs() < 1e-6);
-        assert!(mgr2.is_muted());
-
-        if let Some(parent) = path.parent() {
-            let _ = fs::remove_dir_all(parent);
-        }
-    }
-
-    #[test]
-    fn test_config_full_save_flush_and_reload() {
-        let path = temp_config_path("full_reload");
-        {
-            let mgr = ConfigManager::new(path.clone());
-            mgr.update(|cfg| {
-                cfg.volume = 0.68;
-                cfg.settings.audio_backend = "DirectSound".to_string();
-                cfg.settings.audio_device_id = Some("dsound:00112233445566778899aabbccddeeff".to_string());
-                cfg.settings.buffer_latency_ms = 120;
-                cfg.settings.taskbar_lyric_font_size = 17;
-                cfg.settings.desktop_lyric_font_size = 24;
-                cfg.settings.lyric_locked = true;
-                cfg.eq.enabled = false;
-                cfg.eq.replay_gain_enabled = true;
-                cfg.eq.active_preset = "Custom".to_string();
-                cfg.eq.bands[0] = 3.5;
-                cfg.eq.custom_bands[0] = 3.5;
-                cfg.playback.last_track_id = Some(42);
-                cfg.playback.last_position_ms = 123456;
-                cfg.playback.queue_track_ids = vec![41, 42, 43];
-                cfg.playback.queue_context_name = "夜听歌单".to_string();
-                cfg.playback.play_mode = "shuffle".to_string();
-                cfg.dock_button_order = vec![
-                    "settings".to_string(),
-                    "playback".to_string(),
-                    "mode".to_string(),
-                    "favorite".to_string(),
-                    "volume".to_string(),
-                    "eq".to_string(),
-                    "library".to_string(),
-                    "desktop-lyric".to_string(),
-                    "more".to_string(),
-                ];
-            });
-            mgr.flush();
-        }
-
-        let mgr2 = ConfigManager::new(path.clone());
-        let loaded = mgr2.snapshot();
-        assert!((loaded.volume - 0.68).abs() < 1e-6);
-        assert_eq!(loaded.settings.audio_backend, "DirectSound");
-        assert_eq!(
-            loaded.settings.audio_device_id.as_deref(),
-            Some("dsound:00112233445566778899aabbccddeeff")
-        );
-        assert_eq!(loaded.settings.buffer_latency_ms, 120);
-        assert_eq!(loaded.settings.taskbar_lyric_font_size, 17);
-        assert_eq!(loaded.settings.desktop_lyric_font_size, 24);
-        assert!(loaded.settings.lyric_locked);
-        assert!(!loaded.eq.enabled);
-        assert!(loaded.eq.replay_gain_enabled);
-        assert_eq!(loaded.eq.active_preset, "Custom");
-        assert!((loaded.eq.bands[0] - 3.5).abs() < 1e-6);
-        assert!((loaded.eq.custom_bands[0] - 3.5).abs() < 1e-6);
-        assert_eq!(loaded.playback.last_track_id, Some(42));
-        assert_eq!(loaded.playback.last_position_ms, 123456);
-        assert_eq!(loaded.playback.queue_track_ids, vec![41, 42, 43]);
-        assert_eq!(loaded.playback.queue_context_name, "夜听歌单");
-        assert_eq!(loaded.playback.play_mode, "shuffle");
-        assert_eq!(loaded.dock_button_order[0], "settings");
-
-        if let Some(parent) = path.parent() {
-            let _ = fs::remove_dir_all(parent);
-        }
-    }
-
-    #[test]
-    fn test_concurrent_update_and_immediate_flush_preserves_latest() {
-        let path = temp_config_path("concurrent_flush");
-        let mgr = Arc::new(ConfigManager::new(path.clone()));
-
-        let handles: Vec<_> = (0..8)
-            .map(|worker| {
-                let mgr_ref = mgr.clone();
-                std::thread::spawn(move || {
-                    for step in 1..=20 {
-                        let vol = ((worker * 20 + step) as f32) / 160.0;
-                        mgr_ref.schedule_save_volume(vol);
-                        if step % 5 == 0 {
-                            mgr_ref.flush();
-                        }
-                    }
-                })
-            })
-            .collect();
-
-        for h in handles {
-            h.join().unwrap();
-        }
-        mgr.schedule_save_volume(0.77);
-        mgr.flush();
-
-        let mgr2 = ConfigManager::new(path.clone());
-        assert!((mgr2.volume() - 0.77).abs() < 1e-6);
-
-        if let Some(parent) = path.parent() {
-            let _ = fs::remove_dir_all(parent);
-        }
-    }
-
-    #[test]
-    fn test_legacy_config_migrates_queue_to_separate_file() {
-        let path = temp_config_path("migrate_queue");
-        let dir = path.parent().unwrap().to_path_buf();
-        fs::create_dir_all(&dir).unwrap();
-
-        let legacy_json = serde_json::json!({
-            "volume": 0.55,
-            "playback": {
-                "lastTrackId": 10,
-                "lastPositionMs": 5000,
-                "queueTrackIds": [10, 20, 0, -1, 30],
-                "unshuffledQueueTrackIds": [30, 10, 20],
-                "queueContextName": "测试列表",
-                "playMode": "shuffle"
-            }
-        });
-        fs::write(&path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
-
-        let mgr = ConfigManager::new(path.clone());
-        let snap = mgr.snapshot();
-        assert_eq!(snap.playback.queue_track_ids, vec![10, 20, 30]);
-        assert_eq!(snap.playback.unshuffled_queue_track_ids, vec![30, 10, 20]);
-        assert!(mgr.snapshot_core().playback.queue_track_ids.is_empty());
-
-        mgr.flush();
-
-        let queue_path = dir.join("playback_queue.json");
-        assert!(queue_path.is_file());
-        let slim_cfg: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(
-            slim_cfg["playback"]["queueTrackIds"],
-            serde_json::json!([])
-        );
-        assert_eq!(
-            slim_cfg["playback"]["unshuffledQueueTrackIds"],
-            serde_json::json!([])
-        );
-
-        let mgr_reloaded = ConfigManager::new(path.clone());
-        let snap2 = mgr_reloaded.snapshot();
-        assert_eq!(snap2.playback.queue_track_ids, vec![10, 20, 30]);
-        assert_eq!(snap2.playback.unshuffled_queue_track_ids, vec![30, 10, 20]);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_update_fast_skips_disk_when_unchanged_and_separates_queue_io() {
-        let path = temp_config_path("fast_io_split");
-        let dir = path.parent().unwrap().to_path_buf();
-        let queue_path = dir.join("playback_queue.json");
-
-        let mgr = ConfigManager::new(path.clone());
-        let (session, broadcast) = mgr.update_playback_session(PlaybackSessionPatch {
-            queue_track_ids: Some(vec![101, 102]),
-            unshuffled_queue_track_ids: Some(vec![102, 101]),
-            play_mode: Some("repeat-one".to_string()),
-            ..Default::default()
-        });
-        assert_eq!(session.queue_track_ids, vec![101, 102]);
-        assert!(broadcast.is_some());
-        mgr.flush();
-        assert!(path.is_file());
-        assert!(queue_path.is_file());
-
-        // 删除队列文件作为探针：若后续仅改音量/进度不触碰队列，playback_queue.json 不应被重写
-        fs::remove_file(&queue_path).unwrap();
-
-        mgr.update_fast(|_| false);
-        mgr.flush();
-        assert!(!queue_path.exists());
-
-        mgr.update_fast_lazy(|cfg| {
-            cfg.playback.last_track_id = Some(101);
-            cfg.playback.last_position_ms = 42_000;
-            true
-        });
-        mgr.schedule_save_volume(0.62);
-        mgr.flush();
-        assert!(!queue_path.exists());
-
-        let reloaded = ConfigManager::new(path.clone()).snapshot();
-        assert!((reloaded.volume - 0.62).abs() < 1e-6);
-        assert_eq!(reloaded.playback.last_track_id, Some(101));
-        assert_eq!(reloaded.playback.last_position_ms, 42_000);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

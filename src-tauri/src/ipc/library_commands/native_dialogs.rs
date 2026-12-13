@@ -2,18 +2,8 @@ use std::path::{Path, PathBuf};
 use tauri::{Manager, State};
 
 use crate::ipc::AppAudioState;
+use crate::library::fs_utils::normalize_win_path_str;
 use crate::locale::{format_i18n, LocaleTextsState};
-
-pub(super) fn normalize_win_path_str(raw: &str) -> String {
-    let replaced = raw.replace('/', "\\");
-    if let Some(stripped) = replaced.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{stripped}")
-    } else if let Some(stripped) = replaced.strip_prefix(r"\\?\") {
-        stripped.to_string()
-    } else {
-        replaced
-    }
-}
 
 #[cfg(target_os = "windows")]
 pub(super) fn run_file_open_dialog_on_sta_thread(

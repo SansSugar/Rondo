@@ -2,12 +2,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use crate::library::fs_utils::{atomic_replace_file, is_windows_reserved_stem};
 use crate::library::models::Track;
-
-const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
 
 fn fnv1a_hash_32(input: &str) -> u32 {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -16,11 +12,6 @@ fn fnv1a_hash_32(input: &str) -> u32 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     (hash ^ (hash >> 32)) as u32
-}
-
-fn is_windows_reserved_stem(stem: &str) -> bool {
-    let upper = stem.trim().to_ascii_uppercase();
-    WINDOWS_RESERVED_NAMES.contains(&upper.as_str())
 }
 
 /// 生成确定性且无碰撞的 `.m3u8` 文件名：纯安全字符直用原名，含非法字符或保留名时附加原始名称哈希后缀。
@@ -62,41 +53,6 @@ pub fn playlist_m3u8_filename(name: &str) -> String {
 
 fn sanitize_m3u8_line_text(raw: &str) -> String {
     raw.replace(['\r', '\n'], " ")
-}
-
-/// 安全替换文件（Windows 下目标已存在时通过临时备份两步原子切换并支持失败回滚）。
-pub(crate) fn replace_file_safely(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if let (Ok(canon_src), Ok(canon_dst)) = (std::fs::canonicalize(src), std::fs::canonicalize(dst)) {
-        if canon_src == canon_dst {
-            return Ok(());
-        }
-    }
-
-    if !dst.exists() {
-        return std::fs::rename(src, dst);
-    }
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dst_name = dst
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("target");
-    let backup_path = dst.with_file_name(format!(".{dst_name}.{nanos}.bak"));
-
-    std::fs::rename(dst, &backup_path)?;
-    match std::fs::rename(src, dst) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&backup_path);
-            Ok(())
-        }
-        Err(rename_err) => {
-            let _ = std::fs::rename(&backup_path, dst);
-            Err(rename_err)
-        }
-    }
 }
 
 /// 将曲目列表导出为 UTF-8 M3U8 文件（防文件名碰撞，并为 CUE 分轨写入 `#EXT-X-RONDO-CUE` 起止偏移元数据），返回生成的文件路径。
@@ -162,7 +118,7 @@ pub fn export_m3u8(name: &str, tracks: &[Track], output_dir: &Path) -> std::io::
         return Err(err);
     }
 
-    if let Err(err) = replace_file_safely(&tmp_path, &file_path) {
+    if let Err(err) = atomic_replace_file(&tmp_path, &file_path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
@@ -259,7 +215,7 @@ pub fn rename_m3u8_resolved(
     let new_path = output_dir.join(playlist_m3u8_filename(new_name));
 
     if old_path.is_file() {
-        replace_file_safely(&old_path, &new_path)?;
+        atomic_replace_file(&old_path, &new_path)?;
         Ok(Some(new_path))
     } else {
         Ok(None)

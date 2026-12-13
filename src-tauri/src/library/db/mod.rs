@@ -13,9 +13,9 @@ use rusqlite::Connection;
 
 use crate::library::models::Track;
 
-pub(super) const SCHEMA_VERSION: i32 = 2;
+pub(super) const SCHEMA_VERSION: i32 = 3;
 
-/// 便携化 SQLite3 曲库访问层（对应 `./data/library.db`），采用 WAL 单写多读分离（内存库复用同一连接）。
+/// 便携化 SQLite3 曲库访问层（对应 `./data/library.db`），采用 WAL 单写单读读写分离（1 写连接 + 1 只读连接，内存库复用同一连接）。
 pub struct LibraryDatabase {
     pub(super) conn: Arc<Mutex<Connection>>,
     pub(super) read_conn: Arc<Mutex<Connection>>,
@@ -33,44 +33,6 @@ pub(super) fn current_timestamp_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
-}
-
-/// 剥离 Windows 扩展路径前缀并裁剪目录末尾多余分隔符（保留盘符或根目录）。
-pub(crate) fn normalize_path_for_storage(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        trimmed.to_string()
-    };
-
-    let mut out = stripped;
-    while out.len() > 1 && (out.ends_with('/') || out.ends_with('\\')) {
-        let bytes = out.as_bytes();
-        // 保留 Windows 盘符根目录如 C:\ 或 C:/
-        if out.len() == 3 && bytes[1] == b':' {
-            break;
-        }
-        // 保留 UNC 根前缀 \\
-        if out == r"\\" {
-            break;
-        }
-        out.pop();
-    }
-    out
-}
-
-pub(super) fn escape_sql_like(input: &str, escape_char: char) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if ch == escape_char || ch == '%' || ch == '_' {
-            out.push(escape_char);
-        }
-        out.push(ch);
-    }
-    out
 }
 
 impl LibraryDatabase {

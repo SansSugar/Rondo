@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
 use crate::ipc::AppAudioState;
+use crate::library::db::LibraryDatabase;
+use crate::library::fs_utils::{
+    atomic_copy_file, atomic_replace_file, normalize_compare_path, resolve_track_media_target_path,
+};
 use crate::library::models::Track;
 use crate::locale::{format_i18n, LocaleTextsState};
 
 use super::native_dialogs::run_file_open_dialog_on_sta_thread;
-
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindMediaKind {
@@ -37,27 +38,7 @@ const GENERIC_ALBUM_COVER_STEMS: &[&str] = &[
     "cd",
 ];
 
-pub(super) fn sanitize_filename_stem(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            _ => c,
-        })
-        .collect();
-    cleaned.trim_matches('.').trim().to_string()
-}
-
-fn normalize_compare_path(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = resolved.to_string_lossy();
-    let trimmed = s
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&s)
-        .replace('\\', "/");
-    trimmed.to_ascii_lowercase()
-}
+const SIBLING_MEDIA_EXTENSIONS: &[&str] = &["flac", "wav", "mp3", "ogg", "cue"];
 
 fn is_generic_album_cover_stem(path: &Path) -> bool {
     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -66,12 +47,62 @@ fn is_generic_album_cover_stem(path: &Path) -> bool {
     GENERIC_ALBUM_COVER_STEMS.contains(&stem.trim().to_ascii_lowercase().as_str())
 }
 
-fn overwrite_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+/// 检查同目录下是否存在其他音频/CUE 文件与所选词封文件同名，避免原地重命名误“偷走”他曲或整轨专辑的词封。
+fn is_stem_owned_by_sibling_media(selected_path: &Path, target_dir: &Path, track: &Track) -> bool {
+    let Some(selected_stem) = selected_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+
+    let is_cue_track = track.cue_sheet_path.is_some() || track.cue_index.unwrap_or(0) > 0;
+    let current_audio_cmp = normalize_compare_path(Path::new(&track.file_path));
+
+    let Ok(entries) = std::fs::read_dir(target_dir) else {
+        return false;
+    };
+
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_media_file = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                SIBLING_MEDIA_EXTENSIONS
+                    .iter()
+                    .any(|&allowed| ext.eq_ignore_ascii_case(allowed))
+            });
+        if !is_media_file {
+            continue;
+        }
+        let Some(entry_stem) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.trim().to_lowercase())
+        else {
+            continue;
+        };
+        if entry_stem != selected_stem {
+            continue;
+        }
+        // CUE 分轨命中同目录任意音频/CUE 同名文件（含整轨底包自身）均须复制保护；
+        // 独立单曲则仅跳过自身音频，匹配同目录其他音频/CUE 时须复制保护。
+        if is_cue_track || normalize_compare_path(&path) != current_audio_cmp {
+            return true;
+        }
     }
-    std::fs::copy(src, dst).map_err(|e| format!("复制文件至曲库目录失败: {e}"))?;
-    Ok(())
+
+    false
+}
+
+fn overwrite_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
+    atomic_copy_file(src, dst).map_err(|e| format!("复制文件至曲库目录失败: {e}"))
 }
 
 fn overwrite_rename_file(src: &Path, dst: &Path) -> Result<(), String> {
@@ -81,37 +112,23 @@ fn overwrite_rename_file(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
     }
-    if std::fs::rename(src, dst).is_ok() {
+    if atomic_replace_file(src, dst).is_ok() {
         return Ok(());
     }
 
-    // 跨卷移动回退：先复制到目标同目录临时文件，再原子替换，失败绝不破坏已有目标
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        ".rondo_tmp_{}_{}_{}",
-        std::process::id(),
-        seq,
-        dst.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-    );
-    let tmp_path = dst.with_file_name(tmp_name);
-    if let Err(e) = std::fs::copy(src, &tmp_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("复制临时文件失败: {e}"));
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, dst) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("覆盖目标文件失败: {e}"));
-    }
+    // 跨卷移动回退：通过同目录临时文件原子复制替换后再清理源文件，失败绝不破坏已有目标
+    atomic_copy_file(src, dst).map_err(|e| format!("覆盖目标文件失败: {e}"))?;
     let _ = std::fs::remove_file(src);
     Ok(())
 }
 
-/// 根据同步开关及文件所在位置，执行词封文件的归档（复制或原地重命名）并返回最终绑定的路径。
-pub fn resolve_and_sync_bound_file(
+/// 根据同步开关及文件归属关系，执行词封文件的归档（精细保护：命中通用封面名、同目录他曲同名或已被其他曲目绑定时安全复制，否则原地重命名）并返回最终绑定的路径。
+pub fn resolve_and_sync_bound_file_with_db(
     selected_path: &Path,
     track: &Track,
     kind: BindMediaKind,
     sync_enabled: bool,
+    db: Option<&LibraryDatabase>,
 ) -> Result<BindMediaResult, String> {
     if !selected_path.is_file() {
         return Err("选中的文件不存在或无法访问".to_string());
@@ -134,22 +151,6 @@ pub fn resolve_and_sync_bound_file(
         });
     };
 
-    let audio_stem = audio_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("track");
-
-    let target_stem = if track.cue_sheet_path.is_some() || track.cue_index.unwrap_or(0) > 0 {
-        let cleaned = sanitize_filename_stem(&track.title);
-        if cleaned.is_empty() {
-            audio_stem.to_string()
-        } else {
-            cleaned
-        }
-    } else {
-        audio_stem.to_string()
-    };
-
     let target_ext = match kind {
         BindMediaKind::Lyric => "lrc".to_string(),
         BindMediaKind::Cover => selected_path
@@ -160,7 +161,7 @@ pub fn resolve_and_sync_bound_file(
             .unwrap_or_else(|| "jpg".to_string()),
     };
 
-    let target_path = target_dir.join(format!("{target_stem}.{target_ext}"));
+    let target_path = resolve_track_media_target_path(track, &target_ext)?;
     if normalize_compare_path(selected_path) == normalize_compare_path(&target_path) {
         return Ok(BindMediaResult {
             bound_path: target_path.to_string_lossy().to_string(),
@@ -175,7 +176,21 @@ pub fn resolve_and_sync_bound_file(
         .unwrap_or(false);
 
     if in_same_dir {
-        if kind == BindMediaKind::Cover && is_generic_album_cover_stem(selected_path) {
+        let is_generic_cover =
+            kind == BindMediaKind::Cover && is_generic_album_cover_stem(selected_path);
+        let owned_by_sibling = is_stem_owned_by_sibling_media(selected_path, target_dir, track);
+        let bound_to_other = db
+            .and_then(|d| {
+                d.is_media_path_bound_to_other_track(
+                    selected_path,
+                    track.id,
+                    kind == BindMediaKind::Lyric,
+                )
+                .ok()
+            })
+            .unwrap_or(false);
+
+        if is_generic_cover || owned_by_sibling || bound_to_other {
             overwrite_copy_file(selected_path, &target_path)?;
             return Ok(BindMediaResult {
                 bound_path: target_path.to_string_lossy().to_string(),
@@ -198,6 +213,16 @@ pub fn resolve_and_sync_bound_file(
         synced_to_library: true,
         action: "copied".to_string(),
     })
+}
+
+/// 不带数据库上下文的便捷入口（供无 DB 场景或纯文件系统测试调用）。
+pub fn resolve_and_sync_bound_file(
+    selected_path: &Path,
+    track: &Track,
+    kind: BindMediaKind,
+    sync_enabled: bool,
+) -> Result<BindMediaResult, String> {
+    resolve_and_sync_bound_file_with_db(selected_path, track, kind, sync_enabled, None)
 }
 
 /// 弹出 Windows 原生现代文件选择器绑定歌词文件，并按配置决定是否同步归档至歌曲目录。
@@ -250,8 +275,13 @@ pub async fn bind_track_lyric_dialog(
         .sync_bound_media_to_library;
     let db = state.db.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let res =
-            resolve_and_sync_bound_file(&selected_path, &track, BindMediaKind::Lyric, sync_enabled)?;
+        let res = resolve_and_sync_bound_file_with_db(
+            &selected_path,
+            &track,
+            BindMediaKind::Lyric,
+            sync_enabled,
+            Some(&db),
+        )?;
         db.set_track_lyric_binding(track_id, &res.bound_path)
             .map_err(|e| e.to_string())?;
         Ok::<BindMediaResult, String>(res)
@@ -318,8 +348,13 @@ pub async fn bind_track_cover_dialog(
     let engine = state.engine.clone();
     let win_integration = state.win_integration.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let res =
-            resolve_and_sync_bound_file(&selected_path, &track, BindMediaKind::Cover, sync_enabled)?;
+        let res = resolve_and_sync_bound_file_with_db(
+            &selected_path,
+            &track,
+            BindMediaKind::Cover,
+            sync_enabled,
+            Some(&db),
+        )?;
         db.set_track_cover_binding(track_id, &res.bound_path)
             .map_err(|e| e.to_string())?;
         let _ = db.delete_track_cover_cache(track_id);
@@ -393,7 +428,8 @@ mod tests {
         std::fs::write(&ext_lrc, b"[00:01.00]hi").unwrap();
 
         let track = make_test_track(&audio);
-        let res = resolve_and_sync_bound_file(&ext_lrc, &track, BindMediaKind::Lyric, false).unwrap();
+        let res =
+            resolve_and_sync_bound_file(&ext_lrc, &track, BindMediaKind::Lyric, false).unwrap();
         assert_eq!(res.action, "direct");
         assert!(!res.synced_to_library);
         assert_eq!(PathBuf::from(&res.bound_path), ext_lrc);
@@ -418,7 +454,8 @@ mod tests {
         std::fs::write(&ext_lrc, b"[00:02.00]new").unwrap();
 
         let track = make_test_track(&audio);
-        let res = resolve_and_sync_bound_file(&ext_lrc, &track, BindMediaKind::Lyric, true).unwrap();
+        let res =
+            resolve_and_sync_bound_file(&ext_lrc, &track, BindMediaKind::Lyric, true).unwrap();
         assert_eq!(res.action, "copied");
         assert!(res.synced_to_library);
         let target = lib_dir.join("song.lrc");
@@ -430,43 +467,118 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_and_sync_same_dir_renames_unless_generic_album_cover() {
-        let root = make_temp_dir("same_dir");
-        let audio = root.join("song.flac");
-        std::fs::write(&audio, b"audio").unwrap();
-        let track = make_test_track(&audio);
+    fn test_resolve_and_sync_same_dir_fine_grained_protection() {
+        let root = make_temp_dir("same_dir_protect");
+        let db = LibraryDatabase::new(":memory:").unwrap();
 
-        // 非通用名称同目录异名 -> 原地重命名
-        let wrong_lrc = root.join("wrong.lrc");
-        std::fs::write(&wrong_lrc, b"[00:03.00]ok").unwrap();
-        let res_lrc =
-            resolve_and_sync_bound_file(&wrong_lrc, &track, BindMediaKind::Lyric, true).unwrap();
-        assert_eq!(res_lrc.action, "renamed");
-        assert!(!wrong_lrc.exists());
-        assert!(root.join("song.lrc").exists());
+        let audio_a = root.join("01_SongA.flac");
+        let audio_b = root.join("02_SongB.flac");
+        std::fs::write(&audio_a, b"audio_a").unwrap();
+        std::fs::write(&audio_b, b"audio_b").unwrap();
 
-        // 常见专辑通用封面名 -> 复制保留原图
+        let mut track_a = make_test_track(&audio_a);
+        track_a.title = "SongA".to_string();
+        let id_a = db.upsert_track(&track_a).unwrap();
+        let mut track_b = make_test_track(&audio_b);
+        track_b.title = "SongB".to_string();
+        let id_b = db.upsert_track(&track_b).unwrap();
+        let track_b = db.get_track_by_id(id_b).unwrap().unwrap();
+
+        // 1. 同目录中归属 01_SongA 的词封，给 02_SongB 绑定时必须复制而非重命名偷走
+        let song_a_lrc = root.join("01_SongA.lrc");
+        std::fs::write(&song_a_lrc, b"[00:01.00]A").unwrap();
+        let res_sibling = resolve_and_sync_bound_file_with_db(
+            &song_a_lrc,
+            &track_b,
+            BindMediaKind::Lyric,
+            true,
+            Some(&db),
+        )
+        .unwrap();
+        assert_eq!(res_sibling.action, "copied");
+        assert!(song_a_lrc.exists());
+        assert!(root.join("02_SongB.lrc").exists());
+
+        // 2. 同目录中已被其他曲目手动绑定的孤立杂名文件，必须复制而非重命名
+        let shared_lrc = root.join("shared_misc.lrc");
+        std::fs::write(&shared_lrc, b"[00:02.00]shared").unwrap();
+        db.set_track_lyric_binding(id_a, &shared_lrc.to_string_lossy())
+            .unwrap();
+        let res_bound = resolve_and_sync_bound_file_with_db(
+            &shared_lrc,
+            &track_b,
+            BindMediaKind::Lyric,
+            true,
+            Some(&db),
+        )
+        .unwrap();
+        assert_eq!(res_bound.action, "copied");
+        assert!(shared_lrc.exists());
+
+        // 3. 同目录内确无归属的孤立杂名文件 -> 原地重命名
+        let orphan_lrc = root.join("wrong_orphan.lrc");
+        std::fs::write(&orphan_lrc, b"[00:03.00]ok").unwrap();
+        let res_orphan = resolve_and_sync_bound_file_with_db(
+            &orphan_lrc,
+            &track_b,
+            BindMediaKind::Lyric,
+            true,
+            Some(&db),
+        )
+        .unwrap();
+        assert_eq!(res_orphan.action, "renamed");
+        assert!(!orphan_lrc.exists());
+        assert!(root.join("02_SongB.lrc").exists());
+
+        // 4. 常见专辑通用封面名 -> 复制保留原图
         let generic_cover = root.join("cover.png");
         std::fs::write(&generic_cover, b"pngdata").unwrap();
-        let res_cover =
-            resolve_and_sync_bound_file(&generic_cover, &track, BindMediaKind::Cover, true).unwrap();
+        let res_cover = resolve_and_sync_bound_file_with_db(
+            &generic_cover,
+            &track_b,
+            BindMediaKind::Cover,
+            true,
+            Some(&db),
+        )
+        .unwrap();
         assert_eq!(res_cover.action, "copied");
         assert!(generic_cover.exists());
         assert_eq!(
-            std::fs::read(root.join("song.png")).unwrap(),
+            std::fs::read(root.join("02_SongB.png")).unwrap(),
             b"pngdata"
         );
 
-        // 同目录同名 -> 直接匹配不写盘
-        let res_matched = resolve_and_sync_bound_file(
-            &root.join("song.png"),
-            &track,
+        // 5. 同目录同名 -> 直接匹配不写盘
+        let res_matched = resolve_and_sync_bound_file_with_db(
+            &root.join("02_SongB.png"),
+            &track_b,
             BindMediaKind::Cover,
             true,
+            Some(&db),
         )
         .unwrap();
         assert_eq!(res_matched.action, "matched");
         assert!(!res_matched.synced_to_library);
+
+        // 6. CUE 分轨归档统一带音轨序号前缀 {idx:02} - {title}.{ext}
+        let mut cue_track = track_b.clone();
+        cue_track.title = "Intro".to_string();
+        cue_track.cue_sheet_path = Some(root.join("Album.cue").to_string_lossy().to_string());
+        cue_track.cue_index = Some(2);
+        let cue_ext_lrc = root.join("cue_src.lrc");
+        std::fs::write(&cue_ext_lrc, b"[00:01.00]cue").unwrap();
+        let res_cue = resolve_and_sync_bound_file_with_db(
+            &cue_ext_lrc,
+            &cue_track,
+            BindMediaKind::Lyric,
+            true,
+            Some(&db),
+        )
+        .unwrap();
+        assert_eq!(
+            PathBuf::from(&res_cue.bound_path),
+            root.join("02 - Intro.lrc")
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

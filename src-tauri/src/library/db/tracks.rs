@@ -1,32 +1,59 @@
+use std::collections::HashMap;
 use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 
+use crate::library::fs_utils::{
+    normalize_dir_prefix_key, normalize_path_for_storage, normalize_path_key,
+};
 use crate::library::models::{MonitoredFolder, Track};
-use super::{current_timestamp, escape_sql_like, normalize_path_for_storage, LibraryDatabase};
+use super::{current_timestamp, LibraryDatabase};
 
 impl LibraryDatabase {
-    fn upsert_track_with_conn(conn: &Connection, track: &Track, now: u64) -> SqlResult<i64> {
+    fn upsert_track_with_conn(
+        conn: &Connection,
+        track: &Track,
+        now: u64,
+        cue_stat: Option<(u64, u64)>,
+    ) -> SqlResult<i64> {
         let cue_idx = track.cue_index.unwrap_or(0);
         let stored_path = normalize_path_for_storage(&track.file_path);
+        let norm_file_path = normalize_path_key(&stored_path);
         let stored_cue_sheet = track
             .cue_sheet_path
             .as_deref()
             .map(normalize_path_for_storage);
+        let norm_cue_sheet_path = stored_cue_sheet.as_deref().map(normalize_path_key);
+        let (cue_file_size, cue_mtime) = if stored_cue_sheet.is_some() {
+            match cue_stat {
+                Some((s, m)) => (Some(s), Some(m)),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
 
-        let existing_id: Option<i64> = {
+        let existing_row: Option<(i64, u64, u64, Option<u32>, Option<u32>)> = {
             let mut stmt = conn.prepare_cached(
                 r#"
-                SELECT id FROM tracks
-                WHERE LOWER(REPLACE(file_path, '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
-                  AND COALESCE(cue_index, 0) = ?2
+                SELECT id, file_size, mtime, cue_start_ms, cue_end_ms FROM tracks
+                WHERE norm_file_path = ?1
+                  AND cue_index = ?2
                 LIMIT 1
                 "#,
             )?;
-            stmt.query_row(params![stored_path, cue_idx], |row| row.get(0))
-                .optional()?
+            stmt.query_row(params![norm_file_path, cue_idx], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .optional()?
         };
 
-        if let Some(id) = existing_id {
+        if let Some((id, prev_size, prev_mtime, prev_start, prev_end)) = existing_row {
             let mut stmt = conn.prepare_cached(
                 r#"
                 UPDATE tracks SET
@@ -49,8 +76,12 @@ impl LibraryDatabase {
                     cue_index = ?17,
                     cue_start_ms = ?18,
                     cue_end_ms = ?19,
-                    updated_at = ?20
-                WHERE id = ?21
+                    updated_at = ?20,
+                    norm_file_path = ?21,
+                    norm_cue_sheet_path = ?22,
+                    cue_file_size = CASE WHEN ?16 IS NULL THEN NULL ELSE COALESCE(?23, cue_file_size) END,
+                    cue_mtime = CASE WHEN ?16 IS NULL THEN NULL ELSE COALESCE(?24, cue_mtime) END
+                WHERE id = ?25
                 "#,
             )?;
             stmt.execute(params![
@@ -74,8 +105,26 @@ impl LibraryDatabase {
                 track.cue_start_ms,
                 track.cue_end_ms,
                 now,
+                norm_file_path,
+                norm_cue_sheet_path,
+                cue_file_size,
+                cue_mtime,
                 id,
             ])?;
+
+            // 同名音频被替换或 CUE 起止时间点变更时，使波形与封面缓存同步失效
+            let audio_or_cue_changed = prev_size != track.file_size
+                || prev_mtime != track.mtime
+                || prev_start != track.cue_start_ms
+                || prev_end != track.cue_end_ms;
+            if audio_or_cue_changed {
+                let mut del_wf =
+                    conn.prepare_cached("DELETE FROM track_waveforms WHERE track_id = ?1")?;
+                del_wf.execute(params![id])?;
+                let mut del_cov =
+                    conn.prepare_cached("DELETE FROM track_cover_cache WHERE track_id = ?1")?;
+                del_cov.execute(params![id])?;
+            }
             return Ok(id);
         }
 
@@ -85,8 +134,9 @@ impl LibraryDatabase {
                 file_path, title, artist, album, genre, year, track_number,
                 duration_ms, bitrate, sample_rate, channels, bit_depth,
                 format, file_size, mtime, cue_sheet_path, cue_index,
-                cue_start_ms, cue_end_ms, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                cue_start_ms, cue_end_ms, created_at, updated_at,
+                norm_file_path, norm_cue_sheet_path, cue_file_size, cue_mtime
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
             ON CONFLICT(file_path, cue_index) DO UPDATE SET
                 title = excluded.title,
                 artist = excluded.artist,
@@ -105,7 +155,11 @@ impl LibraryDatabase {
                 cue_sheet_path = excluded.cue_sheet_path,
                 cue_start_ms = excluded.cue_start_ms,
                 cue_end_ms = excluded.cue_end_ms,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                norm_file_path = excluded.norm_file_path,
+                norm_cue_sheet_path = excluded.norm_cue_sheet_path,
+                cue_file_size = COALESCE(excluded.cue_file_size, tracks.cue_file_size),
+                cue_mtime = COALESCE(excluded.cue_mtime, tracks.cue_mtime)
             RETURNING id;
             "#,
         )?;
@@ -132,20 +186,33 @@ impl LibraryDatabase {
                 track.cue_end_ms,
                 now,
                 now,
+                norm_file_path,
+                norm_cue_sheet_path,
+                cue_file_size,
+                cue_mtime,
             ],
             |row| row.get(0),
         )
     }
 
-    /// 按 `(file_path, cue_index)`（忽略大小写与斜杠差异）幂等插入或更新曲目，返回真实行 ID。
+    /// 按 `(norm_file_path, cue_index)`（全 Unicode 大小写与斜杠无关）幂等插入或更新曲目，返回真实行 ID。
     pub fn upsert_track(&self, track: &Track) -> SqlResult<i64> {
         let conn = self.conn.lock();
         let now = current_timestamp();
-        Self::upsert_track_with_conn(&conn, track, now)
+        Self::upsert_track_with_conn(&conn, track, now, None)
     }
 
     /// 在单事务内批量幂等插入或更新曲目，返回成功处理条数。
     pub fn upsert_tracks_batch(&self, tracks: &[Track]) -> SqlResult<usize> {
+        self.upsert_tracks_batch_with_cue_stats(tracks, &HashMap::new())
+    }
+
+    /// 在单事务内批量幂等插入或更新曲目，并附带各 `.cue` 文件的 `(size, mtime)` 以便冷启动精确增量短路。
+    pub fn upsert_tracks_batch_with_cue_stats(
+        &self,
+        tracks: &[Track],
+        cue_stats: &HashMap<String, (u64, u64)>,
+    ) -> SqlResult<usize> {
         if tracks.is_empty() {
             return Ok(0);
         }
@@ -154,11 +221,32 @@ impl LibraryDatabase {
         let now = current_timestamp();
         let mut count = 0usize;
         for track in tracks {
-            Self::upsert_track_with_conn(&tx, track, now)?;
+            let cue_stat = track
+                .cue_sheet_path
+                .as_deref()
+                .and_then(|p| cue_stats.get(&normalize_path_key(p)).copied());
+            Self::upsert_track_with_conn(&tx, track, now, cue_stat)?;
             count += 1;
         }
         tx.commit()?;
         Ok(count)
+    }
+
+    /// 获取全部 CUE 分轨记录持久化保存的 `(cue_file_size, cue_mtime)` 映射（按 `track_id` 索引）。
+    pub fn get_all_cue_track_file_stats(
+        &self,
+    ) -> SqlResult<HashMap<i64, (Option<u64>, Option<u64>)>> {
+        let conn = self.read_conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, cue_file_size, cue_mtime FROM tracks WHERE cue_sheet_path IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let mut map = HashMap::new();
+        for r in rows {
+            let (id, size, mtime) = r?;
+            map.insert(id, (size, mtime));
+        }
+        Ok(map)
     }
 
     /// 获取全部曲目（附带收藏标记与收藏时间），按艺术家、专辑、音轨号、标题排序。
@@ -215,10 +303,10 @@ impl LibraryDatabase {
         }
     }
 
-    /// 按文件路径（忽略大小写与斜杠差异）查询独立音频曲目（排除 CUE 虚拟分轨）。
+    /// 按文件路径（全 Unicode 大小写与斜杠无关）查询独立音频曲目（排除 CUE 虚拟分轨）。
     pub fn get_track_by_file_path(&self, file_path: &str) -> SqlResult<Option<Track>> {
         let conn = self.read_conn.lock();
-        let norm_input = normalize_path_for_storage(file_path);
+        let norm_key = normalize_path_key(file_path);
         let mut stmt = conn.prepare_cached(
             r#"
             SELECT
@@ -230,13 +318,13 @@ impl LibraryDatabase {
                 f.added_at AS favorite_added_at
             FROM tracks t
             LEFT JOIN favorites f ON t.id = f.track_id
-            WHERE LOWER(REPLACE(t.file_path, '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
-              AND COALESCE(t.cue_index, 0) = 0
+            WHERE t.norm_file_path = ?1
+              AND t.cue_index = 0
             LIMIT 1;
             "#,
         )?;
 
-        let mut rows = stmt.query_map(params![norm_input], Self::map_track_row)?;
+        let mut rows = stmt.query_map(params![norm_key], Self::map_track_row)?;
         if let Some(res) = rows.next() {
             Ok(Some(res?))
         } else {
@@ -244,10 +332,10 @@ impl LibraryDatabase {
         }
     }
 
-    /// 按 `.cue` 索引路径（忽略大小写与斜杠差异）按音轨序查询全部分轨曲目。
-    pub fn get_tracks_by_cue_sheet(&self, cue_sheet_path: &str) -> SqlResult<Vec<Track>> {
+    /// 按底包音频路径查询其已纳管的全部 CUE 虚拟分轨（按 `cue_index` 升序），避免双击整轨音频重复插入独立整轨。
+    pub fn get_cue_tracks_by_audio_path(&self, file_path: &str) -> SqlResult<Vec<Track>> {
         let conn = self.read_conn.lock();
-        let norm_input = normalize_path_for_storage(cue_sheet_path);
+        let norm_key = normalize_path_key(file_path);
         let mut stmt = conn.prepare_cached(
             r#"
             SELECT
@@ -259,12 +347,13 @@ impl LibraryDatabase {
                 f.added_at AS favorite_added_at
             FROM tracks t
             LEFT JOIN favorites f ON t.id = f.track_id
-            WHERE LOWER(REPLACE(COALESCE(t.cue_sheet_path, ''), '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
+            WHERE t.norm_file_path = ?1
+              AND t.cue_index > 0
             ORDER BY t.cue_index ASC;
             "#,
         )?;
 
-        let rows = stmt.query_map(params![norm_input], Self::map_track_row)?;
+        let rows = stmt.query_map(params![norm_key], Self::map_track_row)?;
         let mut tracks = Vec::new();
         for r in rows {
             tracks.push(r?);
@@ -272,22 +361,44 @@ impl LibraryDatabase {
         Ok(tracks)
     }
 
-    /// 校验指定本地路径是否已登记在曲库中（独立曲目路径或 CUE 索引路径，忽略大小写与斜杠差异）。
+    /// 按 `.cue` 索引路径（全 Unicode 大小写与斜杠无关）按音轨序查询全部分轨曲目。
+    pub fn get_tracks_by_cue_sheet(&self, cue_sheet_path: &str) -> SqlResult<Vec<Track>> {
+        let conn = self.read_conn.lock();
+        let norm_key = normalize_path_key(cue_sheet_path);
+        let mut stmt = conn.prepare_cached(
+            r#"
+            SELECT
+                t.id, t.file_path, t.title, t.artist, t.album, t.genre, t.year, t.track_number,
+                t.duration_ms, t.bitrate, t.sample_rate, t.channels, t.bit_depth,
+                t.format, t.file_size, t.mtime, t.cue_sheet_path, t.cue_index,
+                t.cue_start_ms, t.cue_end_ms, t.created_at, t.updated_at,
+                CASE WHEN f.track_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
+                f.added_at AS favorite_added_at
+            FROM tracks t
+            LEFT JOIN favorites f ON t.id = f.track_id
+            WHERE t.norm_cue_sheet_path = ?1
+            ORDER BY t.cue_index ASC;
+            "#,
+        )?;
+
+        let rows = stmt.query_map(params![norm_key], Self::map_track_row)?;
+        let mut tracks = Vec::new();
+        for r in rows {
+            tracks.push(r?);
+        }
+        Ok(tracks)
+    }
+
+    /// 校验指定本地路径是否已登记在曲库中（独立曲目路径或 CUE 索引路径，全 Unicode 大小写与斜杠无关）。
     pub fn has_track_path(&self, file_path: &str) -> SqlResult<bool> {
         let conn = self.read_conn.lock();
-        let norm_input = normalize_path_for_storage(file_path);
+        let norm_key = normalize_path_key(file_path);
 
-        // 拆分为两次独立索引探测，避免单条 OR 条件迫使 SQLite 放弃表达式索引退化为全表扫描
         let by_file: Option<i64> = {
             let mut stmt = conn.prepare_cached(
-                r#"
-                SELECT 1
-                FROM tracks
-                WHERE LOWER(REPLACE(file_path, '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
-                LIMIT 1
-                "#,
+                "SELECT 1 FROM tracks WHERE norm_file_path = ?1 LIMIT 1",
             )?;
-            stmt.query_row(params![norm_input], |row| row.get(0))
+            stmt.query_row(params![norm_key], |row| row.get(0))
                 .optional()?
         };
         if by_file.is_some() {
@@ -296,14 +407,9 @@ impl LibraryDatabase {
 
         let by_cue: Option<i64> = {
             let mut stmt = conn.prepare_cached(
-                r#"
-                SELECT 1
-                FROM tracks
-                WHERE LOWER(REPLACE(COALESCE(cue_sheet_path, ''), '/', '\')) = LOWER(REPLACE(?1, '/', '\'))
-                LIMIT 1
-                "#,
+                "SELECT 1 FROM tracks WHERE norm_cue_sheet_path = ?1 LIMIT 1",
             )?;
-            stmt.query_row(params![norm_input], |row| row.get(0))
+            stmt.query_row(params![norm_key], |row| row.get(0))
                 .optional()?
         };
         Ok(by_cue.is_some())
@@ -343,7 +449,8 @@ impl LibraryDatabase {
         let mut affected = 0;
         if is_favorite {
             let now = current_timestamp();
-            let mut stmt = tx.prepare_cached("INSERT OR IGNORE INTO favorites (track_id, added_at) VALUES (?1, ?2)")?;
+            let mut stmt =
+                tx.prepare_cached("INSERT OR IGNORE INTO favorites (track_id, added_at) VALUES (?1, ?2)")?;
             for &id in track_ids {
                 affected += stmt.execute(params![id, now])?;
             }
@@ -357,24 +464,28 @@ impl LibraryDatabase {
         Ok(affected)
     }
 
-    /// 注册监控目录（规范化路径并忽略大小写/斜杠差异去重），返回真实行 ID。
+    /// 注册监控目录（规范化路径并按全 Unicode 大小写/斜杠无关去重），返回真实行 ID。
     pub fn add_monitored_folder(&self, path: &str) -> SqlResult<i64> {
         let conn = self.conn.lock();
         let normalized = normalize_path_for_storage(path);
-        if let Some(existing_id) = conn
-            .query_row(
-                r#"
-                SELECT id FROM monitored_folders
-                WHERE LOWER(REPLACE(RTRIM(RTRIM(path, '/'), '\'), '/', '\'))
-                    = LOWER(REPLACE(RTRIM(RTRIM(?1, '/'), '\'), '/', '\'))
-                LIMIT 1
-                "#,
-                params![normalized],
-                |row| row.get(0),
-            )
-            .optional()?
-        {
-            return Ok(existing_id);
+        let target_key = normalize_path_key(&normalized);
+
+        let existing_id: Option<i64> = {
+            let mut stmt = conn.prepare_cached("SELECT id, path FROM monitored_folders")?;
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+            let mut matched = None;
+            for r in rows {
+                let (id, stored) = r?;
+                if normalize_path_key(&stored) == target_key {
+                    matched = Some(id);
+                    break;
+                }
+            }
+            matched
+        };
+
+        if let Some(id) = existing_id {
+            return Ok(id);
         }
 
         conn.query_row(
@@ -387,7 +498,8 @@ impl LibraryDatabase {
     /// 获取全部已注册的监控目录。
     pub fn get_monitored_folders(&self) -> SqlResult<Vec<MonitoredFolder>> {
         let conn = self.read_conn.lock();
-        let mut stmt = conn.prepare_cached("SELECT id, path, is_monitored, last_scanned_at FROM monitored_folders")?;
+        let mut stmt =
+            conn.prepare_cached("SELECT id, path, is_monitored, last_scanned_at FROM monitored_folders")?;
         let rows = stmt.query_map([], |row| {
             let is_monitored_int: i32 = row.get(2)?;
             Ok(MonitoredFolder {
@@ -405,7 +517,7 @@ impl LibraryDatabase {
         Ok(folders)
     }
 
-    /// 在单事务内移除监控目录，并通过转义 LIKE 通配符精确前缀匹配级联删除其下全部曲目记录。
+    /// 在单事务内移除监控目录，并使用全 Unicode 归一化路径精确筛选隶属该目录且不被其余活跃监控目录覆盖的曲目进行删除。
     pub fn remove_monitored_folder(&self, id: i64) -> SqlResult<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -421,29 +533,54 @@ impl LibraryDatabase {
         if let Some(folder) = folder_path {
             tx.execute("DELETE FROM monitored_folders WHERE id = ?1", params![id])?;
 
-            let mut norm = normalize_path_for_storage(&folder)
-                .replace('\\', "/")
-                .to_lowercase();
-            while norm.len() > 1 && norm.ends_with('/') {
-                norm.pop();
-            }
-
-            if !norm.is_empty() {
-                let prefix = if norm.ends_with('/') {
-                    norm
-                } else {
-                    format!("{norm}/")
+            if let Some(removed_prefix) = normalize_dir_prefix_key(&folder) {
+                let kept_prefixes: Vec<String> = {
+                    let mut stmt = tx.prepare_cached(
+                        "SELECT path FROM monitored_folders WHERE is_monitored = 1",
+                    )?;
+                    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                    let mut list = Vec::new();
+                    for r in rows {
+                        if let Some(prefix) = normalize_dir_prefix_key(&r?) {
+                            list.push(prefix);
+                        }
+                    }
+                    list
                 };
-                let pattern = format!("{}%", escape_sql_like(&prefix, '!'));
 
-                tx.execute(
-                    r#"
-                    DELETE FROM tracks
-                    WHERE REPLACE(LOWER(file_path), '\', '/') LIKE ?1 ESCAPE '!'
-                       OR REPLACE(LOWER(COALESCE(cue_sheet_path, '')), '\', '/') LIKE ?1 ESCAPE '!'
-                    "#,
-                    params![pattern],
-                )?;
+                let ids_to_delete: Vec<i64> = {
+                    let mut stmt = tx.prepare_cached(
+                        "SELECT id, norm_file_path, norm_cue_sheet_path FROM tracks",
+                    )?;
+                    let rows = stmt.query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    })?;
+                    let mut list = Vec::new();
+                    for r in rows {
+                        let (tid, norm_file, norm_cue) = r?;
+                        let matches_prefix = |prefix: &str| {
+                            norm_file.as_deref().is_some_and(|p| p.starts_with(prefix))
+                                || norm_cue.as_deref().is_some_and(|p| p.starts_with(prefix))
+                        };
+                        if matches_prefix(&removed_prefix)
+                            && !kept_prefixes.iter().any(|kp| matches_prefix(kp))
+                        {
+                            list.push(tid);
+                        }
+                    }
+                    list
+                };
+
+                if !ids_to_delete.is_empty() {
+                    let mut del_stmt = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
+                    for tid in ids_to_delete {
+                        del_stmt.execute(params![tid])?;
+                    }
+                }
             }
         }
 

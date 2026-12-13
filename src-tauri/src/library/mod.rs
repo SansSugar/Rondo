@@ -1,6 +1,7 @@
 pub mod cover_cache;
 pub mod cue;
 pub mod db;
+pub mod fs_utils;
 pub mod lyrics;
 pub mod metadata;
 pub mod models;

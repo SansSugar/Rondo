@@ -3,7 +3,7 @@ use tauri::{Emitter, State};
 
 use crate::audio::{AudioEngine, ReplayGainInfo};
 use crate::ipc::{AppAudioState, PlayerSnapshot};
-use crate::library::cover_cache::{resolve_cover_url, CoverSizeTier};
+use crate::library::cover_cache::{gc_orphan_cover_cache, resolve_cover_url, CoverSizeTier};
 use crate::library::models::{MonitoredFolder, RecentTrack, Track};
 use crate::library::scanner::scan_directory;
 use crate::locale::format_i18n;
@@ -43,8 +43,16 @@ pub async fn scan_library_folder(
 }
 
 #[tauri::command]
-pub fn toggle_track_favorite(track_id: i64, state: State<'_, AppAudioState>) -> Result<bool, String> {
-    state.db.toggle_favorite(track_id).map_err(|e| e.to_string())
+pub async fn toggle_track_favorite(
+    track_id: i64,
+    state: State<'_, AppAudioState>,
+) -> Result<bool, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.toggle_favorite(track_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("切换收藏任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -220,11 +228,16 @@ pub async fn remove_recent_tracks(
 }
 
 #[tauri::command]
-pub fn clear_recent_tracks(
+pub async fn clear_recent_tracks(
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    state.db.clear_recent_tracks().map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.clear_recent_tracks().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("清空最近播放任务调度失败: {e}"))??;
     let _ = app.emit("library://recent-updated", 0i64);
     Ok(())
 }
@@ -323,9 +336,14 @@ pub async fn remove_monitored_folder(
 #[tauri::command]
 pub async fn clean_missing_tracks(state: State<'_, AppAudioState>) -> Result<usize, String> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.clean_missing_tracks().map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| format!("清理缺失曲目任务调度失败: {e}"))?
+    let cache_dir = state.app_paths.covers_cache_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = db.clean_missing_tracks().map_err(|e| e.to_string())?;
+        let _ = gc_orphan_cover_cache(&db, &cache_dir);
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| format!("清理缺失曲目任务调度失败: {e}"))?
 }
 
 /// 获取曲目 64 段归一化波形包络：优先读取 SQLite 缓存，未命中时在阻塞线程池离线抽样解码并回写缓存。

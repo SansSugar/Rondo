@@ -14,8 +14,16 @@ pub async fn get_library_playlists(state: State<'_, AppAudioState>) -> Result<Ve
 }
 
 #[tauri::command]
-pub fn create_library_playlist(name: String, state: State<'_, AppAudioState>) -> Result<i64, String> {
-    state.db.create_playlist(&name, None).map_err(|e| e.to_string())
+pub async fn create_library_playlist(
+    name: String,
+    state: State<'_, AppAudioState>,
+) -> Result<i64, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.create_playlist(&name, None).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("创建歌单任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -32,19 +40,22 @@ pub async fn get_playlist_tracks(
     .map_err(|e| format!("读取歌单曲目任务调度失败: {e}"))?
 }
 
-/// 删除歌单记录，并联动删除当前模式 `playlists/` 目录下对应的 `.m3u8` 文件。
+/// 删除歌单记录，并联动删除当前模式 `playlists/` 目录下对应的 `.m3u8` 文件与该歌单的排序记忆项。
 #[tauri::command]
 pub async fn delete_library_playlist(
     playlist_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
     let db = state.db.clone();
+    let config_mgr = state.config_mgr.clone();
     let out_dir = state.app_paths.playlists_dir();
     tauri::async_runtime::spawn_blocking(move || {
         let (name, path) = db.delete_playlist(playlist_id).map_err(|e| e.to_string())?;
         if let Err(e) = delete_m3u8_resolved(path.as_deref(), &name, &out_dir) {
             tracing::warn!("删除歌单关联 .m3u8 失败 (playlist_id={}): {}", playlist_id, e);
         }
+        let sort_key = playlist_id.to_string();
+        config_mgr.update_fast(|cfg| cfg.library_sort.playlists.remove(&sort_key).is_some());
         Ok(())
     })
     .await
@@ -93,15 +104,18 @@ pub async fn rename_library_playlist(
 }
 
 #[tauri::command]
-pub fn add_track_to_playlist(
+pub async fn add_track_to_playlist(
     playlist_id: i64,
     track_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    state
-        .db
-        .add_track_to_playlist(playlist_id, track_id)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.add_track_to_playlist(playlist_id, track_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("加入歌单任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -120,15 +134,18 @@ pub async fn add_tracks_to_playlist(
 }
 
 #[tauri::command]
-pub fn remove_track_from_playlist(
+pub async fn remove_track_from_playlist(
     playlist_id: i64,
     track_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    state
-        .db
-        .remove_track_from_playlist(playlist_id, track_id)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.remove_track_from_playlist(playlist_id, track_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("移出歌单任务调度失败: {e}"))?
 }
 
 #[tauri::command]
@@ -147,14 +164,17 @@ pub async fn remove_tracks_from_playlist(
 }
 
 #[tauri::command]
-pub fn clear_playlist_tracks(
+pub async fn clear_playlist_tracks(
     playlist_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<(), String> {
-    state
-        .db
-        .clear_playlist_tracks(playlist_id)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.clear_playlist_tracks(playlist_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("清空歌单任务调度失败: {e}"))?
 }
 
 #[tauri::command]

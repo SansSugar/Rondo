@@ -1,6 +1,9 @@
 mod manager;
 mod schema;
 
+#[cfg(test)]
+mod tests;
+
 pub use manager::ConfigManager;
 pub use schema::{
     AppConfig, EqConfig, GlobalHotkeyConfig, HotkeyConfig, LibrarySortConfig,
