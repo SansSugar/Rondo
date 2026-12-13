@@ -53,7 +53,7 @@ pub fn normalize_scope_key(data_dir: &Path) -> String {
     }
 
     if cfg!(target_os = "windows") {
-        out.make_ascii_lowercase();
+        out = out.to_lowercase();
     }
     out
 }
@@ -79,23 +79,27 @@ mod imp {
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::Duration;
     use tauri::AppHandle;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, HWND,
+        LPARAM, LRESULT, WPARAM,
     };
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+    use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW,
-        GetWindowLongPtrW, GetWindowThreadProcessId, RegisterClassExW, SendMessageTimeoutW,
-        SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA, GWL_STYLE, SMTO_NORMAL, WM_COPYDATA,
-        WM_CREATE, WM_DESTROY, WNDCLASSEXW, WNDCLASS_STYLES, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPED, WS_POPUP, WS_VISIBLE,
+        AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+        DestroyWindow, FindWindowExW, GetWindowLongPtrW, GetWindowThreadProcessId,
+        RegisterClassExW, SendMessageTimeoutW, SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA,
+        HWND_MESSAGE, MSGFLT_ALLOW, SMTO_NORMAL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA,
+        WM_CREATE, WM_DESTROY, WNDCLASSEXW, WNDCLASS_STYLES,
     };
 
     const WMCOPYDATA_SINGLE_INSTANCE_DATA_NUL: usize = 1543;
+    const MAX_COPYDATA_BYTES: u32 = 1024 * 1024;
     const FORWARD_TIMEOUT_MS: u32 = 10_000;
 
     type ForwardCallback = Box<dyn Fn(&AppHandle, Vec<String>, String) + Send + Sync + 'static>;
@@ -106,19 +110,40 @@ mod imp {
     }
 
     pub struct SingleInstanceGuard {
+        app: AppHandle,
+        main_thread_id: u32,
         handles: Mutex<Option<(isize, isize)>>,
     }
 
     impl SingleInstanceGuard {
         pub fn release(&self) {
             if let Some((mutex, hwnd)) = self.handles.lock().take() {
-                unsafe {
-                    if mutex != 0 {
-                        let _ = ReleaseMutex(HANDLE(mutex as *mut c_void));
+                // CreateMutexW 以 bInitialOwner = false 创建，任意线程 CloseHandle 即可干净释放内核对象
+                if mutex != 0 {
+                    unsafe {
                         let _ = CloseHandle(HANDLE(mutex as *mut c_void));
                     }
-                    if hwnd != 0 {
-                        let _ = DestroyWindow(HWND(hwnd as *mut c_void));
+                }
+                if hwnd != 0 {
+                    let current_tid = unsafe { GetCurrentThreadId() };
+                    if current_tid == self.main_thread_id {
+                        unsafe {
+                            let _ = DestroyWindow(HWND(hwnd as *mut c_void));
+                        }
+                    } else {
+                        let (tx, rx) = mpsc::channel::<()>();
+                        if self
+                            .app
+                            .run_on_main_thread(move || {
+                                unsafe {
+                                    let _ = DestroyWindow(HWND(hwnd as *mut c_void));
+                                }
+                                let _ = tx.send(());
+                            })
+                            .is_ok()
+                        {
+                            let _ = rx.recv_timeout(Duration::from_millis(500));
+                        }
                     }
                 }
             }
@@ -143,6 +168,71 @@ mod imp {
             .collect()
     }
 
+    fn forward_to_existing_instance(class_name: &[u16], window_name: &[u16]) {
+        let mut hwnd = HWND::default();
+        for _ in 0..40 {
+            if let Ok(found) = unsafe {
+                FindWindowExW(
+                    HWND_MESSAGE,
+                    None,
+                    PCWSTR(class_name.as_ptr()),
+                    PCWSTR(window_name.as_ptr()),
+                )
+            } {
+                if !found.0.is_null() {
+                    hwnd = found;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        if !hwnd.0.is_null() {
+            unsafe {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != 0 {
+                    let _ = AllowSetForegroundWindow(pid);
+                }
+
+                let mut data = std::env::current_dir()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                for arg in std::env::args_os() {
+                    data.push('\0');
+                    data.push_str(&arg.to_string_lossy());
+                }
+
+                let bytes = data.as_bytes();
+                let send_len = bytes.len().min(MAX_COPYDATA_BYTES as usize);
+                let cds = COPYDATASTRUCT {
+                    dwData: WMCOPYDATA_SINGLE_INSTANCE_DATA_NUL,
+                    cbData: send_len as u32,
+                    lpData: bytes.as_ptr() as *mut c_void,
+                };
+
+                let sent = SendMessageTimeoutW(
+                    hwnd,
+                    WM_COPYDATA,
+                    WPARAM(0),
+                    LPARAM(&cds as *const COPYDATASTRUCT as isize),
+                    SMTO_NORMAL,
+                    FORWARD_TIMEOUT_MS,
+                    None,
+                );
+                if sent.0 == 0 {
+                    tracing::warn!(
+                        "单实例参数转发超时或失败 ({FORWARD_TIMEOUT_MS}ms, error {:?})",
+                        GetLastError()
+                    );
+                }
+            }
+        } else {
+            tracing::warn!("检测到同数据目录实例正在运行，但未在 1000ms 内定位消息窗口");
+        }
+    }
+
     pub fn acquire_or_forward<F>(app: AppHandle, data_dir: &Path, callback: F) -> AcquireResult
     where
         F: Fn(&AppHandle, Vec<String>, String) + Send + Sync + 'static,
@@ -151,12 +241,21 @@ mod imp {
         let class_name = encode_wide(format!("{id}-sic"));
         let window_name = encode_wide(format!("{id}-siw"));
         let mutex_name = encode_wide(format!("{id}-sim"));
+        let main_thread_id = unsafe { GetCurrentThreadId() };
 
-        let hmutex = match unsafe { CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) } {
+        // bInitialOwner = false：仅靠内核对象引用计数表征活跃主实例，释放时无需线程绑定的 ReleaseMutex
+        let hmutex = match unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) } {
             Ok(h) => h,
             Err(err) => {
+                // 管理员主实例已创建同名互斥锁时，普通权限子实例会收到 ERROR_ACCESS_DENIED，必须转入参数转发而非双开
+                if err.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                    forward_to_existing_instance(&class_name, &window_name);
+                    return AcquireResult::Forwarded;
+                }
                 tracing::warn!("创建单实例互斥锁失败，降级继续启动: {err}");
                 return AcquireResult::Primary(SingleInstanceGuard {
+                    app,
+                    main_thread_id,
                     handles: Mutex::new(None),
                 });
             }
@@ -166,69 +265,12 @@ mod imp {
             unsafe {
                 let _ = CloseHandle(hmutex);
             }
-
-            let mut hwnd = HWND::default();
-            for _ in 0..40 {
-                if let Ok(found) = unsafe {
-                    FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR(window_name.as_ptr()))
-                } {
-                    if !found.0.is_null() {
-                        hwnd = found;
-                        break;
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-
-            if !hwnd.0.is_null() {
-                unsafe {
-                    let mut pid = 0u32;
-                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                    if pid != 0 {
-                        let _ = AllowSetForegroundWindow(pid);
-                    }
-
-                    let mut data = std::env::current_dir()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    for arg in std::env::args_os() {
-                        data.push('\0');
-                        data.push_str(&arg.to_string_lossy());
-                    }
-
-                    let bytes = data.as_bytes();
-                    let cds = COPYDATASTRUCT {
-                        dwData: WMCOPYDATA_SINGLE_INSTANCE_DATA_NUL,
-                        cbData: bytes.len() as u32,
-                        lpData: bytes.as_ptr() as *mut c_void,
-                    };
-
-                    let sent = SendMessageTimeoutW(
-                        hwnd,
-                        WM_COPYDATA,
-                        WPARAM(0),
-                        LPARAM(&cds as *const COPYDATASTRUCT as isize),
-                        SMTO_NORMAL,
-                        FORWARD_TIMEOUT_MS,
-                        None,
-                    );
-                    if sent.0 == 0 {
-                        tracing::warn!(
-                            "单实例参数转发超时或失败 ({FORWARD_TIMEOUT_MS}ms, error {:?})",
-                            GetLastError()
-                        );
-                    }
-                }
-            } else {
-                tracing::warn!("检测到同数据目录实例正在运行，但未在 1000ms 内定位消息窗口");
-            }
-
+            forward_to_existing_instance(&class_name, &window_name);
             return AcquireResult::Forwarded;
         }
 
         let userdata = Box::into_raw(Box::new(UserData {
-            app,
+            app: app.clone(),
             callback: Box::new(callback),
         }));
 
@@ -241,6 +283,8 @@ mod imp {
         }
 
         AcquireResult::Primary(SingleInstanceGuard {
+            app,
+            main_thread_id,
             handles: Mutex::new(Some((hmutex.0 as isize, hwnd.0 as isize))),
         })
     }
@@ -265,6 +309,14 @@ mod imp {
                 let cds = &*(lparam.0 as *const COPYDATASTRUCT);
                 if cds.dwData != WMCOPYDATA_SINGLE_INSTANCE_DATA_NUL {
                     return LRESULT(1);
+                }
+                if cds.cbData > MAX_COPYDATA_BYTES {
+                    tracing::warn!(
+                        "忽略超大单实例 WM_COPYDATA 载荷 ({} bytes > {} bytes)",
+                        cds.cbData,
+                        MAX_COPYDATA_BYTES
+                    );
+                    return LRESULT(0);
                 }
                 let bytes = if cds.lpData.is_null() || cds.cbData == 0 {
                     &[][..]
@@ -315,22 +367,23 @@ mod imp {
             RegisterClassExW(&wnd_class);
 
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+                WINDOW_EX_STYLE(0),
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR(window_name.as_ptr()),
-                WS_OVERLAPPED,
+                WINDOW_STYLE(0),
                 0,
                 0,
                 0,
                 0,
-                None,
+                HWND_MESSAGE,
                 None,
                 hinstance,
                 Some(userdata as *const c_void),
             );
             match hwnd {
                 Ok(h) if !h.0.is_null() => {
-                    SetWindowLongPtrW(h, GWL_STYLE, (WS_VISIBLE | WS_POPUP).0 as isize);
+                    // 放行低权限 Explorer 转发来的 WM_COPYDATA，避免管理员运行主实例时 UIPI 静默拦截
+                    let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
                     h
                 }
                 _ => HWND::default(),
@@ -392,5 +445,13 @@ mod tests {
 
         assert_eq!(instance_scope_id(p1), instance_scope_id(p2));
         assert_eq!(instance_scope_id(p1), instance_scope_id(p3));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_normalize_scope_key_unicode_case() {
+        let upper = Path::new(r"D:\MÜSIK\Rondo\data");
+        let lower = Path::new(r"d:\müsik\rondo\data");
+        assert_eq!(normalize_scope_key(upper), normalize_scope_key(lower));
     }
 }

@@ -3,11 +3,16 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+pub(super) use super::slot_selector::*;
 use super::state::*;
 #[cfg(target_os = "windows")]
 use super::win32 as win32_impl;
 
-pub(super) fn compute_desktop_display_scale(mon_width_phys: u32, mon_height_phys: u32, dpi_scale: f64) -> f64 {
+pub(super) fn compute_desktop_display_scale(
+    mon_width_phys: u32,
+    mon_height_phys: u32,
+    dpi_scale: f64,
+) -> f64 {
     let safe_dpi = dpi_scale.max(1.0);
     let w_dp = mon_width_phys as f64 / safe_dpi;
     let h_dp = mon_height_phys as f64 / safe_dpi;
@@ -57,7 +62,6 @@ impl LyricWindowManager {
         let fallback_keep_prev: Option<(TaskbarEdge, PhysicalRect)> = None;
 
         let mut rt = inner.lock();
-        // 当本次 UIA 探测处于盲态（返回 None），但任务栏仍可见且位置未变时保留上一次有效槽位缓存，防止误触发桌面回退
         if fresh.is_none() {
             if let (Some((edge_now, rc_tb_now)), Some(prev)) = (fallback_keep_prev, rt.cached_probe)
             {
@@ -72,7 +76,6 @@ impl LyricWindowManager {
             }
         }
 
-        // 对任务栏槽位应用 8px 主轴迟滞防抖；若任务栏矩形、停靠边或横轴厚度变化则立即失效缓存
         let prev_probe = rt.cached_probe;
         let stabilized = fresh.map(|mut p| {
             if let (Some(new_slot), Some(prev_slot), Some(prev_p)) =
@@ -120,7 +123,10 @@ impl LyricWindowManager {
         rt.last_toolbar_owner_hwnd = 0;
     }
 
-    pub(super) fn recompute_mode_and_layout(rt: &mut RuntimeInternal, probe_opt: Option<&TaskbarSlotProbe>) {
+    pub(super) fn recompute_mode_and_layout(
+        rt: &mut RuntimeInternal,
+        probe_opt: Option<&TaskbarSlotProbe>,
+    ) {
         #[cfg(target_os = "windows")]
         let autohide = probe_opt
             .map(|p| p.is_autohide)
@@ -164,7 +170,6 @@ impl LyricWindowManager {
                     return;
                 }
             }
-            // 任务栏空间不足或暂不可探测：回退桌面模式并保留 auto_fallback 标记以便空间恢复后自动嵌回
             let (desk_w, desk_h) = effective_desktop_stage_dp(rt.state.desktop_display_scale);
             rt.state.effective_mode = "desktop".to_string();
             rt.state.auto_fallback = true;
@@ -227,7 +232,6 @@ impl LyricWindowManager {
         };
         let lyric_exit_deadline = now + Duration::from_millis(lyric_exit_ms);
         if had_toolbar {
-            // 关闭退场时工具栏先行快速收拢隐藏（105ms），先于歌词本体（200ms）结束
             let tb_exit_deadline = now + Duration::from_millis(TOOLBAR_CLOSE_HIDE_MS);
             rt.toolbar_hide_deadline = Some(
                 rt.toolbar_hide_deadline
@@ -276,7 +280,6 @@ impl LyricWindowManager {
             return None;
         }
 
-        // 桌面悬浮模式：纯双行舞台尺寸（随屏幕逻辑分辨率相对 4K@150% 基准自适应）
         let scale = rt.state.scale_factor.max(1.0);
         let (desk_w, desk_h) = effective_desktop_stage_dp(rt.state.desktop_display_scale);
         let w = (desk_w * scale).round() as i32;
@@ -337,14 +340,14 @@ impl LyricWindowManager {
                 let center_x = lx + lw / 2;
                 let max_x = (bounds.right - 4 - tb_w).max(bounds.left + 4);
                 let tb_x = (center_x - tb_w / 2).clamp(bounds.left + 4, max_x);
-                let ds = desktop_display_scale.clamp(DESKTOP_DISPLAY_SCALE_MIN, DESKTOP_DISPLAY_SCALE_MAX);
+                let ds = desktop_display_scale
+                    .clamp(DESKTOP_DISPLAY_SCALE_MIN, DESKTOP_DISPLAY_SCALE_MAX);
                 let inset = if taskbar_edge.is_none() {
                     (DESKTOP_TOOLBAR_GAP_INSET_DP * ds * scale).round() as i32
                 } else {
                     0
                 };
 
-                // 优先在歌词顶缘上方弹出（桌面模式扣减透明边距以消除间隙）；距工作区顶边不足 4px 时向下翻转
                 let above_y = ly - tb_h + inset;
                 if above_y >= bounds.top + 4 {
                     ((tb_x, above_y, tb_w, tb_h), ToolbarSide::Top)
@@ -356,9 +359,6 @@ impl LyricWindowManager {
     }
 }
 
-// 计算呼出悬浮功能栏的交互触发热区：
-// - 任务栏与桌面模式均将主轴宽度收束至 TASKBAR_HOVER_WIDTH_DP（由 TOOLBAR_VISUAL_WIDTH_DP + 每侧 4dp 余量派生）；
-// - 桌面模式同时扣减上下按当前桌面自适应缩放的 DESKTOP_TOOLBAR_GAP_INSET_DP 透明留白，与工具栏零间隙桥接。
 pub(super) fn compute_hover_trigger_rect(
     lyric_rc: PhysicalRect,
     effective_mode: &str,
@@ -394,7 +394,8 @@ pub(super) fn compute_hover_trigger_rect(
         };
 
         if effective_mode == "desktop" {
-            let ds = desktop_display_scale.clamp(DESKTOP_DISPLAY_SCALE_MIN, DESKTOP_DISPLAY_SCALE_MAX);
+            let ds = desktop_display_scale
+                .clamp(DESKTOP_DISPLAY_SCALE_MIN, DESKTOP_DISPLAY_SCALE_MAX);
             let inset_v = (DESKTOP_TOOLBAR_GAP_INSET_DP * ds * safe_scale).round() as i32;
             let min_h = (24.0 * safe_scale).round() as i32;
             if lyric_rc.height() - inset_v * 2 >= min_h {
@@ -429,8 +430,10 @@ pub(super) fn compute_drag_box_rect(
     drag_box_size_dp: (f64, f64),
 ) -> PhysicalRect {
     let safe_scale = scale.max(1.0);
-    let box_w = ((drag_box_size_dp.0 * safe_scale).round() as i32).clamp(160, win_rect.width().max(160));
-    let box_h = ((drag_box_size_dp.1 * safe_scale).round() as i32).clamp(48, win_rect.height().max(48));
+    let box_w =
+        ((drag_box_size_dp.0 * safe_scale).round() as i32).clamp(160, win_rect.width().max(160));
+    let box_h =
+        ((drag_box_size_dp.1 * safe_scale).round() as i32).clamp(48, win_rect.height().max(48));
     let pad_h = ((win_rect.width() - box_w) / 2).max(0);
     let pad_v = ((win_rect.height() - box_h) / 2).max(0);
     PhysicalRect {
@@ -441,10 +444,6 @@ pub(super) fn compute_drag_box_rect(
     }
 }
 
-// 四方位 1/3 任务栏厚度磁吸判定：
-// - Approaching：可见拖拽框边缘进入任务栏外侧 16dp 预警带但未越过 1/3 厚度；
-// - Ready：拖拽框对应侧边缘越过任务栏 1/3 厚度（左/右任务栏同时允许光标横坐标触发）；
-// - 任务栏自动隐藏或无满足最小长度的空槽时返回 None。
 pub(super) fn evaluate_drag_snap_stage(
     win_rect: PhysicalRect,
     cursor_pos: (i32, i32),
@@ -452,7 +451,10 @@ pub(super) fn evaluate_drag_snap_stage(
     scale: f64,
     drag_box_size_dp: (f64, f64),
 ) -> DragSnapStage {
-    if probe.is_autohide || probe.slot_rect.is_none() || probe.slot_length_dp < probe.edge.min_slot_dp() {
+    if probe.is_autohide
+        || probe.slot_rect.is_none()
+        || probe.slot_length_dp < probe.edge.min_slot_dp()
+    {
         return DragSnapStage::None;
     }
 
@@ -515,214 +517,4 @@ pub(super) fn evaluate_drag_snap_stage(
             }
         }
     }
-}
-
-pub(super) fn slots_nearly_equal(a: PhysicalRect, b: PhysicalRect, tol: i32) -> bool {
-    (a.left - b.left).abs() <= tol
-        && (a.top - b.top).abs() <= tol
-        && (a.right - b.right).abs() <= tol
-        && (a.bottom - b.bottom).abs() <= tol
-}
-
-// 仅在任务栏外框与停靠边完全一致且横轴厚度零变化时，才允许对主轴应用 8px 迟滞防抖
-pub(super) fn should_reuse_anchored_slot(
-    prev_tb_rect: PhysicalRect,
-    prev_edge: TaskbarEdge,
-    prev_slot: PhysicalRect,
-    new_probe: &TaskbarSlotProbe,
-    new_slot: PhysicalRect,
-) -> bool {
-    if prev_tb_rect != new_probe.taskbar_rect || prev_edge != new_probe.edge {
-        return false;
-    }
-    let same_orient =
-        (new_slot.width() > new_slot.height()) == (prev_slot.width() > prev_slot.height());
-    if !same_orient {
-        return false;
-    }
-    if new_probe.edge.is_vertical() {
-        new_slot.left == prev_slot.left
-            && new_slot.right == prev_slot.right
-            && (new_slot.top - prev_slot.top).abs() <= SLOT_HYSTERESIS_PHYS
-            && (new_slot.height() - prev_slot.height()).abs() <= SLOT_HYSTERESIS_PHYS
-    } else {
-        new_slot.top == prev_slot.top
-            && new_slot.bottom == prev_slot.bottom
-            && (new_slot.left - prev_slot.left).abs() <= SLOT_HYSTERESIS_PHYS
-            && (new_slot.width() - prev_slot.width()).abs() <= SLOT_HYSTERESIS_PHYS
-    }
-}
-
-// 判定 Win11 任务栏 XAML 浮层窗口是否属于真实打开的右键/系统弹出菜单，避免未激活的残留宿主误触发
-pub(super) fn is_active_xaml_taskbar_popup(
-    passed_taskbar: bool,
-    is_fg_window: bool,
-    fg_is_taskbar_or_shell: bool,
-    width: i32,
-    height: i32,
-    min_w: i32,
-    min_h: i32,
-) -> bool {
-    !passed_taskbar
-        && width > min_w
-        && height > min_h
-        && (is_fg_window || fg_is_taskbar_or_shell)
-}
-
-pub(super) fn merge_occupied_and_extract_gaps(
-    axis_start: i32,
-    axis_end: i32,
-    mut occupied: Vec<(i32, i32)>,
-    pad: i32,
-    min_len_phys: i32,
-) -> Vec<(i32, i32)> {
-    let mut free_gaps = Vec::new();
-    if occupied.is_empty() {
-        let gl = axis_start + pad;
-        let gr = axis_end - pad;
-        if gr - gl >= min_len_phys {
-            free_gaps.push((gl, gr));
-        }
-        return free_gaps;
-    }
-
-    occupied.sort_by_key(|a| a.0);
-    let mut merged: Vec<(i32, i32)> = Vec::with_capacity(occupied.len());
-    for (l, r) in occupied {
-        if let Some(last) = merged.last_mut() {
-            if l <= last.1 + pad {
-                last.1 = last.1.max(r);
-                continue;
-            }
-        }
-        merged.push((l, r));
-    }
-
-    if let Some(first) = merged.first() {
-        let gl = axis_start + pad;
-        let gr = first.0 - pad;
-        if gr - gl >= min_len_phys {
-            free_gaps.push((gl, gr));
-        }
-    }
-
-    for win in merged.windows(2) {
-        let gl = win[0].1 + pad;
-        let gr = win[1].0 - pad;
-        if gr - gl >= min_len_phys {
-            free_gaps.push((gl, gr));
-        }
-    }
-
-    if let Some(last) = merged.last() {
-        let gl = last.1 + pad;
-        let gr = axis_end - pad;
-        if gr - gl >= min_len_phys {
-            free_gaps.push((gl, gr));
-        }
-    }
-
-    free_gaps
-}
-
-// 水平任务栏选槽策略：
-// - 左侧任务栏（!is_centered_pref）：优先居中于任务栏中心，其次取最宽空隙居中；
-// - 居中任务栏（is_centered_pref）：优先取中心线左侧最宽空隙并居中停靠，避免仅因右侧更宽而被挤至右侧。
-pub(super) fn select_horizontal_slot(
-    rc_tb: PhysicalRect,
-    free_gaps: &[(i32, i32)],
-    is_centered_pref: bool,
-    min_w_phys: i32,
-    ideal_w_phys: i32,
-) -> Option<(i32, i32)> {
-    let valid_gaps: Vec<(i32, i32)> = free_gaps
-        .iter()
-        .copied()
-        .filter(|&(gl, gr)| gr - gl >= min_w_phys)
-        .collect();
-    if valid_gaps.is_empty() {
-        return None;
-    }
-
-    let tb_center_x = rc_tb.left + rc_tb.width() / 2;
-
-    if is_centered_pref {
-        if let Some(&(gl, gr)) = valid_gaps
-            .iter()
-            .filter(|&&(gl, gr)| (gl + gr) / 2 < tb_center_x && gl < tb_center_x - min_w_phys / 2)
-            .max_by_key(|&&(l, r)| r - l)
-        {
-            let gw = gr - gl;
-            let w = gw.min(ideal_w_phys);
-            let l = gl + (gw - w) / 2;
-            return Some((l, w));
-        }
-        let &(gl, gr) = valid_gaps.iter().max_by_key(|&&(l, r)| r - l)?;
-        let gw = gr - gl;
-        let w = gw.min(ideal_w_phys);
-        let l = gl + (gw - w) / 2;
-        return Some((l, w));
-    }
-
-    if let Some(&(gl, gr)) = valid_gaps
-        .iter()
-        .find(|&&(gl, gr)| gl <= tb_center_x - min_w_phys / 2 && gr >= tb_center_x + min_w_phys / 2)
-    {
-        let gw = gr - gl;
-        let w = gw.min(ideal_w_phys);
-        let l = (tb_center_x - w / 2).clamp(gl, gr - w);
-        return Some((l, w));
-    }
-
-    let &(gl, gr) = valid_gaps.iter().max_by_key(|&&(l, r)| r - l)?;
-    let gw = gr - gl;
-    let w = gw.min(ideal_w_phys);
-    let l = gl + (gw - w) / 2;
-    Some((l, w))
-}
-
-pub(super) fn select_vertical_slot(
-    rc_tb: PhysicalRect,
-    free_gaps: &[(i32, i32)],
-    is_centered_pref: bool,
-    min_h_phys: i32,
-    ideal_h_phys: i32,
-) -> Option<(i32, i32)> {
-    let valid_gaps: Vec<(i32, i32)> = free_gaps
-        .iter()
-        .copied()
-        .filter(|&(gt, gb)| gb - gt >= min_h_phys)
-        .collect();
-    if valid_gaps.is_empty() {
-        return None;
-    }
-
-    let tb_center_y = rc_tb.top + rc_tb.height() / 2;
-
-    if is_centered_pref {
-        if let Some(&(gt, gb)) = valid_gaps
-            .iter()
-            .filter(|&&(gt, gb)| (gt + gb) / 2 < tb_center_y && gt < tb_center_y - min_h_phys / 2)
-            .max_by_key(|&&(t, b)| b - t)
-        {
-            let gh = gb - gt;
-            let h = gh.min(ideal_h_phys);
-            let t = gt + (gh - h) / 2;
-            return Some((t, h));
-        }
-    } else if let Some(&(gt, gb)) = valid_gaps
-        .iter()
-        .find(|&&(gt, gb)| gt <= tb_center_y - min_h_phys / 2 && gb >= tb_center_y + min_h_phys / 2)
-    {
-        let gh = gb - gt;
-        let h = gh.min(ideal_h_phys);
-        let t = (tb_center_y - h / 2).clamp(gt, gb - h);
-        return Some((t, h));
-    }
-
-    let &(gt, gb) = valid_gaps.iter().max_by_key(|&&(t, b)| b - t)?;
-    let gh = gb - gt;
-    let h = gh.min(ideal_h_phys);
-    let t = gt + (gh - h) / 2;
-    Some((t, h))
 }

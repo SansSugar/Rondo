@@ -5,6 +5,20 @@
   "windows": ["desktop-lyric", "lyric-toolbar"],
   "permissions": [
     "core:event:default",
-    "core:resources:default"
+    "core:resources:default",
+    "allow-get-app-config",
+    "allow-get-lyric-window-state",
+    "allow-set-lyric-window-visible",
+    "allow-set-lyric-window-mode",
+    "allow-set-lyric-window-locked",
+    "allow-start-lyric-window-drag",
+    "allow-pull-out-to-desktop-lyric",
+    "allow-finish-lyric-window-drag",
+    "allow-get-player-snapshot",
+    "allow-start-realtime-stream",
+    "allow-get-library-tracks",
+    "allow-get-track-lyrics",
+    "allow-extract-track-cover",
+    "allow-sync-locale-texts"
   ]
 }

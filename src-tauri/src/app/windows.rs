@@ -170,17 +170,33 @@ pub(crate) fn build_lyric_windows_on_main_thread(app: &tauri::AppHandle) -> Resu
     Ok(())
 }
 
+fn resolve_cover_cors_origin(request: &tauri::http::Request<Vec<u8>>) -> &'static str {
+    let origin = request
+        .headers()
+        .get("origin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    match origin {
+        Some("https://tauri.localhost") => "https://tauri.localhost",
+        Some("http://127.0.0.1:14200") if cfg!(debug_assertions) => "http://127.0.0.1:14200",
+        Some("http://localhost:14200") if cfg!(debug_assertions) => "http://localhost:14200",
+        _ => "http://tauri.localhost",
+    }
+}
+
 fn build_cover_http_response(
     status: u16,
     mime: &str,
     cache_control: &str,
+    cors_origin: &str,
     body: Vec<u8>,
 ) -> tauri::http::Response<Vec<u8>> {
     tauri::http::Response::builder()
         .status(status)
         .header("Content-Type", mime)
-        .header("Access-Control-Allow-Origin", "*")
-        .header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        .header("Access-Control-Allow-Origin", cors_origin)
+        .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        .header("Vary", "Origin")
         .header("Cross-Origin-Resource-Policy", "cross-origin")
         .header("Cache-Control", cache_control)
         .body(body)
@@ -192,13 +208,32 @@ pub(crate) fn handle_cover_protocol_request(
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
-    if request.method() == tauri::http::Method::OPTIONS {
+    let cors_origin = resolve_cover_cors_origin(&request);
+    let method = request.method().clone();
+    if method == tauri::http::Method::OPTIONS {
         responder.respond(build_cover_http_response(
             204,
             "text/plain",
             "public, max-age=31536000",
+            cors_origin,
             Vec::new(),
         ));
+        return;
+    }
+
+    let is_head = method == tauri::http::Method::HEAD;
+    if method != tauri::http::Method::GET && !is_head {
+        responder.respond(
+            tauri::http::Response::builder()
+                .status(405)
+                .header("Allow", "GET, HEAD, OPTIONS")
+                .header("Content-Type", "text/plain")
+                .header("Access-Control-Allow-Origin", cors_origin)
+                .header("Vary", "Origin")
+                .header("Cache-Control", "no-store")
+                .body(Vec::new())
+                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        );
         return;
     }
 
@@ -217,6 +252,7 @@ pub(crate) fn handle_cover_protocol_request(
             404,
             "text/plain",
             "no-store",
+            cors_origin,
             Vec::new(),
         ));
         return;
@@ -228,7 +264,8 @@ pub(crate) fn handle_cover_protocol_request(
             200,
             mime,
             "public, max-age=31536000, immutable",
-            bytes,
+            cors_origin,
+            if is_head { Vec::new() } else { bytes },
         ));
         return;
     }
@@ -239,6 +276,7 @@ pub(crate) fn handle_cover_protocol_request(
                 404,
                 "text/plain",
                 "no-store",
+                cors_origin,
                 Vec::new(),
             ));
             return;
@@ -251,12 +289,14 @@ pub(crate) fn handle_cover_protocol_request(
                 200,
                 mime,
                 "public, max-age=31536000, immutable",
-                bytes,
+                cors_origin,
+                if is_head { Vec::new() } else { bytes },
             )),
             None => responder.respond(build_cover_http_response(
                 404,
                 "text/plain",
                 "no-store",
+                cors_origin,
                 Vec::new(),
             )),
         }

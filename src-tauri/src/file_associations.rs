@@ -2,9 +2,10 @@ use std::collections::HashSet;
 use serde::Serialize;
 
 #[cfg(target_os = "windows")]
-use crate::locale::{format_i18n_param, is_system_chinese};
-#[cfg(not(target_os = "windows"))]
+use crate::library::fs_utils::normalize_compare_path;
 use crate::locale::format_i18n;
+#[cfg(target_os = "windows")]
+use crate::locale::format_i18n_param;
 
 /// 支持注册为 Windows HKCU 文件关联的音频与分轨后缀白名单。
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["flac", "wav", "mp3", "ogg", "cue"];
@@ -12,11 +13,13 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &["flac", "wav", "mp3", "ogg", "cue"];
 #[cfg(target_os = "windows")]
 const APP_PROG_ID: &str = "Rondo.Audio";
 #[cfg(target_os = "windows")]
+const LEGACY_PROG_ID: &str = "Rondo Audio File";
+#[cfg(target_os = "windows")]
 const APP_NAME: &str = "Rondo";
 
 #[cfg(target_os = "windows")]
-fn app_description() -> &'static str {
-    if is_system_chinese() {
+fn app_description(is_zh: bool) -> &'static str {
+    if is_zh {
         "Rondo 本地无损音乐播放器"
     } else {
         "Rondo Local Lossless Music Player"
@@ -24,8 +27,8 @@ fn app_description() -> &'static str {
 }
 
 #[cfg(target_os = "windows")]
-fn prog_id_description() -> &'static str {
-    if is_system_chinese() {
+fn prog_id_description(is_zh: bool) -> &'static str {
+    if is_zh {
         "Rondo 音频文件"
     } else {
         "Rondo Audio File"
@@ -135,7 +138,11 @@ mod win32_impl {
     }
 
     fn win32_err_msg(action: &str, err: WIN32_ERROR) -> String {
-        format!("{action}失败 (Win32 错误码 {})", err.0)
+        format_i18n_param(
+            "fileAssocRegistryFailed",
+            "detail",
+            &format!("{action} (0x{:08X})", err.0),
+        )
     }
 
     fn create_hkcu_subkey(subkey: &str) -> Result<RegKeyGuard, String> {
@@ -149,7 +156,7 @@ mod win32_impl {
             )
         };
         if status != WIN32_ERROR(0) {
-            return Err(win32_err_msg(&format!("创建注册表项 {subkey}"), status));
+            return Err(win32_err_msg(&format!("RegCreateKeyW {subkey}"), status));
         }
         Ok(RegKeyGuard(hkey))
     }
@@ -170,7 +177,7 @@ mod win32_impl {
             return Ok(None);
         }
         if status != WIN32_ERROR(0) {
-            return Err(win32_err_msg(&format!("打开注册表项 {subkey}"), status));
+            return Err(win32_err_msg(&format!("RegOpenKeyExW {subkey}"), status));
         }
         Ok(Some(RegKeyGuard(hkey)))
     }
@@ -189,7 +196,7 @@ mod win32_impl {
         };
         let status = unsafe { RegSetValueExW(hkey, name_ptr, 0, REG_SZ, Some(bytes)) };
         if status != WIN32_ERROR(0) {
-            return Err(win32_err_msg("写入注册表值", status));
+            return Err(win32_err_msg("RegSetValueExW", status));
         }
         Ok(())
     }
@@ -250,7 +257,10 @@ mod win32_impl {
         let name_wide = to_wide_null(value_name);
         let status = unsafe { RegDeleteValueW(guard.0, PCWSTR(name_wide.as_ptr())) };
         if status != WIN32_ERROR(0) && status != ERROR_FILE_NOT_FOUND {
-            return Err(win32_err_msg(&format!("删除注册表值 {subkey}\\{value_name}"), status));
+            return Err(win32_err_msg(
+                &format!("RegDeleteValueW {subkey}\\{value_name}"),
+                status,
+            ));
         }
         Ok(())
     }
@@ -259,7 +269,7 @@ mod win32_impl {
         let wide = to_wide_null(subkey);
         let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr())) };
         if status != WIN32_ERROR(0) && status != ERROR_FILE_NOT_FOUND {
-            return Err(win32_err_msg(&format!("删除注册表键 {subkey}"), status));
+            return Err(win32_err_msg(&format!("RegDeleteTreeW {subkey}"), status));
         }
         Ok(())
     }
@@ -276,18 +286,28 @@ mod win32_impl {
     }
 
     fn current_exe_string() -> Result<String, String> {
-        let exe_path = std::env::current_exe().map_err(|e| format!("无法获取可执行文件路径: {e}"))?;
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format_i18n_param("fileAssocExePathFailed", "detail", &e.to_string()))?;
         exe_path
             .to_str()
             .map(|s| s.to_string())
-            .ok_or_else(|| "可执行文件路径包含无效 UTF-8 字符".to_string())
+            .ok_or_else(|| format_i18n("fileAssocExePathInvalidUtf8"))
+    }
+
+    fn paths_equal_normalized(a: &str, b: &str) -> bool {
+        normalize_compare_path(std::path::Path::new(a))
+            == normalize_compare_path(std::path::Path::new(b))
+    }
+
+    fn read_command_exe_path(subkey: &str) -> Option<String> {
+        let guard = open_hkcu_subkey(subkey, KEY_READ).ok().flatten()?;
+        let cmd = query_reg_sz(guard.0, None)?;
+        extract_exe_path_from_command(&cmd)
     }
 
     fn read_registered_exe_path() -> Option<String> {
         let cmd_subkey = format!("Software\\Classes\\{APP_PROG_ID}\\shell\\open\\command");
-        let guard = open_hkcu_subkey(&cmd_subkey, KEY_READ).ok().flatten()?;
-        let cmd = query_reg_sz(guard.0, None)?;
-        extract_exe_path_from_command(&cmd)
+        read_command_exe_path(&cmd_subkey)
     }
 
     fn is_ext_registered_in_capabilities(ext: &str) -> bool {
@@ -328,7 +348,7 @@ mod win32_impl {
         let registered_exe_path = read_registered_exe_path();
         let path_mismatch = registered_exe_path
             .as_ref()
-            .map(|reg| !reg.eq_ignore_ascii_case(&current_exe_path))
+            .map(|reg| !paths_equal_normalized(reg, &current_exe_path))
             .unwrap_or(false);
 
         let items: Vec<FormatAssociationItem> = SUPPORTED_EXTENSIONS
@@ -357,7 +377,10 @@ mod win32_impl {
         })
     }
 
-    pub fn apply_file_associations(extensions: Vec<String>) -> Result<FileAssociationStatus, String> {
+    pub fn apply_file_associations(
+        extensions: Vec<String>,
+        is_zh: bool,
+    ) -> Result<FileAssociationStatus, String> {
         let clean_exts = normalize_extensions(extensions);
         if clean_exts.is_empty() {
             return clear_file_associations();
@@ -368,7 +391,7 @@ mod win32_impl {
         // 1. 注册 HKCU ProgID（定义图标与打开命令）
         let prog_subkey = format!("Software\\Classes\\{APP_PROG_ID}");
         let prog_key = create_hkcu_subkey(&prog_subkey)?;
-        set_reg_sz(prog_key.0, None, prog_id_description())?;
+        set_reg_sz(prog_key.0, None, prog_id_description(is_zh))?;
 
         let icon_key = create_hkcu_subkey(&format!("{prog_subkey}\\DefaultIcon"))?;
         set_reg_sz(icon_key.0, None, &format!("\"{exe_str}\",0"))?;
@@ -380,7 +403,7 @@ mod win32_impl {
         let cap_subkey = format!("Software\\{APP_NAME}\\Capabilities");
         let cap_key = create_hkcu_subkey(&cap_subkey)?;
         set_reg_sz(cap_key.0, Some("ApplicationName"), APP_NAME)?;
-        set_reg_sz(cap_key.0, Some("ApplicationDescription"), app_description())?;
+        set_reg_sz(cap_key.0, Some("ApplicationDescription"), app_description(is_zh))?;
         set_reg_sz(cap_key.0, Some("ApplicationIcon"), &format!("\"{exe_str}\",0"))?;
 
         let assoc_subkey = format!("{cap_subkey}\\FileAssociations");
@@ -410,6 +433,17 @@ mod win32_impl {
 
     pub fn clear_file_associations() -> Result<FileAssociationStatus, String> {
         delete_reg_tree_if_exists(&format!("Software\\Classes\\{APP_PROG_ID}"))?;
+        delete_reg_tree_if_exists(&format!("Software\\Classes\\{LEGACY_PROG_ID}"))?;
+        if let Ok(current_exe) = current_exe_string() {
+            let app_cmd_subkey = "Software\\Classes\\Applications\\Rondo.exe\\shell\\open\\command";
+            if let Some(app_exe) = read_command_exe_path(app_cmd_subkey) {
+                if paths_equal_normalized(&app_exe, &current_exe)
+                    || !std::path::Path::new(&app_exe).is_file()
+                {
+                    delete_reg_tree_if_exists("Software\\Classes\\Applications\\Rondo.exe")?;
+                }
+            }
+        }
         delete_reg_tree_if_exists(&format!("Software\\{APP_NAME}\\Capabilities"))?;
         let app_root_wide = to_wide_null(&format!("Software\\{APP_NAME}"));
         unsafe {
@@ -421,6 +455,7 @@ mod win32_impl {
         for &ext in SUPPORTED_EXTENSIONS {
             let open_with_subkey = format!("Software\\Classes\\.{ext}\\OpenWithProgids");
             delete_reg_value_if_exists(&open_with_subkey, APP_PROG_ID)?;
+            delete_reg_value_if_exists(&open_with_subkey, LEGACY_PROG_ID)?;
         }
 
         notify_assoc_changed();
@@ -436,7 +471,7 @@ mod win32_impl {
             let Some(registered_exe) = read_registered_exe_path() else {
                 return;
             };
-            if registered_exe.eq_ignore_ascii_case(&current_exe) {
+            if paths_equal_normalized(&registered_exe, &current_exe) {
                 return;
             }
             // 原已注册的 exe 仍存在时不静默抢占（避免临时运行便携版劫持安装版关联）
@@ -526,7 +561,10 @@ mod win32_impl {
         })
     }
 
-    pub fn apply_file_associations(_extensions: Vec<String>) -> Result<FileAssociationStatus, String> {
+    pub fn apply_file_associations(
+        _extensions: Vec<String>,
+        _is_zh: bool,
+    ) -> Result<FileAssociationStatus, String> {
         Err(format_i18n("fileAssocUnsupported"))
     }
 

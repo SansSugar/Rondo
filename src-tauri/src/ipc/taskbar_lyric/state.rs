@@ -9,126 +9,10 @@ use tauri::{AppHandle, Manager};
 
 use crate::config::ConfigManager;
 use crate::locale::LocaleTextsState;
+pub(super) use super::constants::*;
 use super::layout::effective_desktop_stage_dp;
 #[cfg(target_os = "windows")]
 use super::win32 as win32_impl;
-
-pub(super) const TASKBAR_MIN_SLOT_DP: f64 = 160.0;
-pub(super) const TASKBAR_RESTORE_SLOT_DP: f64 = 200.0;
-pub(super) const TASKBAR_IDEAL_SLOT_DP: f64 = 264.0;
-pub(super) const TASKBAR_VERTICAL_MIN_SLOT_DP: f64 = 140.0;
-pub(super) const TASKBAR_VERTICAL_RESTORE_SLOT_DP: f64 = 180.0;
-pub(super) const TASKBAR_VERTICAL_IDEAL_SLOT_DP: f64 = 264.0;
-pub(super) const DESKTOP_STAGE_HEIGHT_DP: f64 = 124.0;
-pub(super) const DESKTOP_WIDTH_DP: f64 = 760.0;
-pub(super) const DESKTOP_VISIBLE_PAD_V_DP: f64 = 18.0;
-pub(super) const DESKTOP_TOOLBAR_GAP_INSET_DP: f64 = 17.0;
-pub(super) const REFERENCE_MONITOR_SHORT_SIDE_DP: f64 = 1440.0;
-pub(super) const DESKTOP_DISPLAY_SCALE_MIN: f64 = 0.68;
-pub(super) const DESKTOP_DISPLAY_SCALE_MAX: f64 = 1.65;
-pub(super) const TOOLBAR_VISUAL_WIDTH_DP: f64 = 224.0;
-pub(super) const TOOLBAR_VISUAL_HEIGHT_DP: f64 = 34.0;
-pub(super) const TOOLBAR_SHADOW_PAD_X_DP: f64 = 18.0;
-pub(super) const TOOLBAR_SHADOW_PAD_Y_DP: f64 = 9.0;
-pub(crate) const TOOLBAR_CAPSULE_WIDTH_DP: f64 =
-    TOOLBAR_VISUAL_WIDTH_DP + TOOLBAR_SHADOW_PAD_X_DP * 2.0;
-// 歌词悬浮呼出热区与工具栏视觉宽度共用单一基准，每侧保留 4dp 容错余量
-pub(super) const TASKBAR_HOVER_WIDTH_DP: f64 = TOOLBAR_VISUAL_WIDTH_DP + 8.0;
-pub(super) const TOOLBAR_UNLOCK_VISUAL_WIDTH_DP: f64 = TOOLBAR_VISUAL_HEIGHT_DP;
-pub(super) const TOOLBAR_UNLOCK_HIT_HALF_WIDTH_DP: f64 = TOOLBAR_UNLOCK_VISUAL_WIDTH_DP * 0.5 + 7.0;
-pub(crate) const TOOLBAR_HEIGHT_DP: f64 =
-    TOOLBAR_VISUAL_HEIGHT_DP + TOOLBAR_SHADOW_PAD_Y_DP * 2.0;
-pub(super) const TOOLBAR_HIDE_GRACE_MS: u64 = 240;
-pub(super) const TOOLBAR_CLOSE_HIDE_MS: u64 = 105;
-pub(super) const MODE_SWITCH_EXIT_MS: u64 = 140;
-pub(super) const LYRIC_HIDE_EXIT_MS: u64 = 150;
-pub(super) const LYRIC_HIDE_EXIT_WITH_TOOLBAR_MS: u64 = 200;
-pub(super) const SNAP_DOCK_DURATION_MS: f64 = 140.0;
-pub(super) const DRAG_PROBE_REFRESH_MS: u64 = 320;
-pub(super) const HOVER_REVEAL_UNLOCKED_MS: u64 = 280;
-pub(super) const HOVER_REVEAL_LOCKED_MS: u64 = 900;
-pub(super) const HOVER_LEAVE_GRACE_MS: u64 = 50;
-pub(super) const SLOT_HYSTERESIS_PHYS: i32 = 8;
-pub(super) const TOPMOST_REASSERT_THROTTLE_MS: u64 = 180;
-pub(super) const SLOT_TRANSITION_MIN_SETTLE_MS: u64 = 260;
-pub(super) const SLOT_TRANSITION_MAX_SETTLE_MS: u64 = 640;
-pub(super) const SLOT_SLIDE_DURATION_MS: f64 = 160.0;
-pub(super) const FALLBACK_CONSECUTIVE_MISSES: u8 = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TaskbarEdge {
-    Bottom,
-    Top,
-    Left,
-    Right,
-}
-
-impl TaskbarEdge {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Bottom => "bottom",
-            Self::Top => "top",
-            Self::Left => "left",
-            Self::Right => "right",
-        }
-    }
-
-    pub(super) fn is_vertical(self) -> bool {
-        matches!(self, Self::Left | Self::Right)
-    }
-
-    pub(super) fn min_slot_dp(self) -> f64 {
-        if self.is_vertical() {
-            TASKBAR_VERTICAL_MIN_SLOT_DP
-        } else {
-            TASKBAR_MIN_SLOT_DP
-        }
-    }
-
-    pub(super) fn restore_slot_dp(self) -> f64 {
-        if self.is_vertical() {
-            TASKBAR_VERTICAL_RESTORE_SLOT_DP
-        } else {
-            TASKBAR_RESTORE_SLOT_DP
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ToolbarSide {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-impl ToolbarSide {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Top => "top",
-            Self::Bottom => "bottom",
-            Self::Left => "left",
-            Self::Right => "right",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DragSnapStage {
-    None,
-    Approaching,
-    Ready,
-}
-
-impl DragSnapStage {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Approaching => "approaching",
-            Self::Ready => "ready",
-        }
-    }
-}
 
 /// 任务栏/桌面双模歌词窗口状态，通过 Tauri Command 返回并通过 `lyric://window-state` 事件同步至前端。
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -231,37 +115,6 @@ pub struct TrayMenuHandles {
     pub exit: MenuItem<tauri::Wry>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PhysicalRect {
-    pub(super) left: i32,
-    pub(super) top: i32,
-    pub(super) right: i32,
-    pub(super) bottom: i32,
-}
-
-impl PhysicalRect {
-    pub(super) fn width(self) -> i32 {
-        (self.right - self.left).max(0)
-    }
-
-    pub(super) fn height(self) -> i32 {
-        (self.bottom - self.top).max(0)
-    }
-
-    pub(super) fn contains(self, x: i32, y: i32) -> bool {
-        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
-    }
-
-    pub(super) fn padded(self, pad: i32) -> Self {
-        Self {
-            left: self.left - pad,
-            top: self.top - pad,
-            right: self.right + pad,
-            bottom: self.bottom + pad,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TaskbarSlotProbe {
     pub(super) taskbar_rect: PhysicalRect,
@@ -310,9 +163,7 @@ pub(super) struct RuntimeInternal {
     pub(super) snap_dock_anim: Option<SnapDockAnimState>,
     pub(super) active_snap_dock_rect: Option<(i32, i32, i32, i32)>,
     pub(super) mode_switch_pending: Option<(String, Instant)>,
-    // 开关关闭或全屏自动隐藏后延后执行 SW_HIDE 的截止时间，等待前端完成 140ms 退场动画
     pub(super) visibility_exit_deadline: Option<Instant>,
-    // 主线程应用的窗口几何与样式状态缓存（边沿触发，避免重复调用引发 DWM 重绘闪烁）
     pub(super) last_lyric_rect: Option<(i32, i32, i32, i32)>,
     pub(super) last_toolbar_rect: Option<(i32, i32, i32, i32)>,
     pub(super) last_lyric_visible: Option<bool>,
@@ -323,7 +174,6 @@ pub(super) struct RuntimeInternal {
     pub(super) last_toolbar_topmost: Option<bool>,
     pub(super) last_lyric_owner_hwnd: isize,
     pub(super) last_toolbar_owner_hwnd: isize,
-    // 原始 Win32 HWND 缓存（0 表示尚未初始化，后台监控线程仅调用只读 GetWindowRect）
     pub(super) lyric_hwnd: isize,
     pub(super) toolbar_hwnd: isize,
     pub(super) lyric_style_initialized: bool,
@@ -346,7 +196,6 @@ pub(super) struct RuntimeInternal {
     pub(super) hover_enter_at: Option<Instant>,
     pub(super) hover_leave_at: Option<Instant>,
     pub(super) cursor_in_toolbar_unlock_zone: bool,
-    // 悬停退出后延后隐藏工具栏 HWND 的截止时间，等待前端收起动画完成
     pub(super) toolbar_hide_deadline: Option<Instant>,
     pub(super) last_fg_hwnd: isize,
     pub(super) last_probe_at: Instant,
@@ -356,7 +205,6 @@ pub(super) struct RuntimeInternal {
     pub(super) last_tray_labels: Option<[String; 6]>,
     pub(super) force_slow_check: bool,
     pub(super) last_topmost_reassert_at: Instant,
-    // 非自动隐藏任务栏模式下连续探测不到可用槽位的次数，用于过滤瞬态 UIA 扰动
     pub(super) taskbar_slot_miss_streak: u8,
 }
 
@@ -368,11 +216,6 @@ impl RuntimeInternal {
             let (desk_scale, dpi_scale) = win32_impl::get_primary_monitor_display_scale_and_dpi();
             state.desktop_display_scale = desk_scale;
             state.scale_factor = dpi_scale;
-            state.backdrop_tone = if win32_impl::detect_taskbar_is_light() {
-                "light".to_string()
-            } else {
-                "dark".to_string()
-            };
             state.taskbar_auto_hide = win32_impl::is_taskbar_autohide_fast();
             if state.taskbar_auto_hide {
                 let (desk_w, desk_h) = effective_desktop_stage_dp(state.desktop_display_scale);
@@ -381,6 +224,8 @@ impl RuntimeInternal {
                 state.slot_width_logical = desk_w;
                 state.slot_height_logical = desk_h;
             }
+            state.backdrop_tone =
+                win32_impl::detect_backdrop_tone_for_mode(&state.effective_mode).to_string();
         }
         let last_emitted_state = state.clone();
         Self {
@@ -508,17 +353,14 @@ impl LyricWindowManager {
             .map_err(|_| "歌词副窗创建线程响应通道意外关闭".to_string())?
     }
 
-    /// 绑定配置管理器，用于持久化桌面歌词落位坐标。
     pub fn bind_config_manager(&self, config_mgr: Arc<ConfigManager>) {
         *self.config_mgr.lock() = Some(config_mgr);
     }
 
-    /// 绑定多语言文案状态，用于实时刷新系统托盘菜单文字。
     pub fn bind_locale_state(&self, locale_state: LocaleTextsState) {
         *self.locale_state.lock() = Some(locale_state);
     }
 
-    /// 语言切换后异步切回主线程刷新全部托盘菜单文案。
     pub fn refresh_tray_labels(&self, app: &AppHandle) {
         let mgr = self.clone();
         let _ = app.run_on_main_thread(move || {
@@ -542,7 +384,6 @@ impl LyricWindowManager {
         }
     }
 
-    /// 立即唤醒后台监控线程（由 WinEventHook 在前台、窗口尺寸或任务栏变化时触发）。
     pub fn wake_monitor(&self) {
         let (lock, cvar) = &*self.wake_pair;
         let mut signaled = lock.lock();
@@ -566,6 +407,29 @@ impl LyricWindowManager {
         };
         let mut rt = self.inner.lock();
         rt.state.preferred_mode = normalized_mode.to_string();
+
+        if let Some([x, y]) = initial_desktop_pos {
+            // 按保存坐标所在目标显示器的真实 DPI 与自适应倍率计算宽高并钳制，避免异构 DPI 副屏坐标被主屏缩放误改
+            #[cfg(target_os = "windows")]
+            let (scale, disp_scale) =
+                win32_impl::query_monitor_metrics_for_rect((x, y, 1, 1))
+                    .map(|m| (m.dpi_scale, m.desktop_display_scale))
+                    .unwrap_or((rt.state.scale_factor.max(1.0), rt.state.desktop_display_scale));
+            #[cfg(not(target_os = "windows"))]
+            let (scale, disp_scale) = (rt.state.scale_factor.max(1.0), rt.state.desktop_display_scale);
+
+            let (desk_w, desk_h) = effective_desktop_stage_dp(disp_scale);
+            let w = (desk_w * scale).round() as i32;
+            let h = (desk_h * scale).round() as i32;
+            #[cfg(target_os = "windows")]
+            let clamped = win32_impl::clamp_rect_to_nearest_monitor((x, y, w, h), scale);
+            #[cfg(not(target_os = "windows"))]
+            let clamped = (x, y);
+            rt.desktop_pos = Some(clamped);
+            rt.state.scale_factor = scale;
+            rt.state.desktop_display_scale = disp_scale;
+        }
+
         if normalized_mode == "desktop" || rt.state.taskbar_auto_hide {
             let (desk_w, desk_h) = effective_desktop_stage_dp(rt.state.desktop_display_scale);
             rt.state.effective_mode = "desktop".to_string();
@@ -576,16 +440,10 @@ impl LyricWindowManager {
             rt.state.effective_mode = "taskbar".to_string();
             rt.state.auto_fallback = false;
         }
-        if let Some([x, y]) = initial_desktop_pos {
-            let scale = rt.state.scale_factor.max(1.0);
-            let (desk_w, desk_h) = effective_desktop_stage_dp(rt.state.desktop_display_scale);
-            let w = (desk_w * scale).round() as i32;
-            let h = (desk_h * scale).round() as i32;
-            #[cfg(target_os = "windows")]
-            let clamped = win32_impl::clamp_rect_to_nearest_monitor((x, y, w, h), scale);
-            #[cfg(not(target_os = "windows"))]
-            let clamped = (x, y);
-            rt.desktop_pos = Some(clamped);
+        #[cfg(target_os = "windows")]
+        {
+            rt.state.backdrop_tone =
+                win32_impl::detect_backdrop_tone_for_mode(&rt.state.effective_mode).to_string();
         }
         rt.state.locked = locked;
         rt.state.auto_hide_fullscreen = auto_hide_fullscreen;
@@ -593,14 +451,12 @@ impl LyricWindowManager {
         rt.last_emitted_state = rt.state.clone();
     }
 
-    /// 绑定系统托盘菜单句柄并同步初始文案（须在主线程 setup 中调用）。
     pub fn bind_tray_handles(&self, handles: TrayMenuHandles) {
         *self.tray_handles.lock() = Some(handles);
         let state = self.inner.lock().state.clone();
         self.apply_tray_labels_on_main_thread(&state);
     }
 
-    /// 读取当前歌词窗口状态快照。
     pub fn snapshot(&self) -> LyricWindowState {
         self.inner.lock().state.clone()
     }

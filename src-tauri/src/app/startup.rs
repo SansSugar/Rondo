@@ -18,8 +18,11 @@ use crate::library::scanner::{
     extract_audio_paths_from_args, import_audio_paths, sync_monitored_folders_on_startup,
 };
 use crate::library::LibraryDatabase;
-use crate::locale::is_system_chinese;
 use crate::single_instance;
+
+pub(crate) use super::webview_check::{append_bounded_crash_log, show_startup_fatal_error};
+#[cfg(target_os = "windows")]
+pub(crate) use super::webview_check::{has_webview2_runtime, prompt_missing_webview2_and_exit};
 
 static EXIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
 static PANIC_LOG_PATH: OnceLock<Mutex<PathBuf>> = OnceLock::new();
@@ -29,12 +32,8 @@ pub(crate) fn install_panic_hook() {
     let panic_path_lock = PANIC_LOG_PATH.get_or_init(|| Mutex::new(fallback_panic_log));
 
     std::panic::set_hook(Box::new(move |info| {
-        let err = format!("PANIC: {info}\n");
         let log_file = panic_path_lock.lock().clone();
-        if let Some(parent) = log_file.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(&log_file, err);
+        append_bounded_crash_log(&log_file, "PANIC", &info.to_string());
         eprintln!("PANIC: {info}");
     }));
 }
@@ -83,189 +82,6 @@ pub(crate) fn persist_and_flush_on_exit(app: &tauri::AppHandle) {
     }
 }
 
-fn cleanup_guard_and_exit(app: &tauri::AppHandle, code: i32) -> ! {
-    if let Some(guard) = app.try_state::<single_instance::SingleInstanceGuard>() {
-        guard.release();
-    }
-    app.cleanup_before_exit();
-    std::process::exit(code);
-}
-
-#[cfg(target_os = "windows")]
-fn to_wide_null(s: &str) -> Vec<u16> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    OsStr::new(s)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn has_webview2_runtime(exe_dir: &Path) -> bool {
-    if exe_dir.join("msedgewebview2.exe").is_file() {
-        return true;
-    }
-
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey,
-        RegOpenKeyExW, RegQueryValueExW,
-    };
-
-    fn query_non_empty_pv(root: HKEY, subkey: &str) -> bool {
-        let wide_key = to_wide_null(subkey);
-        let wide_val = to_wide_null("pv");
-        let mut hkey = HKEY::default();
-        let open_res =
-            unsafe { RegOpenKeyExW(root, PCWSTR(wide_key.as_ptr()), 0, KEY_READ, &mut hkey) };
-        if open_res.0 != 0 || hkey.is_invalid() {
-            return false;
-        }
-
-        let mut reg_type = 0u32;
-        let mut byte_len = 0u32;
-        let query_res = unsafe {
-            RegQueryValueExW(
-                hkey,
-                PCWSTR(wide_val.as_ptr()),
-                None,
-                Some(&mut reg_type as *mut u32 as *mut _),
-                None,
-                Some(&mut byte_len),
-            )
-        };
-
-        let mut has_value = false;
-        if query_res.0 == 0 && reg_type == REG_SZ.0 && byte_len > 2 {
-            let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
-            let mut read_bytes = (buf.len() * 2) as u32;
-            let read_res = unsafe {
-                RegQueryValueExW(
-                    hkey,
-                    PCWSTR(wide_val.as_ptr()),
-                    None,
-                    Some(&mut reg_type as *mut u32 as *mut _),
-                    Some(buf.as_mut_ptr() as *mut u8),
-                    Some(&mut read_bytes),
-                )
-            };
-            if read_res.0 == 0 {
-                let actual_u16 = (read_bytes as usize / 2).min(buf.len());
-                let ver = String::from_utf16_lossy(&buf[..actual_u16]);
-                let trimmed = ver.trim_end_matches('\0').trim();
-                has_value = !trimmed.is_empty() && trimmed != "0.0.0.0";
-            }
-        }
-
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-        has_value
-    }
-
-    const CLIENT_SUBKEY_WOW64: &str =
-        r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
-    const CLIENT_SUBKEY_NATIVE: &str =
-        r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
-
-    query_non_empty_pv(HKEY_LOCAL_MACHINE, CLIENT_SUBKEY_WOW64)
-        || query_non_empty_pv(HKEY_LOCAL_MACHINE, CLIENT_SUBKEY_NATIVE)
-        || query_non_empty_pv(HKEY_CURRENT_USER, CLIENT_SUBKEY_NATIVE)
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn prompt_missing_webview2_and_exit(app: &tauri::AppHandle) -> ! {
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
-    };
-
-    const WEBVIEW2_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
-    let is_zh = is_system_chinese();
-    let title = to_wide_null(if is_zh {
-        "Rondo 缺少 WebView2 运行环境"
-    } else {
-        "Rondo - WebView2 Runtime Missing"
-    });
-    let body = to_wide_null(if is_zh {
-        "未检测到 Microsoft Edge WebView2 Runtime，Rondo 需要此组件才能正常显示界面。\n\n\
-         是否立即打开微软官方下载页面？\n\
-         请在页面中下载并安装「常青引导程序」，完成后重新启动 Rondo 即可。"
-    } else {
-        "Microsoft Edge WebView2 Runtime was not detected. Rondo requires it to display its interface.\n\n\
-         Open Microsoft's official download page now?\n\
-         Download and install the Evergreen Bootstrapper, then relaunch Rondo."
-    });
-
-    let choice = unsafe {
-        MessageBoxW(
-            None,
-            PCWSTR(body.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND,
-        )
-    };
-
-    if choice == IDYES {
-        let url_wide = to_wide_null(WEBVIEW2_URL);
-        unsafe {
-            ShellExecuteW(
-                HWND::default(),
-                w!("open"),
-                PCWSTR(url_wide.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
-        }
-    }
-
-    cleanup_guard_and_exit(app, 1);
-}
-
-pub(crate) fn show_startup_fatal_error(
-    app: &tauri::AppHandle,
-    log_path: &Path,
-    message: &str,
-) -> ! {
-    if let Some(parent) = log_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(log_path, format!("FATAL: {message}\n"));
-    eprintln!("FATAL: {message}");
-
-    #[cfg(target_os = "windows")]
-    {
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-
-        let is_zh = is_system_chinese();
-        let title = to_wide_null(if is_zh {
-            "Rondo 启动失败"
-        } else {
-            "Rondo Startup Error"
-        });
-        let body = to_wide_null(&if is_zh {
-            format!("{message}\n\n错误日志已写入:\n{}", log_path.display())
-        } else {
-            format!("{message}\n\nError log written to:\n{}", log_path.display())
-        });
-        unsafe {
-            MessageBoxW(
-                None,
-                PCWSTR(body.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_OK | MB_ICONERROR,
-            );
-        }
-    }
-
-    cleanup_guard_and_exit(app, 1);
-}
-
 fn try_load_first_playable_track(
     eng: &mut AudioEngine,
     tracks: &[Track],
@@ -293,68 +109,80 @@ pub(crate) fn handle_forwarded_instance_args(
     cwd: &str,
 ) {
     super::windows::show_main_window(app);
-    let Some(audio_state) = app.try_state::<AppAudioState>() else {
-        return;
-    };
-    let args_slice = argv.get(1..).unwrap_or(&[]);
-    let cwd_path = Path::new(cwd);
-    let audio_paths = extract_audio_paths_from_args(args_slice, Some(cwd_path));
-    if audio_paths.is_empty() {
+    if app.try_state::<AppAudioState>().is_none() {
         return;
     }
-    let tracks = import_audio_paths(&audio_paths, &audio_state.db);
-    if tracks.is_empty() {
+    let args_vec: Vec<String> = argv.get(1..).unwrap_or(&[]).to_vec();
+    if args_vec.is_empty() {
         return;
     }
+    let cwd_owned = cwd.to_string();
+    let app_handle = app.clone();
 
-    if audio_state.frontend_ready.load(Ordering::Acquire) {
-        let _ = app.emit("player://open-external-tracks", &tracks);
-        return;
-    }
+    // 避免在主线程 WM_COPYDATA 窗口过程内同步执行磁盘标签解析与 SQLite 写库导致界面未响应
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(audio_state) = app_handle.try_state::<AppAudioState>() else {
+            return;
+        };
+        let cwd_path = Path::new(&cwd_owned);
+        let audio_paths = extract_audio_paths_from_args(&args_vec, Some(cwd_path));
+        if audio_paths.is_empty() {
+            return;
+        }
+        let tracks = import_audio_paths(&audio_paths, &audio_state.db);
+        if tracks.is_empty() {
+            return;
+        }
 
-    // 前端尚未拉取冷启动列表前收到新实例参数：合入待处理队列，并在空闲时同步加载首曲
-    let mut newly_loaded: Option<(Track, u32, u32)> = None;
-    {
-        let mut pending = audio_state.pending_launch_tracks.lock();
-        for t in &tracks {
-            if !pending.iter().any(|existing| existing.id == t.id) {
-                pending.push(t.clone());
+        if audio_state.frontend_ready.load(Ordering::Acquire) {
+            let _ = app_handle.emit("player://open-external-tracks", &tracks);
+            return;
+        }
+
+        // 前端尚未拉取冷启动列表前收到新实例参数：合入待处理队列，并在空闲时同步加载首曲
+        let mut newly_loaded: Option<(Track, u32, u32)> = None;
+        {
+            let mut pending = audio_state.pending_launch_tracks.lock();
+            for t in &tracks {
+                if !pending.iter().any(|existing| existing.id == t.id) {
+                    pending.push(t.clone());
+                }
+            }
+            let mut eng = audio_state.engine.lock();
+            if eng.current_track_id().is_none() {
+                if let Some((_, loaded, pos_ms, dur_ms)) =
+                    try_load_first_playable_track(&mut eng, &tracks)
+                {
+                    audio_state.config_mgr.update_fast(|cfg| {
+                        let mut changed = false;
+                        if cfg.playback.last_track_id != Some(loaded.id) {
+                            cfg.playback.last_track_id = Some(loaded.id);
+                            changed = true;
+                        }
+                        if cfg.playback.last_position_ms != 0 {
+                            cfg.playback.last_position_ms = 0;
+                            changed = true;
+                        }
+                        changed
+                    });
+                    newly_loaded = Some((loaded, pos_ms, dur_ms));
+                }
             }
         }
-        let mut eng = audio_state.engine.lock();
-        if eng.current_track_id().is_none() {
-            if let Some((_, loaded, pos_ms, dur_ms)) =
-                try_load_first_playable_track(&mut eng, &tracks)
-            {
-                audio_state.config_mgr.update_fast(|cfg| {
-                    let mut changed = false;
-                    if cfg.playback.last_track_id != Some(loaded.id) {
-                        cfg.playback.last_track_id = Some(loaded.id);
-                        changed = true;
-                    }
-                    if cfg.playback.last_position_ms != 0 {
-                        cfg.playback.last_position_ms = 0;
-                        changed = true;
-                    }
-                    changed
-                });
-                newly_loaded = Some((loaded, pos_ms, dur_ms));
-            }
-        }
-    }
 
-    if let Some((loaded, pos_ms, dur_ms)) = newly_loaded {
-        let custom_cover = audio_state
-            .db
-            .get_track_media_binding(loaded.id)
-            .ok()
-            .flatten()
-            .and_then(|(_, c)| c)
-            .map(PathBuf::from);
-        audio_state
-            .win_integration
-            .on_track_changed(&loaded, pos_ms, dur_ms, true, custom_cover);
-    }
+        if let Some((loaded, pos_ms, dur_ms)) = newly_loaded {
+            let custom_cover = audio_state
+                .db
+                .get_track_media_binding(loaded.id)
+                .ok()
+                .flatten()
+                .and_then(|(_, c)| c)
+                .map(PathBuf::from);
+            audio_state
+                .win_integration
+                .on_track_changed(&loaded, pos_ms, dur_ms, true, custom_cover);
+        }
+    });
 }
 
 pub(crate) struct StartupInitBundle {
@@ -678,6 +506,9 @@ pub(crate) fn spawn_startup_library_scan(
                 let _ = app.emit("library://tracks-updated", ());
             }
             let _ = gc_orphan_cover_cache(&db, &covers_cache_dir);
+            if let Some(app_paths) = app.try_state::<crate::app_paths::AppPaths>() {
+                crate::updater::cleanup_stale_update_dirs(&app_paths.updates_dir());
+            }
         })
     {
         tracing::warn!("启动目录扫描线程创建失败: {err}");

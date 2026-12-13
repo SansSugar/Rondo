@@ -260,8 +260,11 @@ pub fn get_file_association_status() -> Result<FileAssociationStatus, String> {
 }
 
 #[tauri::command]
-pub fn apply_file_associations(extensions: Vec<String>) -> Result<FileAssociationStatus, String> {
-    file_associations::apply_file_associations(extensions)
+pub fn apply_file_associations(
+    extensions: Vec<String>,
+    locale_state: State<'_, LocaleTextsState>,
+) -> Result<FileAssociationStatus, String> {
+    file_associations::apply_file_associations(extensions, locale_state.is_chinese())
 }
 
 #[tauri::command]

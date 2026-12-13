@@ -16,18 +16,35 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const outDir = path.join(repoRoot, "public", "turntable");
 
-const BROWSER_CANDIDATES = [
-  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-];
+const EXPECTED_ASSET_COUNT = 17;
+
+function getBrowserCandidates() {
+  const localAppData = process.env.LOCALAPPDATA;
+  const candidates = [
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  ];
+  if (localAppData) {
+    candidates.push(
+      path.join(localAppData, "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe")
+    );
+  }
+  return candidates;
+}
 
 function findChromiumBinary() {
-  for (const p of BROWSER_CANDIDATES) {
+  const envBin = process.env.CHROME_BIN?.trim();
+  if (envBin) {
+    if (fs.existsSync(envBin)) return envBin;
+    throw new Error(`环境变量 CHROME_BIN 指定的浏览器路径不存在: ${envBin}`);
+  }
+  for (const p of getBrowserCandidates()) {
     if (fs.existsSync(p)) return p;
   }
-  throw new Error("未找到本机 Edge 或 Chrome 浏览器，无法执行无头 Canvas 烘焙。");
+  throw new Error("未找到本机 Edge 或 Chrome 浏览器，无法执行无头 Canvas 烘焙（可通过 CHROME_BIN 指定路径）。");
 }
 
 const BAKE_HTML = `<!doctype html>
@@ -137,11 +154,20 @@ async function main() {
   const browserBin = findChromiumBinary();
   fs.mkdirSync(outDir, { recursive: true });
 
+  let settled = false;
   let resolveDone;
   let rejectDone;
   const donePromise = new Promise((resolve, reject) => {
-    resolveDone = resolve;
-    rejectDone = reject;
+    resolveDone = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    rejectDone = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
   });
 
   let savedCount = 0;
@@ -236,12 +262,30 @@ async function main() {
     { stdio: "ignore" }
   );
 
+  child.on("error", (err) => {
+    rejectDone(new Error(`启动无头浏览器失败: ${err.message}`));
+  });
+  child.on("exit", (code, signal) => {
+    if (!settled) {
+      rejectDone(
+        new Error(
+          `无头浏览器在烘焙完成前异常退出 (code=${code ?? "null"}, signal=${signal ?? "null"})`
+        )
+      );
+    }
+  });
+
   const timeout = setTimeout(() => {
     rejectDone(new Error("烘焙超时（60s）"));
   }, 60_000);
 
   try {
     await donePromise;
+    if (savedCount !== EXPECTED_ASSET_COUNT) {
+      throw new Error(
+        `烘焙产物数量不完整：期望 ${EXPECTED_ASSET_COUNT} 张，实际仅写入 ${savedCount} 张`
+      );
+    }
     console.log(`\n烘焙完成：共 ${savedCount} 张 WebP 资产，总计 ${(totalBytes / 1024).toFixed(1)} KB。`);
   } finally {
     clearTimeout(timeout);

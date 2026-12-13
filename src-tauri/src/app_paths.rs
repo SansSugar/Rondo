@@ -34,6 +34,10 @@ impl AppPaths {
     pub fn covers_cache_dir(&self) -> PathBuf {
         self.data_dir.join("cache").join("covers")
     }
+
+    pub fn updates_dir(&self) -> PathBuf {
+        self.data_dir.join("updates")
+    }
 }
 
 /// 判定当前是否强制要求便携模式（Debug 开发构建或存在 `.portable` 显式标记）。

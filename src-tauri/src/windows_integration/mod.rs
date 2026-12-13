@@ -397,18 +397,40 @@ mod imp {
             if let Some(tx) = self.smtc_tx.lock().take() {
                 let _ = tx.send(SmtcCmd::Shutdown);
             }
-            if let Some(handle) = self.smtc_thread.lock().take() {
-                let _ = handle.join();
+            // SMTC 工作线程绑定于主线程 STA 窗口句柄，严禁在主线程同步阻塞 join 防止跨 COM 套间互锁
+            let handle_opt = self.smtc_thread.lock().take();
+            let current_tid = unsafe { GetCurrentThreadId() };
+            let on_main_thread = current_tid == self.main_thread_id;
+            if let Some(handle) = handle_opt {
+                if on_main_thread {
+                    drop(handle);
+                } else {
+                    let (done_tx, done_rx) = mpsc::channel::<()>();
+                    let _ = std::thread::Builder::new()
+                        .name("rondo-smtc-join".to_string())
+                        .spawn(move || {
+                            let _ = handle.join();
+                            let _ = done_tx.send(());
+                        });
+                    let _ = done_rx.recv_timeout(Duration::from_millis(300));
+                }
             }
 
             let hwnd_val = self.main_hwnd;
-            let current_tid = unsafe { GetCurrentThreadId() };
-            if current_tid == self.main_thread_id {
+            if on_main_thread {
                 cleanup_taskbar_on_main_thread(hwnd_val);
             } else {
-                let _ = self.app.run_on_main_thread(move || {
-                    cleanup_taskbar_on_main_thread(hwnd_val);
-                });
+                let (tx, rx) = mpsc::channel::<()>();
+                if self
+                    .app
+                    .run_on_main_thread(move || {
+                        cleanup_taskbar_on_main_thread(hwnd_val);
+                        let _ = tx.send(());
+                    })
+                    .is_ok()
+                {
+                    let _ = rx.recv_timeout(Duration::from_millis(500));
+                }
             }
         }
     }

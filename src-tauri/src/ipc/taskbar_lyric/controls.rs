@@ -50,12 +50,9 @@ impl LyricWindowManager {
             Self::recompute_visibility(&mut rt);
 
             #[cfg(target_os = "windows")]
-            if rt.state.effective_mode == "taskbar" {
-                rt.state.backdrop_tone = if win32_impl::detect_taskbar_is_light() {
-                    "light".to_string()
-                } else {
-                    "dark".to_string()
-                };
+            {
+                rt.state.backdrop_tone =
+                    win32_impl::detect_backdrop_tone_for_mode(&rt.state.effective_mode).to_string();
             }
 
             next_state = rt.state.clone();

@@ -12,7 +12,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://rondo-cover.localhost rondo-cover:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost http://rondo-cover.localhost rondo-cover: data: blob:; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.music.126.net https://music.126.net https://music.163.com https://*.gtimg.cn https://y.gtimg.cn https://y.qq.com https://*.qpic.cn https://qpic.cn http://rondo-cover.localhost rondo-cover:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost http://rondo-cover.localhost rondo-cover: data: blob:; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {

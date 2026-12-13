@@ -403,14 +403,20 @@ Function PageReinstallUpdateSelection
 FunctionEnd
 Function PageLeaveReinstall
   ${NSD_GetState} $R2 $R1
+  StrCpy $R7 0
 
   ; If migrating from Wix, always uninstall
   ${If} $WixMode = 1
     Goto reinst_uninstall
   ${EndIf}
 
-  ; In update mode, always proceeds without uninstalling
+  ; 跨范围升级（旧版 HKCU 每用户安装 -> 新版 AllUsers 标准安装）时强制先卸载旧实例，避免“已安装的应用”双份并存
   ${If} $UpdateMode = 1
+    ${If} $AllUsersMode = 1
+    ${AndIf} $ExistingInstallUseHKCU = 1
+      StrCpy $R7 1
+      Goto reinst_uninstall
+    ${EndIf}
     Goto reinst_done
   ${EndIf}
 
@@ -420,6 +426,11 @@ Function PageLeaveReinstall
   ;   0 => second choice was selected
   ${If} $ReinstallVersionCmp = 0 ; Same version, proceed
     ${If} $R1 = 1              ; User chose to add/reinstall
+      ${If} $AllUsersMode = 1
+      ${AndIf} $ExistingInstallUseHKCU = 1
+        StrCpy $R7 1
+        Goto reinst_uninstall
+      ${EndIf}
       Goto reinst_done
     ${Else}                    ; User chose to uninstall
       Goto reinst_uninstall
@@ -428,12 +439,22 @@ Function PageLeaveReinstall
     ${If} $R1 = 1              ; User chose to uninstall
       Goto reinst_uninstall
     ${Else}
+      ${If} $AllUsersMode = 1
+      ${AndIf} $ExistingInstallUseHKCU = 1
+        StrCpy $R7 1
+        Goto reinst_uninstall
+      ${EndIf}
       Goto reinst_done         ; User chose NOT to uninstall
     ${EndIf}
   ${ElseIf} $ReinstallVersionCmp = -1 ; Downgrading
     ${If} $R1 = 1              ; User chose to uninstall
       Goto reinst_uninstall
     ${Else}
+      ${If} $AllUsersMode = 1
+      ${AndIf} $ExistingInstallUseHKCU = 1
+        StrCpy $R7 1
+        Goto reinst_uninstall
+      ${EndIf}
       Goto reinst_done         ; User chose NOT to uninstall
     ${EndIf}
   ${EndIf}
@@ -463,8 +484,14 @@ Function PageLeaveReinstall
       ${If} $4 == ""
         StrCpy $4 $INSTDIR
       ${EndIf}
-      ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
-      ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
+      ${If} $UpdateMode = 1
+      ${OrIf} $R7 = 1
+        StrCpy $R1 "$R1 /UPDATE" ; append /UPDATE to preserve user settings
+      ${EndIf}
+      ${If} $PassiveMode = 1
+      ${OrIf} $R7 = 1
+        StrCpy $R1 "$R1 /P" ; append /P for unattended migration uninstall
+      ${EndIf}
       StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
       ExecWait '$R1' $0
     ${EndIf}
@@ -500,9 +527,10 @@ Function PageLeaveReinstall
       RMDir "$4"
     ${EndIf}
 
-    ; 同版本维护页仅在选择“卸载 Rondo”时才会进入 reinst_uninstall，卸载完成后直接退出向导
+    ; 同版本维护页仅在选择“卸载 Rondo”且非跨范围迁移时直接退出向导
     ${If} $ReinstallVersionCmp = 0
     ${AndIf} $WixMode = 0
+    ${AndIf} $R7 <> 1
       Quit
     ${EndIf}
   reinst_done:
@@ -611,40 +639,47 @@ SetFont /LANG=${LANG_SIMPCHINESE} "Microsoft YaHei UI" 9
 SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
 
 Function .onInit
-  ${GetOptions} $CMDLINE "/P" $PassiveMode
+  ; 精确校验无值开关返回值为空串，避免 GetOptions 将 "/PORTABLE" 误匹配为 "/P" 的参数值 "ORTABLE"
+  StrCpy $PassiveMode 0
+  ${GetOptions} $CMDLINE "/P" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $PassiveMode 1
   ${EndIf}
 
-  ${GetOptions} $CMDLINE "/NS" $NoShortcutMode
+  StrCpy $NoShortcutMode 0
+  ${GetOptions} $CMDLINE "/NS" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $NoShortcutMode 1
   ${EndIf}
 
-  ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
+  StrCpy $UpdateMode 0
+  ${GetOptions} $CMDLINE "/UPDATE" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $UpdateMode 1
   ${EndIf}
 
-  ${GetOptions} $CMDLINE "/PORTABLE" $PortableMode
+  StrCpy $PortableMode 0
+  ${GetOptions} $CMDLINE "/PORTABLE" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $PortableMode 1
-  ${Else}
-    StrCpy $PortableMode 0
   ${EndIf}
 
-  ${GetOptions} $CMDLINE "/ALLUSERS" $AllUsersMode
+  StrCpy $AllUsersMode 0
+  ${GetOptions} $CMDLINE "/ALLUSERS" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $AllUsersMode 1
-  ${Else}
-    StrCpy $AllUsersMode 0
   ${EndIf}
 
-  ${GetOptions} $CMDLINE "/ELEVATED" $ElevatedRelaunch
+  StrCpy $ElevatedRelaunch 0
+  ${GetOptions} $CMDLINE "/ELEVATED" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $ElevatedRelaunch 1
-  ${Else}
-    StrCpy $ElevatedRelaunch 0
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
@@ -978,6 +1013,7 @@ Function .onInstSuccess
   ${OrIf} ${Silent}
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
+    ${AndIf} $R0 == ""
       ${GetOptions} $CMDLINE "/ARGS" $R0
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
@@ -987,22 +1023,26 @@ FunctionEnd
 Function un.onInit
   !insertmacro SetContext
 
-  ${GetOptions} $CMDLINE "/P" $PassiveMode
+  StrCpy $PassiveMode 0
+  ${GetOptions} $CMDLINE "/P" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $PassiveMode 1
   ${EndIf}
 
-  ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
+  StrCpy $UpdateMode 0
+  ${GetOptions} $CMDLINE "/UPDATE" $R0
   ${IfNot} ${Errors}
+  ${AndIf} $R0 == ""
     StrCpy $UpdateMode 1
   ${EndIf}
 
   !if "${INSTALLMODE}" == "both"
+    StrCpy $ElevatedRelaunch 0
     ${GetOptions} $CMDLINE "/ELEVATED" $R0
     ${IfNot} ${Errors}
+    ${AndIf} $R0 == ""
       StrCpy $ElevatedRelaunch 1
-    ${Else}
-      StrCpy $ElevatedRelaunch 0
     ${EndIf}
 
     StrCpy $AllUsersMode 0
@@ -1205,9 +1245,43 @@ Function RelaunchElevatedAllUsers
   ${IfThen} $NoShortcutMode = 1 ${|} StrCpy $R9 "$R9 /NS" ${|}
   ${GetOptions} $CMDLINE "/R" $R8
   ${IfNot} ${Errors}
+  ${AndIf} $R8 == ""
     StrCpy $R9 "$R9 /R"
   ${EndIf}
-  System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$EXEPATH", w "$R9", w "", i 1) i .R8'
+  ${GetOptions} $CMDLINE "/ARGS" $R8
+  ${IfNot} ${Errors}
+  ${AndIf} $R8 != ""
+    StrCpy $R9 '$R9 /ARGS="$R8"'
+  ${EndIf}
+  ; NSIS 规范要求 /D= 必须位于命令行末尾且不带引号
+  ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
+  ${AndIf} $INSTDIR != ""
+    StrCpy $R9 "$R9 /D=$INSTDIR"
+  ${EndIf}
+
+  ; 通过 ShellExecuteExW(SEE_MASK_NOCLOSEPROCESS) 提权：
+  ; UAC 被取消时返回错误码 1223 供接力脚本回拉原程序；静默/更新模式等待提权子进程结束并透传真实退出码
+  !if ${NSIS_PTR_SIZE} == 8
+    StrCpy $R5 112
+  !else
+    StrCpy $R5 60
+  !endif
+  System::Call '*(i R5, i 0x40, p 0, w "runas", w "$EXEPATH", w "$R9", p 0, i 1, p 0, p 0, p 0, p 0, i 0, p 0, p 0) p .R7'
+  System::Call 'shell32::ShellExecuteExW(p R7) i .R8'
+  System::Call '*$R7(i, i, p, p, p, p, p, i, p, p, p, p, i, p, p .R6)'
+  System::Free $R7
+
+  ${If} $R8 = 0
+    SetErrorLevel 1223
+  ${ElseIf} $R6 P<> 0
+    ${If} $PassiveMode = 1
+    ${OrIf} $UpdateMode = 1
+      System::Call 'kernel32::WaitForSingleObject(p R6, i -1)'
+      System::Call 'kernel32::GetExitCodeProcess(p R6, *i .R5)'
+      SetErrorLevel $R5
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p R6)'
+  ${EndIf}
 FunctionEnd
 
 Function SetDefaultAllUsersInstDir

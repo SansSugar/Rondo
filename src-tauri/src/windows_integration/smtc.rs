@@ -207,64 +207,100 @@ mod win_impl {
             }))
             .ok();
 
-        while let Ok(cmd) = rx.recv() {
-            match cmd {
-                SmtcCmd::UpdateMetadata {
-                    track_id,
-                    title,
-                    artist,
-                    album,
-                    file_path,
-                    custom_cover_path,
-                } => {
-                    if let Err(err) = apply_smtc_metadata(
-                        &smtc,
-                        &db,
-                        &covers_cache_dir,
+        while let Ok(first_cmd) = rx.recv() {
+            // 排空积压队列并按类型合并，避免快速连切时逐首读盘封面与跨进程 RPC 导致 SMTC 走马灯滞后
+            let mut should_shutdown = false;
+            let mut latest_meta = None;
+            let mut latest_status = None;
+            let mut latest_timeline = None;
+
+            for cmd in std::iter::once(first_cmd).chain(rx.try_iter()) {
+                match cmd {
+                    SmtcCmd::UpdateMetadata {
                         track_id,
-                        &title,
-                        &artist,
-                        &album,
-                        file_path.as_deref(),
-                        custom_cover_path.as_deref(),
-                    ) {
-                        tracing::warn!("更新 SMTC 媒体信息失败: {err}");
+                        title,
+                        artist,
+                        album,
+                        file_path,
+                        custom_cover_path,
+                    } => {
+                        latest_meta = Some((
+                            track_id,
+                            title,
+                            artist,
+                            album,
+                            file_path,
+                            custom_cover_path,
+                        ));
+                    }
+                    SmtcCmd::UpdatePlaybackStatus {
+                        is_playing,
+                        has_track,
+                    } => {
+                        latest_status = Some((is_playing, has_track));
+                    }
+                    SmtcCmd::UpdateTimeline {
+                        position_ms,
+                        duration_ms,
+                    } => {
+                        latest_timeline = Some((position_ms, duration_ms));
+                    }
+                    SmtcCmd::Shutdown => {
+                        should_shutdown = true;
+                        break;
                     }
                 }
-                SmtcCmd::UpdatePlaybackStatus {
-                    is_playing,
-                    has_track,
-                } => {
-                    let status = if !has_track {
-                        MediaPlaybackStatus::Stopped
-                    } else if is_playing {
-                        MediaPlaybackStatus::Playing
-                    } else {
-                        MediaPlaybackStatus::Paused
-                    };
-                    let _ = smtc.SetPlaybackStatus(status);
+            }
+
+            if should_shutdown {
+                break;
+            }
+
+            if let Some((track_id, title, artist, album, file_path, custom_cover_path)) =
+                latest_meta
+            {
+                if let Err(err) = apply_smtc_metadata(
+                    &smtc,
+                    &db,
+                    &covers_cache_dir,
+                    track_id,
+                    &title,
+                    &artist,
+                    &album,
+                    file_path.as_deref(),
+                    custom_cover_path.as_deref(),
+                ) {
+                    tracing::warn!("更新 SMTC 媒体信息失败: {err}");
                 }
-                SmtcCmd::UpdateTimeline {
-                    position_ms,
-                    duration_ms,
-                } => {
-                    if let Ok(timeline) = SystemMediaTransportControlsTimelineProperties::new() {
-                        let clamped_pos = position_ms.min(duration_ms);
-                        let _ = timeline.SetStartTime(TimeSpan { Duration: 0 });
-                        let _ = timeline.SetMinSeekTime(TimeSpan { Duration: 0 });
-                        let _ = timeline.SetEndTime(TimeSpan {
-                            Duration: ms_to_winrt_timespan(duration_ms),
-                        });
-                        let _ = timeline.SetMaxSeekTime(TimeSpan {
-                            Duration: ms_to_winrt_timespan(duration_ms),
-                        });
-                        let _ = timeline.SetPosition(TimeSpan {
-                            Duration: ms_to_winrt_timespan(clamped_pos),
-                        });
-                        let _ = smtc.UpdateTimelineProperties(&timeline);
-                    }
+            }
+
+            if let Some((is_playing, has_track)) = latest_status {
+                let status = if !has_track {
+                    MediaPlaybackStatus::Stopped
+                } else if is_playing {
+                    MediaPlaybackStatus::Playing
+                } else {
+                    MediaPlaybackStatus::Paused
+                };
+                let _ = smtc.SetPlaybackStatus(status);
+            }
+
+            if let Some((position_ms, duration_ms)) = latest_timeline {
+                if let Ok(timeline) = SystemMediaTransportControlsTimelineProperties::new() {
+                    let clamped_pos = position_ms.min(duration_ms);
+                    let _ = timeline.SetStartTime(TimeSpan { Duration: 0 });
+                    let _ = timeline.SetMinSeekTime(TimeSpan { Duration: 0 });
+                    let _ = timeline.SetEndTime(TimeSpan {
+                        Duration: ms_to_winrt_timespan(duration_ms),
+                    });
+                    let _ = timeline.SetMaxSeekTime(TimeSpan {
+                        Duration: ms_to_winrt_timespan(duration_ms),
+                    });
+                    let _ = timeline.SetPosition(TimeSpan {
+                        Duration: ms_to_winrt_timespan(clamped_pos),
+                    });
+                    let _ = smtc.UpdateTimelineProperties(&timeline);
                 }
-                SmtcCmd::Shutdown => break,
             }
         }
 

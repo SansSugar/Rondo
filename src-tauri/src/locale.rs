@@ -195,4 +195,13 @@ impl LocaleTextsState {
     pub fn update(&self, next: BackendLocaleTexts) {
         *self.inner.write() = next;
     }
+
+    pub fn is_chinese(&self) -> bool {
+        self.inner
+            .read()
+            .locale_code
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("zh")
+    }
 }

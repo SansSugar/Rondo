@@ -22,9 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDNEXT, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::super::layout::is_active_xaml_taskbar_popup;
-use super::super::state::PhysicalRect;
-use super::hooks_and_window::{class_name_of, get_window_rect_raw, to_win_hwnd};
+use super::super::constants::PhysicalRect;
+use super::super::slot_selector::is_active_xaml_taskbar_popup;
+use super::window_ops::{class_name_of, get_window_rect_raw, to_win_hwnd};
 
 pub fn is_taskbar_hwnd_raw(raw_hwnd: isize) -> bool {
     if raw_hwnd == 0 {
