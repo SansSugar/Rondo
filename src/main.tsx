@@ -34,6 +34,27 @@ document.addEventListener("contextmenu", (e) => {
   e.preventDefault();
 });
 
+// 禁用 WebView2 鼠标中键自动滚动（网页式上下箭头光标）及默认中键行为
+document.addEventListener(
+  "mousedown",
+  (e) => {
+    if (e.button === 1) {
+      e.preventDefault();
+    }
+  },
+  { capture: true }
+);
+
+document.addEventListener(
+  "auxclick",
+  (e) => {
+    if (e.button === 1) {
+      e.preventDefault();
+    }
+  },
+  { capture: true }
+);
+
 const rootElement = document.getElementById("root");
 if (rootElement) {
   ReactDOM.createRoot(rootElement).render(
