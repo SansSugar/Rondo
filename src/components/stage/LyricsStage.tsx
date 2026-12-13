@@ -238,7 +238,6 @@ const SCRUB_OFFSETS = [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5];
 const EMPTY_INTERLUDE: InterludeStateInfo = {
   isInterlude: false,
   progress: 0,
-  label: "",
   remainSec: 0,
   stage: 0,
   mode: "",

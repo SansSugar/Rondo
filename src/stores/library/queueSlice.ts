@@ -3,7 +3,7 @@ import type { Track } from "../../types/library";
 import type { PlaybackSessionConfig, PlayMode } from "../../types/settings";
 import { useSettingsStore } from "../useSettingsStore";
 import { sortTracksForView } from "../../utils/trackSort";
-import { translate } from "../../i18n";
+import { BUILTIN_QUEUE_CONTEXT, normalizeQueueContextKey } from "../../i18n";
 import {
   computeQueueSignature,
   dedupeTracksById,
@@ -18,7 +18,7 @@ import type { LibrarySliceCreator, QueueSlice } from "./types";
 export const createQueueSlice: LibrarySliceCreator<QueueSlice> = (set, get) => ({
   playbackQueue: [],
   unshuffledQueue: [],
-  queueContextName: translate("library.categories.all"),
+  queueContextName: BUILTIN_QUEUE_CONTEXT.all,
   playMode: "repeat-all",
 
   insertNextInQueue: (incomingTracks: Track[]) => {
@@ -229,7 +229,7 @@ export const createQueueSlice: LibrarySliceCreator<QueueSlice> = (set, get) => (
     const restoredQueue = restoredFromIds.length > 0 ? restoredFromIds : defaultOrderedAll;
     const restoredUnshuffled =
       restoredUnshuffledIds.length > 0 ? restoredUnshuffledIds : restoredQueue;
-    const restoredContext = playback.queueContextName || translate("library.categories.all");
+    const restoredContext = normalizeQueueContextKey(playback.queueContextName);
 
     if (restoredFromIds.length > 0) {
       setLastPersistedQueueSig(
@@ -256,7 +256,7 @@ export const createQueueSlice: LibrarySliceCreator<QueueSlice> = (set, get) => (
     options?: { skipSnapshotSync?: boolean }
   ) => {
     if (tracks.length === 0) return;
-    const contextName = translate("library.categories.externalOpen");
+    const contextName = BUILTIN_QUEUE_CONTEXT.external;
     const deduped = dedupeTracksById(tracks);
     const effectiveMode = playMode || get().playMode || "repeat-all";
     const nextQueue =

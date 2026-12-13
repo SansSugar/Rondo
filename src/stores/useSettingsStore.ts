@@ -386,7 +386,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setLyricPreferredMode: (lyricPreferredMode) => {
     set({ lyricPreferredMode });
-    scheduleSettingsPersist(extractSettings({ ...get(), lyricPreferredMode }), true);
     invoke("set_lyric_window_mode", { mode: lyricPreferredMode }).catch(() => {});
   },
 
@@ -402,19 +401,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setDesktopLyricAlwaysOnTop: (desktopLyricAlwaysOnTop) => {
     set({ desktopLyricAlwaysOnTop });
-    scheduleSettingsPersist(extractSettings({ ...get(), desktopLyricAlwaysOnTop }), true);
     invoke("set_lyric_window_always_on_top", { enabled: desktopLyricAlwaysOnTop }).catch(() => {});
   },
 
   setLyricLocked: (lyricLocked) => {
     set({ lyricLocked });
-    scheduleSettingsPersist(extractSettings({ ...get(), lyricLocked }), true);
     invoke("set_lyric_window_locked", { locked: lyricLocked }).catch(() => {});
   },
 
   setLyricAutoHideOnFullscreen: (lyricAutoHideOnFullscreen) => {
     set({ lyricAutoHideOnFullscreen });
-    scheduleSettingsPersist(extractSettings({ ...get(), lyricAutoHideOnFullscreen }), true);
     invoke("set_lyric_auto_hide_fullscreen", { enabled: lyricAutoHideOnFullscreen }).catch(() => {});
   },
 
@@ -510,6 +506,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       return;
     }
 
+    // 后端 LyricWindowManager 已在模式/锁定/置顶/全屏避让变更时直写 config.json，此处仅同步前端状态避免反向重复广播
     set({
       lyricPreferredMode: nextMode,
       lyricLocked: nextLocked,
@@ -518,20 +515,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       taskbarAutoHide: nextTaskbarAutoHide,
       lyricWindowVisible: nextVisible,
     });
-
-    // 仅主窗口在完成初始化水合后将来自托盘/拖拽的歌词状态回写至 config.json
-    if (persistentChanged && cur.isHydrated && isMainWindow()) {
-      scheduleSettingsPersist(
-        extractSettings({
-          ...cur,
-          lyricPreferredMode: nextMode,
-          lyricLocked: nextLocked,
-          lyricAutoHideOnFullscreen: nextAutoHide,
-          desktopLyricAlwaysOnTop: nextAlwaysOnTop,
-        }),
-        true
-      );
-    }
   },
 
   updateHotkey: (action, key) => {

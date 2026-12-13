@@ -198,6 +198,7 @@ impl LyricWindowManager {
     // 推进 140ms 收拢入槽动画：过渡帧保持 HWND 尺寸不变以避免 WebView 表面重分配，终帧原子切入任务栏槽位
     pub(super) fn step_snap_dock_animation(&self, app: &AppHandle) -> bool {
         let mut need_apply = false;
+        let mut completed_snap_dock = false;
         let still_animating = {
             let mut rt = self.inner.lock();
             if let Some(anim) = rt.snap_dock_anim {
@@ -247,6 +248,7 @@ impl LyricWindowManager {
                             .to_string();
                         }
                         need_apply = true;
+                        completed_snap_dock = true;
                         false
                     } else {
                         true
@@ -257,6 +259,9 @@ impl LyricWindowManager {
             }
         };
 
+        if completed_snap_dock {
+            self.persist_lyric_preferences();
+        }
         if need_apply {
             self.request_ui_apply(app);
         }

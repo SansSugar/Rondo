@@ -5,6 +5,8 @@ import type {
   LibrarySortConfig,
   LibraryVisualSortField,
 } from "../../types/settings";
+import { usePlayerStore } from "../usePlayerStore";
+import { getLatestPlayRequestId } from "./runtime";
 import {
   DEFAULT_LIBRARY_SORT_CONFIG,
   DEFAULT_VIEW_SORT_STATE,
@@ -28,6 +30,7 @@ export const createTracksSlice: LibrarySliceCreator<TracksSlice> = (set, get) =>
 
   fetchTracks: async () => {
     try {
+      const playReqBefore = getLatestPlayRequestId();
       // 仅首次冷加载且曲库为空时展示加载态，避免二次打开音乐库时表头与列表闪烁重排
       if (get().tracks.length === 0) {
         set({ isLoading: true });
@@ -47,15 +50,34 @@ export const createTracksSlice: LibrarySliceCreator<TracksSlice> = (set, get) =>
         .map((t) => trackById.get(t.id))
         .filter((t): t is Track => Boolean(t));
 
-      set((state) => ({
-        tracks,
-        playbackQueue: prevQueue.length > 0 ? nextQueue : state.playbackQueue,
-        unshuffledQueue: prevUnshuffled.length > 0 ? nextUnshuffled : state.unshuffledQueue,
-        currentTrack: state.currentTrack
-          ? trackById.get(state.currentTrack.id) ?? state.currentTrack
-          : null,
-        isLoading: false,
-      }));
+      let removedCurrentTrack = false;
+      set((state) => {
+        const cur = state.currentTrack;
+        if (cur && !trackById.has(cur.id) && getLatestPlayRequestId() === playReqBefore) {
+          removedCurrentTrack = true;
+          return {
+            tracks,
+            playbackQueue: prevQueue.length > 0 ? nextQueue : state.playbackQueue,
+            unshuffledQueue: prevUnshuffled.length > 0 ? nextUnshuffled : state.unshuffledQueue,
+            currentTrack: null,
+            currentLyrics: [],
+            currentCoverUrl: null,
+            isLoading: false,
+          };
+        }
+        return {
+          tracks,
+          playbackQueue: prevQueue.length > 0 ? nextQueue : state.playbackQueue,
+          unshuffledQueue: prevUnshuffled.length > 0 ? nextUnshuffled : state.unshuffledQueue,
+          currentTrack: cur ? trackById.get(cur.id) ?? cur : null,
+          isLoading: false,
+        };
+      });
+
+      if (removedCurrentTrack) {
+        void usePlayerStore.getState().stop();
+        invoke("update_playback_session", { patch: { clearLastTrack: true } }).catch(() => {});
+      }
     } catch (err) {
       console.error("Failed to fetch library tracks:", err);
       set({ isLoading: false });

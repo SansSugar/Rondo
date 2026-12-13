@@ -69,7 +69,7 @@ export function fetchAndCacheTrackCover(trackId: number): Promise<string | null>
       return uri;
     })
     .catch(() => {
-      setCachedTrackCover(trackId, null);
+      // 瞬态 IPC/IO 异常不写入 null 负缓存，避免会话期内封面永久丢失
       return null;
     })
     .finally(() => {

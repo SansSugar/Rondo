@@ -84,13 +84,17 @@ pub fn update_settings_config(
     state: State<'_, AppAudioState>,
 ) -> SettingsConfig {
     let updated = state.config_mgr.update(|cfg| {
-        // 音频输出与全局热键由专用命令托管，保留当前已生效值，防止前端并发提交旧快照引发配置回滚
+        // 音频输出、全局热键与双栖歌词窗口偏好由专用命令托管，保留当前已生效值，防止前端并发提交旧快照引发配置回滚
         let preserved_backend = cfg.settings.audio_backend.clone();
         let preserved_device_id = cfg.settings.audio_device_id.clone();
         let preserved_latency = cfg.settings.buffer_latency_ms;
         let preserved_gapless = cfg.settings.gapless_playback;
         let preserved_ghk_enabled = cfg.settings.global_hotkeys_enabled;
         let preserved_ghk = cfg.settings.global_hotkeys.clone();
+        let preserved_lyric_mode = cfg.settings.lyric_preferred_mode.clone();
+        let preserved_lyric_locked = cfg.settings.lyric_locked;
+        let preserved_lyric_auto_hide = cfg.settings.lyric_auto_hide_on_fullscreen;
+        let preserved_lyric_top = cfg.settings.desktop_lyric_always_on_top;
 
         cfg.settings = settings;
 
@@ -100,6 +104,10 @@ pub fn update_settings_config(
         cfg.settings.gapless_playback = preserved_gapless;
         cfg.settings.global_hotkeys_enabled = preserved_ghk_enabled;
         cfg.settings.global_hotkeys = preserved_ghk;
+        cfg.settings.lyric_preferred_mode = preserved_lyric_mode;
+        cfg.settings.lyric_locked = preserved_lyric_locked;
+        cfg.settings.lyric_auto_hide_on_fullscreen = preserved_lyric_auto_hide;
+        cfg.settings.desktop_lyric_always_on_top = preserved_lyric_top;
     });
     let _ = app.emit("config://updated", &updated);
     updated.settings

@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { useLibraryStore } from "../stores/useLibraryStore";
 import { useSettingsStore } from "../stores/useSettingsStore";
 import { AppConfig } from "../types/settings";
 import {
@@ -10,10 +9,7 @@ import {
   LyricPlaybackStatePayload,
   LyricWindowState,
 } from "../types/lyric";
-import {
-  DEFAULT_AMBIENT_PALETTE,
-  extractPaletteFromImage,
-} from "../utils/colorExtractor";
+import { DEFAULT_AMBIENT_PALETTE } from "../utils/colorPaletteCore";
 import { useResolvedTheme } from "../utils/theme";
 import { useTranslation } from "../i18n";
 
@@ -137,8 +133,6 @@ const gpuTranslateTemplate = ({
  * 悬停时显示 7 键对称环境微染石英釉面胶囊 (224×34px)，锁定态收拢为 34×34px 圆钮，拖拽磁吸时切换为任务栏槽位预览框。
  */
 export const LyricToolbarWindow: React.FC = () => {
-  const currentCoverUrl = useLibraryStore((s) => s.currentCoverUrl);
-  const syncFromSnapshot = useLibraryStore((s) => s.syncFromSnapshot);
   const applyBackendLyricState = useSettingsStore((s) => s.applyBackendLyricState);
 
   const [winState, setWinState] = useState<LyricWindowState>(DEFAULT_LYRIC_WINDOW_STATE);
@@ -179,8 +173,6 @@ export const LyricToolbarWindow: React.FC = () => {
     let active = true;
     let unlistenWinState: (() => void) | undefined;
     let unlistenPlayback: (() => void) | undefined;
-
-    syncFromSnapshot();
 
     invoke<AppConfig>("get_app_config")
       .then((cfg) => {
@@ -246,23 +238,13 @@ export const LyricToolbarWindow: React.FC = () => {
       unlistenWinState?.();
       unlistenPlayback?.();
     };
-  }, [syncFromSnapshot, applyBackendLyricState]);
+  }, [applyBackendLyricState]);
 
   useEffect(() => {
-    let cancelled = false;
-    extractPaletteFromImage(currentCoverUrl).then((palette) => {
-      if (!cancelled) {
-        setAmbientHue(palette.primaryHue);
-        setAmbientSat(palette.saturationScale);
-        setLightAccentColor(palette.accentColor);
-        setDesktopLyricColor(palette.desktopLyricColor);
-        setDesktopLyricGlowRgb(palette.desktopLyricGlowRgb);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentCoverUrl]);
+    if (winState.effectiveVisible) {
+      emit("lyric://request-playback-state").catch(() => {});
+    }
+  }, [winState.effectiveVisible]);
 
   const isTaskbar = winState.effectiveMode === "taskbar";
   const isLocked = winState.locked;

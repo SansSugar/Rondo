@@ -7,7 +7,11 @@ import { toast } from "../../../stores/useToastStore";
 import { useModalEntered } from "../UnifiedStageModal";
 import { QuartzSlider } from "../../common/QuartzSlider";
 import { QuartzSwitch } from "../../common/QuartzSwitch";
-import { useTranslation } from "../../../i18n";
+import {
+  isTrackMetaUnknownSentinel,
+  localizeTrackMetaField,
+  useTranslation,
+} from "../../../i18n";
 import { WINUI_ENTRANCE_EASE } from "./types";
 
 interface OnlineCandidate {
@@ -75,17 +79,27 @@ export const LyricsSettingsTab: React.FC<LyricsSettingsTabProps> = ({
 
   const currentTrack = useLibraryStore((s) => s.currentTrack);
   const isModalEntered = useModalEntered();
-  const { t, formatBackendMessage } = useTranslation();
+  const { t, locale, formatBackendMessage } = useTranslation();
 
-  const [searchKw, setSearchKw] = useState(() =>
-    currentTrack ? [currentTrack.title, currentTrack.artist].filter(Boolean).join(" ").trim() : ""
-  );
+  const buildTrackSearchKeyword = (track: { title?: string | null; artist?: string | null } | null) => {
+    if (!track) return "";
+    const parts: string[] = [];
+    if (!isTrackMetaUnknownSentinel(track.title, "title")) {
+      parts.push(track.title!.trim());
+    }
+    if (!isTrackMetaUnknownSentinel(track.artist, "artist")) {
+      parts.push(track.artist!.trim());
+    }
+    return parts.join(" ").trim();
+  };
+
+  const [searchKw, setSearchKw] = useState(() => buildTrackSearchKeyword(currentTrack));
   const [isSearching, setIsSearching] = useState(false);
   const [candidates, setCandidates] = useState<OnlineCandidate[]>([]);
 
   useEffect(() => {
     if (currentTrack) {
-      setSearchKw([currentTrack.title, currentTrack.artist].filter(Boolean).join(" ").trim());
+      setSearchKw(buildTrackSearchKeyword(currentTrack));
     }
   }, [currentTrack]);
 
@@ -304,7 +318,7 @@ export const LyricsSettingsTab: React.FC<LyricsSettingsTabProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const kw = [currentTrack.title, currentTrack.artist].filter(Boolean).join(" ").trim();
+                            const kw = buildTrackSearchKeyword(currentTrack);
                             setSearchKw(kw);
                             doSearchOnline(kw);
                           }}
@@ -318,7 +332,9 @@ export const LyricsSettingsTab: React.FC<LyricsSettingsTabProps> = ({
                           <span className="text-[11px] text-slate-400 dark:text-[#94A3B8] font-normal shrink-0">
                             {t("settings.lyrics.searchCurrentTrack")}
                           </span>
-                          <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate max-w-[200px]">{currentTrack.title}</span>
+                          <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate max-w-[200px]">
+                            {localizeTrackMetaField(currentTrack.title, "title", locale)}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -336,10 +352,11 @@ export const LyricsSettingsTab: React.FC<LyricsSettingsTabProps> = ({
                             <OnlineCoverThumb url={c.cover_url} />
                             <div className="flex flex-col min-w-0">
                               <span className="font-medium text-slate-800 dark:text-[#F1F5F9] truncate">
-                                {c.title}
+                                {localizeTrackMetaField(c.title, "title", locale)}
                               </span>
                               <span className="text-[11px] text-slate-500 dark:text-[#94A3B8] truncate">
-                                {c.artist} · {c.album}
+                                {localizeTrackMetaField(c.artist, "artist", locale)} ·{" "}
+                                {localizeTrackMetaField(c.album, "album", locale)}
                               </span>
                             </div>
                           </div>

@@ -516,7 +516,6 @@
     "updaterSizeLimit": "更新包体积超出安全上限",
     "updaterEmptyFile": "下载的更新包为空文件",
     "updaterSizeMismatch": "更新包大小不匹配",
-    "updaterInvalidZip": "便携更新包格式无效（非有效 ZIP 压缩包）",
     "updaterInvalidExe": "安装更新包格式无效（非有效 Windows 可执行文件）",
     "updaterShaMismatch": "更新包 SHA-256 校验未通过，文件可能已损坏",
     "updaterUnsupportedOs": "当前系统暂不支持应用内自动安装更新",
@@ -553,7 +552,11 @@
     "libraryRevealNotInLibrary": "仅支持在资源管理器中定位已入库的本地音频文件",
     "libraryFileMissing": "目标音频文件不存在或已被移除",
     "libraryNoValidLyric": "未获取到有效歌词内容",
-    "libraryNoLocalLyricFile": "未找到对应的本地歌词文件进行写入"
+    "libraryNoLocalLyricFile": "未找到对应的本地歌词文件进行写入",
+    "audioInitFailed": "初始化音频引擎失败",
+    "audioLoadFailed": "无法加载音频文件: {detail}",
+    "audioNotLoaded": "当前未加载任何音频",
+    "audioOpFailed": "音频操作失败（错误码 {detail}）"
   },
   "poetry": {
     "idleThemes": [

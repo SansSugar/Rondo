@@ -2,8 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import type { LyricLine, Track } from "../../types/library";
 import type { PlayerSnapshot } from "../../types/audio";
 import { usePlayerStore } from "../usePlayerStore";
+import { toast } from "../useToastStore";
 import { sortTracksForView } from "../../utils/trackSort";
-import { translate } from "../../i18n";
+import {
+  BUILTIN_QUEUE_CONTEXT,
+  normalizeQueueContextKey,
+  translateBackendMessage,
+} from "../../i18n";
 import {
   dedupeTracksById,
   getLatestPlayRequestId,
@@ -18,6 +23,9 @@ import {
 } from "./runtime";
 import type { LibrarySliceCreator, PlaybackSlice, SwitchDirection } from "./types";
 
+const MAX_AUTO_SKIP_FAILURES = 3;
+let consecutiveAutoPlayFailures = 0;
+
 export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get) => ({
   currentTrack: null,
   currentCoverUrl: null,
@@ -31,9 +39,14 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
     track: Track,
     newQueue?: Track[],
     contextName?: string,
-    direction: SwitchDirection = "direct"
+    direction: SwitchDirection = "direct",
+    options?: { isAutoTrigger?: boolean }
   ) => {
     const requestId = nextPlayRequestId();
+    const isAutoTrigger = Boolean(options?.isAutoTrigger);
+    if (!isAutoTrigger) {
+      consecutiveAutoPlayFailures = 0;
+    }
     setRemovedCurrentNextTrackId(null);
 
     try {
@@ -46,7 +59,9 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
         set({
           playbackQueue: nextPlayback,
           unshuffledQueue: deduped,
-          queueContextName: contextName || translate("library.categories.queue"),
+          queueContextName: contextName
+            ? normalizeQueueContextKey(contextName)
+            : BUILTIN_QUEUE_CONTEXT.queue,
         });
       } else if (get().playbackQueue.length === 0) {
         const orderedAll = sortTracksForView(get().tracks, get().librarySort.all, "all");
@@ -66,15 +81,15 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
           unshuffledQueue: fallbackBase,
           queueContextName:
             fallbackAll.length > 0
-              ? translate("library.categories.all")
-              : translate("library.categories.queue"),
+              ? BUILTIN_QUEUE_CONTEXT.all
+              : BUILTIN_QUEUE_CONTEXT.queue,
         });
       }
 
       persistQueueState(get().playbackQueue, get().unshuffledQueue, get().queueContextName);
 
       const expectedDurationMs = resolveTrackExpectedDurationMs(track);
-      usePlayerStore.getState().prepareTrackSwitch(expectedDurationMs);
+      usePlayerStore.getState().prepareTrackSwitch(expectedDurationMs, track.id);
 
       let nextCover: string | null = null;
       let nextLyrics: LyricLine[] = [];
@@ -110,9 +125,14 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
       });
 
       // 音频引擎切换与 UI 状态更新解耦并行，避免解码启动阻塞切歌动画
-      invoke<PlayerSnapshot>("play_library_track", { trackId: track.id })
+      invoke<PlayerSnapshot | null>("play_library_track", {
+        trackId: track.id,
+        requestSeq: requestId,
+      })
         .then((snapshot) => {
-          if (requestId !== getLatestPlayRequestId()) return;
+          if (!snapshot || requestId !== getLatestPlayRequestId()) return;
+          consecutiveAutoPlayFailures = 0;
+          usePlayerStore.getState().releaseTrackSwitchLock();
           usePlayerStore.getState().syncPlayerState({
             isPlaying: snapshot.is_playing,
             positionMs: snapshot.position_ms,
@@ -126,10 +146,42 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
         })
         .catch((err) => {
           console.error("Failed to play library track audio stream:", err);
+          if (requestId !== getLatestPlayRequestId()) return;
+
+          usePlayerStore.getState().releaseTrackSwitchLock();
+          usePlayerStore.getState().syncPlayerState({
+            isPlaying: false,
+            positionMs: 0,
+          });
+
+          const { playMode, playbackQueue, tracks } = get();
+          const effectiveQueue = playbackQueue.length > 0 ? playbackQueue : tracks;
+          const canAutoSkip =
+            isAutoTrigger &&
+            playMode !== "repeat-one" &&
+            playMode !== "single-stop" &&
+            effectiveQueue.length > 1 &&
+            consecutiveAutoPlayFailures < MAX_AUTO_SKIP_FAILURES;
+
+          if (canAutoSkip) {
+            consecutiveAutoPlayFailures += 1;
+            void get().playNextTrack(true);
+            return;
+          }
+
+          consecutiveAutoPlayFailures = 0;
+          const msg = translateBackendMessage(err, "errors.audioInitFailed");
+          if (msg) {
+            toast.error(msg);
+          }
         });
     } catch (err) {
       console.error("Failed to play library track:", err);
       set({ isLyricsLoading: false, isCoverLoading: false });
+      if (requestId === getLatestPlayRequestId()) {
+        usePlayerStore.getState().releaseTrackSwitchLock();
+        usePlayerStore.getState().syncPlayerState({ isPlaying: false, positionMs: 0 });
+      }
     }
   },
 
@@ -161,8 +213,9 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
     const { tracks, currentTrack, playMode, playbackQueue } = get();
     const effectiveQueue = playbackQueue.length > 0 ? playbackQueue : tracks;
     if (effectiveQueue.length === 0) return;
+    const playOpts = { isAutoTrigger };
     if (!currentTrack) {
-      await get().playTrack(effectiveQueue[0], undefined, undefined, "next");
+      await get().playTrack(effectiveQueue[0], undefined, undefined, "next", playOpts);
       return;
     }
 
@@ -172,7 +225,7 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
     }
 
     if (isAutoTrigger && playMode === "repeat-one") {
-      await get().playTrack(currentTrack, undefined, undefined, "next");
+      await get().playTrack(currentTrack, undefined, undefined, "next", playOpts);
       return;
     }
 
@@ -182,14 +235,14 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
       const fallbackIdx = effectiveQueue.findIndex((t) => t.id === removedNextId);
       if (fallbackIdx >= 0) {
         setRemovedCurrentNextTrackId(null);
-        await get().playTrack(effectiveQueue[fallbackIdx], undefined, undefined, "next");
+        await get().playTrack(effectiveQueue[fallbackIdx], undefined, undefined, "next", playOpts);
         return;
       }
     }
 
     if (playMode === "sequential") {
       if (idx >= 0 && idx + 1 < effectiveQueue.length) {
-        await get().playTrack(effectiveQueue[idx + 1], undefined, undefined, "next");
+        await get().playTrack(effectiveQueue[idx + 1], undefined, undefined, "next", playOpts);
       } else {
         await usePlayerStore.getState().stop();
       }
@@ -197,7 +250,7 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
     }
 
     const nextIdx = idx >= 0 ? (idx + 1) % effectiveQueue.length : 0;
-    await get().playTrack(effectiveQueue[nextIdx], undefined, undefined, "next");
+    await get().playTrack(effectiveQueue[nextIdx], undefined, undefined, "next", playOpts);
   },
 
   playPreviousTrack: async () => {
@@ -214,7 +267,7 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
     await get().playTrack(effectiveQueue[prevIdx], undefined, undefined, "prev");
   },
 
-  syncFromSnapshot: async () => {
+  syncFromSnapshot: async (options?: { skipCover?: boolean }) => {
     try {
       const snap = await invoke<PlayerSnapshot>("get_player_snapshot");
       usePlayerStore.getState().syncPlayerState({
@@ -238,6 +291,13 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
       const matched = get().tracks.find((t) => t.id === snap.track_id) ?? null;
       if (matched) {
         set({ currentTrack: matched });
+      }
+      if (options?.skipCover) {
+        const lyrics = await invoke<LyricLine[]>("get_track_lyrics", {
+          trackId: snap.track_id,
+        }).catch(() => [] as LyricLine[]);
+        set({ currentLyrics: lyrics || [] });
+        return;
       }
       const [lyrics, cover] = await Promise.all([
         invoke<LyricLine[]>("get_track_lyrics", { trackId: snap.track_id }).catch(

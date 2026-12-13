@@ -16,7 +16,12 @@ import {
 } from "../utils/colorExtractor";
 import { analyzeCoverCrop, getCachedCoverCrop } from "../utils/coverEdgeAnalyzer";
 import { applyDocumentTheme, resolveThemeMode } from "../utils/theme";
-import { translate } from "../i18n";
+import { warmupTurntableAssets } from "../utils/vinylTexture";
+import {
+  applyDocumentLocale,
+  normalizeQueueContextKey,
+  resolveLocaleCode,
+} from "../i18n";
 
 export interface StartupBootstrapPayload {
   config: AppConfig;
@@ -104,6 +109,8 @@ function hydrateStoresFromBootstrap(data: StartupBootstrapPayload): void {
   settingsStore.hydrateFromAppConfig(data.config);
   const resolvedTheme = resolveThemeMode(useSettingsStore.getState().themeMode);
   applyDocumentTheme(resolvedTheme);
+  warmupTurntableAssets(resolvedTheme);
+  applyDocumentLocale(resolveLocaleCode(data.config.settings?.language));
 
   if (data.lyricWindowState) {
     settingsStore.applyBackendLyricState({
@@ -131,8 +138,7 @@ function hydrateStoresFromBootstrap(data: StartupBootstrapPayload): void {
   });
 
   const restoredMode: PlayMode = data.config.playback?.playMode || "repeat-all";
-  const restoredContext =
-    data.config.playback?.queueContextName || translate("library.categories.all");
+  const restoredContext = normalizeQueueContextKey(data.config.playback?.queueContextName);
   const nextLyrics = Array.isArray(data.lyrics) ? data.lyrics : [];
 
   useLibraryStore.setState({

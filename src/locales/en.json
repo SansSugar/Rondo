@@ -516,7 +516,6 @@
     "updaterSizeLimit": "Update package exceeds safety size limit",
     "updaterEmptyFile": "Downloaded update package is empty",
     "updaterSizeMismatch": "Update package size mismatch",
-    "updaterInvalidZip": "Invalid portable update archive (not a ZIP file)",
     "updaterInvalidExe": "Invalid installer package (not a Windows executable)",
     "updaterShaMismatch": "SHA-256 verification failed; file may be corrupted",
     "updaterUnsupportedOs": "In-app updates are not supported on this OS",
@@ -553,7 +552,11 @@
     "libraryRevealNotInLibrary": "Only local library tracks can be shown in Explorer",
     "libraryFileMissing": "Audio file not found or has been removed",
     "libraryNoValidLyric": "No valid lyrics content found",
-    "libraryNoLocalLyricFile": "No local lyrics file found to update"
+    "libraryNoLocalLyricFile": "No local lyrics file found to update",
+    "audioInitFailed": "Failed to initialize audio engine",
+    "audioLoadFailed": "Unable to load audio file: {detail}",
+    "audioNotLoaded": "No audio is currently loaded",
+    "audioOpFailed": "Audio operation failed (code {detail})"
   },
   "poetry": {
     "idleThemes": [

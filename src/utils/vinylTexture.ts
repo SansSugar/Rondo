@@ -52,14 +52,15 @@ export const THEME_DECK_ASSETS: Readonly<Record<TurntableTheme, Readonly<ThemeDe
   },
 };
 
-const preloadedUrls = new Set<string>();
+// 保活预解码的 17 张静态唱机贴图对象，防止组件首帧挂载前被 GC 回收已解码位图
+const retainedAssetImages = new Map<string, HTMLImageElement>();
 
 function preloadImageUrl(url: string): void {
-  if (typeof Image === "undefined" || preloadedUrls.has(url)) return;
-  preloadedUrls.add(url);
+  if (typeof Image === "undefined" || retainedAssetImages.has(url)) return;
   const img = new Image();
   img.decoding = "async";
   img.src = url;
+  retainedAssetImages.set(url, img);
   if (typeof img.decode === "function") {
     void img.decode().catch(() => undefined);
   }

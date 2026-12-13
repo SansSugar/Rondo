@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCoverFingerprint, toCoverAnalysisUrl } from "./coverEdgeAnalyzer";
 import { analyzePaletteInWorker } from "./coverAnalyzerClient";
 import {
@@ -75,8 +76,23 @@ function loadPersistedPaletteCache(): Map<string, AmbientPalette> {
   return map;
 }
 
-const paletteCache = loadPersistedPaletteCache();
+let paletteCache: Map<string, AmbientPalette> | null = null;
 const inFlightPromises = new Map<string, Promise<AmbientPalette>>();
+
+function ensurePaletteCache(): Map<string, AmbientPalette> {
+  if (!paletteCache) {
+    paletteCache = loadPersistedPaletteCache();
+  }
+  return paletteCache;
+}
+
+function isMainWindowHost(): boolean {
+  try {
+    return getCurrentWindow().label === "main";
+  } catch {
+    return true;
+  }
+}
 
 let paletteSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let paletteSaveIdleId: number | null = null;
@@ -102,7 +118,7 @@ function flushPersistPaletteCache(): void {
   hasDirtyPaletteCache = false;
 
   try {
-    if (typeof localStorage !== "undefined") {
+    if (typeof localStorage !== "undefined" && paletteCache) {
       const obj: Record<string, AmbientPalette> = {};
       paletteCache.forEach((v, k) => {
         obj[k] = v;
@@ -115,6 +131,7 @@ function flushPersistPaletteCache(): void {
 }
 
 function schedulePersistPaletteCache(): void {
+  if (!isMainWindowHost()) return;
   hasDirtyPaletteCache = true;
   if (!palettePagehideRegistered && typeof window !== "undefined") {
     palettePagehideRegistered = true;
@@ -145,23 +162,25 @@ function schedulePersistPaletteCache(): void {
 }
 
 function getCachedPalette(key: string): AmbientPalette | undefined {
-  const hit = paletteCache.get(key);
+  const cache = ensurePaletteCache();
+  const hit = cache.get(key);
   if (!hit) return undefined;
-  paletteCache.delete(key);
-  paletteCache.set(key, hit);
+  cache.delete(key);
+  cache.set(key, hit);
   return hit;
 }
 
 function setCachedPalette(key: string, value: AmbientPalette): void {
-  if (paletteCache.has(key)) {
-    paletteCache.delete(key);
-  } else if (paletteCache.size >= MAX_PALETTE_CACHE_ENTRIES) {
-    const oldestKey = paletteCache.keys().next().value;
+  const cache = ensurePaletteCache();
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_PALETTE_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) {
-      paletteCache.delete(oldestKey);
+      cache.delete(oldestKey);
     }
   }
-  paletteCache.set(key, value);
+  cache.set(key, value);
   schedulePersistPaletteCache();
 }
 
@@ -176,12 +195,12 @@ export function getCachedPaletteSync(imageUrl: string | null | undefined): Ambie
 
 /** 仅用于测试或诊断获取当前缓存条目数 */
 export function getPaletteCacheSize(): number {
-  return paletteCache.size;
+  return ensurePaletteCache().size;
 }
 
 /** 清理内存与持久化调色板缓存 */
 export function clearPaletteCache(): void {
-  paletteCache.clear();
+  ensurePaletteCache().clear();
   hasDirtyPaletteCache = false;
   try {
     if (typeof localStorage !== "undefined") {
@@ -263,7 +282,7 @@ function extractPaletteOnMainThread(imageUrl: string): Promise<{ ok: boolean; pa
 }
 
 /**
- * 从图片 URL 异步萃取动态环境调色板（Worker 优先、主线程降级，含 128 条 64-bit 指纹 LRU 缓存与并发去重）。
+ * 从图片 URL 异步萃取动态环境调色板（Worker 优先、主线程降级，含 256 条 64-bit 指纹 LRU 缓存与并发去重）。
  * URL 为空、加载失败或超过 8000ms 超时时回退 `DEFAULT_AMBIENT_PALETTE` 且不写入缓存。
  */
 export async function extractPaletteFromImage(

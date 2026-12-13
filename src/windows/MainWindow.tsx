@@ -47,7 +47,12 @@ import {
   IDLE_THEME_INDEX_STORAGE_KEY,
   IDLE_THEME_STORAGE_KEY,
 } from "../utils/poetryQuotes";
-import { localizeTrackMetaField, translate, useSyncBackendLocale, useTranslation } from "../i18n";
+import {
+  BUILTIN_QUEUE_CONTEXT,
+  localizeTrackMetaField,
+  useSyncBackendLocale,
+  useTranslation,
+} from "../i18n";
 import {
   extractPaletteFromImage,
   getCachedPaletteSync,
@@ -569,6 +574,7 @@ export const MainWindow: React.FC = () => {
         // 首屏核心数据已由原子引导完成水合，立即接入 60fps 实时通道并后台异步补全曲库与播放队列
         void initStream({ skipInitialSnapshot: true });
 
+        const bootSwitchSeq = useLibraryStore.getState().switchSeq;
         const tracksPromise = fetchTracks();
         if (boot.launchTracks.length > 0) {
           await useLibraryStore
@@ -583,14 +589,18 @@ export const MainWindow: React.FC = () => {
           );
           const [queueIds] = await Promise.all([queueIdsPromise, tracksPromise]);
           if (!active) return;
-          await restoreSession(
-            {
-              ...boot.config.playback,
-              queueTrackIds: queueIds.queueTrackIds,
-              unshuffledQueueTrackIds: queueIds.unshuffledQueueTrackIds,
-            },
-            { skipSnapshotSync: true }
-          );
+          const libNow = useLibraryStore.getState();
+          // 若异步拉取曲库期间已发生用户主动切歌或外部文件抢占，则跳过旧会话覆盖
+          if (libNow.switchSeq === bootSwitchSeq && libNow.playbackQueue.length === 0) {
+            await restoreSession(
+              {
+                ...boot.config.playback,
+                queueTrackIds: queueIds.queueTrackIds,
+                unshuffledQueueTrackIds: queueIds.unshuffledQueueTrackIds,
+              },
+              { skipSnapshotSync: true }
+            );
+          }
         }
 
         if (active) {
@@ -622,6 +632,7 @@ export const MainWindow: React.FC = () => {
 
       const tracksPromise = fetchTracks();
 
+      const bootSwitchSeqFallback = useLibraryStore.getState().switchSeq;
       const [appConfig, launchTracks] = await Promise.all([
         appConfigPromise,
         launchTracksPromise,
@@ -634,7 +645,10 @@ export const MainWindow: React.FC = () => {
           .getState()
           .adoptExternalLaunchTracks(launchTracks, appConfig?.playback.playMode);
       } else if (appConfig) {
-        await restoreSession(appConfig.playback);
+        const libNow = useLibraryStore.getState();
+        if (libNow.switchSeq === bootSwitchSeqFallback && libNow.playbackQueue.length === 0) {
+          await restoreSession(appConfig.playback);
+        }
       }
 
       if (active) {
@@ -764,14 +778,15 @@ export const MainWindow: React.FC = () => {
       if (!Array.isArray(incoming) || incoming.length === 0) return;
       await useLibraryStore.getState().fetchTracks();
       if (!active) return;
-      await useLibraryStore
-        .getState()
-        .playTrack(
-          incoming[0],
-          incoming.length > 1 ? incoming : undefined,
-          incoming.length > 1 ? translate("library.categories.externalOpen") : undefined,
-          "direct"
-        );
+      const lib = useLibraryStore.getState();
+      if (incoming.length > 1) {
+        await lib.playTrack(incoming[0], incoming, BUILTIN_QUEUE_CONTEXT.external, "direct");
+      } else if (lib.playbackQueue.length > 0) {
+        lib.insertNextInQueue(incoming);
+        await lib.playTrack(incoming[0], undefined, undefined, "direct");
+      } else {
+        await lib.playTrack(incoming[0], incoming, BUILTIN_QUEUE_CONTEXT.external, "direct");
+      }
     }).then((fn) => {
       if (active) unlistenExternalTracks = fn;
       else fn();

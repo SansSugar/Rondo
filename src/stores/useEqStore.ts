@@ -88,9 +88,9 @@ interface EqState {
   hydrateFromConfig: (eq: EqConfig) => void;
   /** 设置单段增益（钳制在 [-12.0, +12.0] dB，保留 0.1 dB 精度）；若结果与某内置预设偏差均 < 0.05 dB 则自动切至该预设，否则归入 Custom */
   setBand: (index: number, gainDb: number) => Promise<void>;
-  /** 批量更新全部 10 段增益并逐段下发后端，同步更新预设匹配状态 */
+  /** 批量更新全部 10 段增益并单次下发后端生效与持久化，同步更新预设匹配状态 */
   setBandsBulk: (bands: number[]) => Promise<void>;
-  /** 切换均衡器预设；传入 `"Custom"` 时恢复 `customBands` 并逐段同步至后端 */
+  /** 切换均衡器预设；传入 `"Custom"` 时恢复 `customBands` 并单次同步至后端 */
   setPreset: (preset: EqPreset | "Custom") => Promise<void>;
   toggleEnabled: () => Promise<void>;
   togglePreamp: () => Promise<void>;
@@ -159,29 +159,30 @@ export const useEqStore = create<EqState>((set, get) => ({
       set({ bands: clamped, customBands: clamped, activePreset: "Custom" });
     }
 
-    for (let i = 0; i < clamped.length; i++) {
-      try {
-        await invoke("set_eq_band", { bandIdx: i, gainDb: clamped[i] });
-      } catch (err) {
-        console.error("Failed to set EQ band in bulk:", err);
-      }
+    if (eqPersistTimer !== null) {
+      clearTimeout(eqPersistTimer);
+      eqPersistTimer = null;
     }
-
-    scheduleEqPersist(buildEqPayload(get()), true);
+    try {
+      await invoke("update_eq_config", { eq: buildEqPayload(get()) });
+    } catch (err) {
+      console.error("Failed to update EQ bands in bulk:", err);
+    }
   },
 
   setPreset: async (preset: EqPreset | "Custom") => {
     if (preset === "Custom") {
       const custom = get().customBands;
       set({ bands: [...custom], activePreset: "Custom" });
-      for (let i = 0; i < custom.length; i++) {
-        try {
-          await invoke("set_eq_band", { bandIdx: i, gainDb: custom[i] });
-        } catch (err) {
-          console.error("Failed to restore custom EQ band:", err);
-        }
+      if (eqPersistTimer !== null) {
+        clearTimeout(eqPersistTimer);
+        eqPersistTimer = null;
       }
-      scheduleEqPersist(buildEqPayload(get()), true);
+      try {
+        await invoke("update_eq_config", { eq: buildEqPayload(get()) });
+      } catch (err) {
+        console.error("Failed to restore custom EQ config:", err);
+      }
       return;
     }
 

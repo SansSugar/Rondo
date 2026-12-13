@@ -112,14 +112,20 @@ export interface PlaybackSlice {
   switchSeq: number;
 
   /** 切换并播放曲目：传入 newQueue 时覆写当前播放队列，否则仅切换曲目并保留原队列 */
-  playTrack: (track: Track, newQueue?: Track[], contextName?: string, direction?: SwitchDirection) => Promise<void>;
+  playTrack: (
+    track: Track,
+    newQueue?: Track[],
+    contextName?: string,
+    direction?: SwitchDirection,
+    options?: { isAutoTrigger?: boolean }
+  ) => Promise<void>;
   /** 按当前 playMode 切换下一曲；isAutoTrigger 为 true 时遵循 single-stop 与 repeat-one 策略 */
   playNextTrack: (isAutoTrigger?: boolean) => Promise<void>;
   playPreviousTrack: () => Promise<void>;
   fetchCover: (trackId: number) => Promise<string | null>;
   fetchLyrics: (trackId: number) => Promise<void>;
   /** 从后端快照恢复播放进度、当前曲目、封面与歌词（用于窗口冷启动或重载恢复） */
-  syncFromSnapshot: () => Promise<void>;
+  syncFromSnapshot: (options?: { skipCover?: boolean }) => Promise<void>;
 }
 
 export type LibraryState = TracksSlice & PlaylistsSlice & QueueSlice & PlaybackSlice;

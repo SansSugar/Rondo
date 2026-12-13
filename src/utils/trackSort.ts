@@ -7,22 +7,34 @@ import {
   LibraryVisualSortRule,
 } from "../types/settings";
 
-import { getActiveLocaleBcp47, translate } from "../i18n";
+import {
+  getActiveLocaleBcp47,
+  getActiveLocaleCode,
+  localizeTrackMetaField,
+  translate,
+} from "../i18n";
 
 const collatorCache = new Map<string, Intl.Collator>();
-const trackSearchKeyCache = new WeakMap<Track, string>();
+const trackSearchKeyCache = new WeakMap<Track, { locale: string; key: string }>();
 const sortedViewCache = new WeakMap<readonly Track[], Map<string, Track[]>>();
 const MAX_SORT_CACHE_PER_ARRAY = 12;
 
-/** 懒建并缓存单曲的小写检索键，避免每次搜索过滤对万曲重复拼接与 .toLowerCase()。 */
+/** 懒建并缓存单曲按当前语言本地化后的小写检索键，避免每次搜索过滤对万曲重复拼接与 .toLowerCase()。 */
 export function matchesTrackSearch(track: Track, lowerQuery: string): boolean {
   if (!lowerQuery) return true;
-  let searchKey = trackSearchKeyCache.get(track);
-  if (searchKey === undefined) {
-    searchKey = `${track.title}\0${track.artist}\0${track.album}`.toLowerCase();
-    trackSearchKeyCache.set(track, searchKey);
+  const locale = getActiveLocaleCode();
+  let cached = trackSearchKeyCache.get(track);
+  if (!cached || cached.locale !== locale) {
+    const title = localizeTrackMetaField(track.title, "title", locale);
+    const artist = localizeTrackMetaField(track.artist, "artist", locale);
+    const album = localizeTrackMetaField(track.album, "album", locale);
+    cached = {
+      locale,
+      key: `${title}\0${artist}\0${album}`.toLowerCase(),
+    };
+    trackSearchKeyCache.set(track, cached);
   }
-  return searchKey.includes(lowerQuery);
+  return cached.key.includes(lowerQuery);
 }
 
 function getLocaleCollator(): Intl.Collator {
@@ -126,8 +138,16 @@ function compareNullableTrackNumberAsc(a: Track, b: Track): number {
   return (a.track_number as number) - (b.track_number as number);
 }
 
-function compareStableTail(a: Track, b: Track, collator: Intl.Collator): number {
-  const titleCmp = collator.compare(a.title, b.title);
+function compareStableTail(
+  a: Track,
+  b: Track,
+  collator: Intl.Collator,
+  locale: string
+): number {
+  const titleCmp = collator.compare(
+    localizeTrackMetaField(a.title, "title", locale),
+    localizeTrackMetaField(b.title, "title", locale)
+  );
   if (titleCmp !== 0) return titleCmp;
   return a.id - b.id;
 }
@@ -169,12 +189,16 @@ export function sortTracksByBaseOrder<T extends Track>(
 
   // track_number：有效正整数升序，缺失或 <= 0 统一置底；平局按专辑 -> 歌名 -> id 稳定排序
   const collator = getLocaleCollator();
+  const locale = getActiveLocaleCode();
   copy.sort((a, b) => {
     const trkCmp = compareNullableTrackNumberAsc(a, b);
     if (trkCmp !== 0) return trkCmp;
-    const albumCmp = collator.compare(a.album, b.album);
+    const albumCmp = collator.compare(
+      localizeTrackMetaField(a.album, "album", locale),
+      localizeTrackMetaField(b.album, "album", locale)
+    );
     if (albumCmp !== 0) return albumCmp;
-    return compareStableTail(a, b, collator);
+    return compareStableTail(a, b, collator, locale);
   });
   return copy;
 }
@@ -208,15 +232,26 @@ export function sortTracksForView<T extends Track>(
     result = tracks.slice();
     const dirFactor = visual.direction === "desc" ? -1 : 1;
     const collator = getLocaleCollator();
+    const locale = getActiveLocaleCode();
 
     result.sort((a, b) => {
       switch (visual.field) {
         case "title": {
-          const cmp = collator.compare(a.title, b.title) * dirFactor;
+          const cmp =
+            collator.compare(
+              localizeTrackMetaField(a.title, "title", locale),
+              localizeTrackMetaField(b.title, "title", locale)
+            ) * dirFactor;
           if (cmp !== 0) return cmp;
-          const artistCmp = collator.compare(a.artist, b.artist);
+          const artistCmp = collator.compare(
+            localizeTrackMetaField(a.artist, "artist", locale),
+            localizeTrackMetaField(b.artist, "artist", locale)
+          );
           if (artistCmp !== 0) return artistCmp;
-          const albumCmp = collator.compare(a.album, b.album);
+          const albumCmp = collator.compare(
+            localizeTrackMetaField(a.album, "album", locale),
+            localizeTrackMetaField(b.album, "album", locale)
+          );
           if (albumCmp !== 0) return albumCmp;
           const trkCmp = compareNullableTrackNumberAsc(a, b);
           if (trkCmp !== 0) return trkCmp;
@@ -224,27 +259,38 @@ export function sortTracksForView<T extends Track>(
         }
 
         case "album": {
-          const albumCmp = collator.compare(a.album, b.album) * dirFactor;
+          const albumCmp =
+            collator.compare(
+              localizeTrackMetaField(a.album, "album", locale),
+              localizeTrackMetaField(b.album, "album", locale)
+            ) * dirFactor;
           if (albumCmp !== 0) return albumCmp;
           const trkCmp = compareNullableTrackNumberAsc(a, b);
           if (trkCmp !== 0) return trkCmp;
-          return compareStableTail(a, b, collator);
+          return compareStableTail(a, b, collator, locale);
         }
 
         case "artist": {
-          const artistCmp = collator.compare(a.artist, b.artist) * dirFactor;
+          const artistCmp =
+            collator.compare(
+              localizeTrackMetaField(a.artist, "artist", locale),
+              localizeTrackMetaField(b.artist, "artist", locale)
+            ) * dirFactor;
           if (artistCmp !== 0) return artistCmp;
-          const albumCmp = collator.compare(a.album, b.album);
+          const albumCmp = collator.compare(
+            localizeTrackMetaField(a.album, "album", locale),
+            localizeTrackMetaField(b.album, "album", locale)
+          );
           if (albumCmp !== 0) return albumCmp;
           const trkCmp = compareNullableTrackNumberAsc(a, b);
           if (trkCmp !== 0) return trkCmp;
-          return compareStableTail(a, b, collator);
+          return compareStableTail(a, b, collator, locale);
         }
 
         case "duration": {
           const durCmp = (a.duration_ms - b.duration_ms) * dirFactor;
           if (durCmp !== 0) return durCmp;
-          return compareStableTail(a, b, collator);
+          return compareStableTail(a, b, collator, locale);
         }
 
         default:

@@ -7,6 +7,7 @@
  * - 主舞台 224x224 封套与在线候选预览保持原图展示，不接入本模块。
  */
 
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { analyzeCropInWorker } from "./coverAnalyzerClient";
 import {
   analyzeRgbaBorder,
@@ -120,27 +121,52 @@ function loadPersistedCache(): Map<string, CoverCropResult> {
   return map;
 }
 
-const edgeAnalysisCache = loadPersistedCache();
-const inFlightPromises = new Map<string, Promise<CoverCropResult | null>>();
+let edgeAnalysisCache: Map<string, CoverCropResult> | null = null;
+
+function ensureEdgeAnalysisCache(): Map<string, CoverCropResult> {
+  if (!edgeAnalysisCache) {
+    edgeAnalysisCache = loadPersistedCache();
+  }
+  return edgeAnalysisCache;
+}
+
+function isMainWindowHost(): boolean {
+  try {
+    return getCurrentWindow().label === "main";
+  } catch {
+    return true;
+  }
+}
+
+interface PendingAnalysisEntry {
+  priority: CropAnalysisPriority;
+  promise: Promise<CoverCropResult | null>;
+  waiters: number;
+  cancelQueued: (() => boolean) | null;
+}
+
+const inFlightEntries = new Map<string, PendingAnalysisEntry>();
 
 function getLruEntry(key: string): CoverCropResult | undefined {
-  const hit = edgeAnalysisCache.get(key);
+  const cache = ensureEdgeAnalysisCache();
+  const hit = cache.get(key);
   if (!hit) return undefined;
-  edgeAnalysisCache.delete(key);
-  edgeAnalysisCache.set(key, hit);
+  cache.delete(key);
+  cache.set(key, hit);
   return hit;
 }
 
 function setLruEntry(key: string, value: CoverCropResult): void {
-  if (edgeAnalysisCache.has(key)) {
-    edgeAnalysisCache.delete(key);
-  } else if (edgeAnalysisCache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = edgeAnalysisCache.keys().next().value;
+  const cache = ensureEdgeAnalysisCache();
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) {
-      edgeAnalysisCache.delete(oldestKey);
+      cache.delete(oldestKey);
     }
   }
-  edgeAnalysisCache.set(key, value);
+  cache.set(key, value);
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -167,7 +193,7 @@ function flushPersistCache(): void {
   hasDirtyCache = false;
 
   try {
-    if (typeof localStorage !== "undefined") {
+    if (typeof localStorage !== "undefined" && edgeAnalysisCache) {
       const obj: Record<string, CoverCropResult> = {};
       edgeAnalysisCache.forEach((v, k) => {
         obj[k] = v;
@@ -180,6 +206,7 @@ function flushPersistCache(): void {
 }
 
 function persistCache(): void {
+  if (!isMainWindowHost()) return;
   hasDirtyCache = true;
   if (!pagehideRegistered && typeof window !== "undefined") {
     pagehideRegistered = true;
@@ -224,40 +251,86 @@ function getAnalysisContext(): CanvasRenderingContext2D | null {
   return sharedCtx;
 }
 
-// 带优先级的并发解码队列（唱机高优先级插队，列表普通并发 <= 4）
+// 带优先级的并发解码队列（唱机高优先级 FIFO 插队，虚拟列表普通优先级 LIFO 优先服务当前视口且支持卸载取消，并发 <= 4）
+interface QueuedTaskItem {
+  cancelled: boolean;
+  started: boolean;
+  run: () => void;
+  cancel: () => void;
+}
+
 let activeWorkers = 0;
-const highPriorityQueue: Array<() => void> = [];
-const normalPriorityQueue: Array<() => void> = [];
+const highPriorityQueue: QueuedTaskItem[] = [];
+const normalPriorityQueue: QueuedTaskItem[] = [];
+
+function dequeueNextTask(): QueuedTaskItem | undefined {
+  while (highPriorityQueue.length > 0) {
+    const item = highPriorityQueue.shift()!;
+    if (!item.cancelled) return item;
+  }
+  while (normalPriorityQueue.length > 0) {
+    const item = normalPriorityQueue.pop()!;
+    if (!item.cancelled) return item;
+  }
+  return undefined;
+}
 
 function pumpQueue(): void {
   while (activeWorkers < MAX_CONCURRENT_ANALYSES) {
-    const next = highPriorityQueue.shift() ?? normalPriorityQueue.shift();
+    const next = dequeueNextTask();
     if (!next) break;
+    next.started = true;
     activeWorkers++;
-    next();
+    next.run();
   }
 }
 
 function scheduleAnalysisTask<T>(
   priority: CropAnalysisPriority,
-  task: () => Promise<T>
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const run = () => {
-      task()
-        .then(resolve, reject)
-        .finally(() => {
-          activeWorkers--;
-          pumpQueue();
-        });
+  task: () => Promise<T>,
+  onCancelValue: T
+): { promise: Promise<T>; cancelIfQueued: () => boolean } {
+  let itemRef: QueuedTaskItem | null = null;
+  const promise = new Promise<T>((resolve, reject) => {
+    const item: QueuedTaskItem = {
+      cancelled: false,
+      started: false,
+      run: () => {
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            activeWorkers--;
+            pumpQueue();
+          });
+      },
+      cancel: () => {
+        resolve(onCancelValue);
+      },
     };
+    itemRef = item;
     if (priority === "high") {
-      highPriorityQueue.push(run);
+      highPriorityQueue.push(item);
     } else {
-      normalPriorityQueue.push(run);
+      normalPriorityQueue.push(item);
     }
     pumpQueue();
   });
+
+  const cancelIfQueued = (): boolean => {
+    if (!itemRef || itemRef.started || itemRef.cancelled) {
+      return false;
+    }
+    itemRef.cancelled = true;
+    const queue = priority === "high" ? highPriorityQueue : normalPriorityQueue;
+    const idx = queue.indexOf(itemRef);
+    if (idx >= 0) {
+      queue.splice(idx, 1);
+    }
+    itemRef.cancel();
+    return true;
+  };
+
+  return { promise, cancelIfQueued };
 }
 
 function analyzeCoverOnMainThread(coverUrl: string): Promise<CoverCropResult | null> {
@@ -326,41 +399,109 @@ function analyzeCoverOnMainThread(coverUrl: string): Promise<CoverCropResult | n
 // 失败或超时返回 null 以跳过持久化缓存，避免瞬时加载失败污染缓存
 async function runEdgeAnalysis(
   coverUrl: string,
-  priority: CropAnalysisPriority
+  priority: CropAnalysisPriority,
+  signal?: AbortSignal
 ): Promise<CoverCropResult | null> {
+  if (signal?.aborted) return null;
   const key = getCoverFingerprint(coverUrl);
   const cached = getLruEntry(key);
   if (cached) return cached;
 
-  const inFlight = inFlightPromises.get(key);
-  if (inFlight) return inFlight;
+  let entry = inFlightEntries.get(key);
+  if (!entry) {
+    const analysisUrl = toCoverAnalysisUrl(coverUrl);
+    const scheduled = scheduleAnalysisTask<CoverCropResult | null>(
+      priority,
+      async () => {
+        // 排队等待期间可能已被前置任务写缓存
+        const hitAfterWait = getLruEntry(key);
+        if (hitAfterWait) return hitAfterWait;
 
-  const analysisUrl = toCoverAnalysisUrl(coverUrl);
-  const promise = scheduleAnalysisTask(priority, async () => {
-    // 排队等待期间可能已被前置任务写缓存
-    const hitAfterWait = getLruEntry(key);
-    if (hitAfterWait) return hitAfterWait;
+        const workerCrop = await analyzeCropInWorker(analysisUrl);
+        if (workerCrop) {
+          return workerCrop;
+        }
 
-    const workerCrop = await analyzeCropInWorker(analysisUrl);
-    if (workerCrop) {
-      return workerCrop;
+        return analyzeCoverOnMainThread(analysisUrl);
+      },
+      null
+    );
+
+    const promise = scheduled.promise
+      .then((result) => {
+        if (result) {
+          setLruEntry(key, result);
+          persistCache();
+        }
+        return result;
+      })
+      .finally(() => {
+        if (inFlightEntries.get(key)?.promise === promise) {
+          inFlightEntries.delete(key);
+        }
+      });
+
+    entry = {
+      priority,
+      promise,
+      waiters: 0,
+      cancelQueued: scheduled.cancelIfQueued,
+    };
+    inFlightEntries.set(key, entry);
+  }
+
+  entry.waiters += 1;
+  const activeEntry = entry;
+
+  if (!signal) {
+    try {
+      return await activeEntry.promise;
+    } finally {
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    }
+  }
+
+  return new Promise<CoverCropResult | null>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      if (activeEntry.waiters === 0 && activeEntry.cancelQueued?.()) {
+        if (inFlightEntries.get(key) === activeEntry) {
+          inFlightEntries.delete(key);
+        }
+      }
+      resolve(null);
+    };
+
+    if (signal.aborted) {
+      onAbort();
+      return;
     }
 
-    return analyzeCoverOnMainThread(analysisUrl);
-  })
-    .then((result) => {
-      if (result) {
-        setLruEntry(key, result);
-        persistCache();
+    signal.addEventListener("abort", onAbort, { once: true });
+    activeEntry.promise.then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+        resolve(res);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+        resolve(null);
       }
-      return result;
-    })
-    .finally(() => {
-      inFlightPromises.delete(key);
-    });
-
-  inFlightPromises.set(key, promise);
-  return promise;
+    );
+  });
 }
 
 function applyDefaultScale(result: CoverCropResult, defaultScale: number): CoverCropResult {
@@ -405,15 +546,16 @@ export function getCachedCoverCrop(
 }
 
 /**
- * 异步分析封面四周或对边白边并返回居中裁切参数；URL 为空或加载失败时返回默认无裁切结果。
+ * 异步分析封面四周或对边白边并返回居中裁切参数；URL 为空、加载失败或取消时返回默认无裁切结果。
  */
 export async function analyzeCoverCrop(
   coverUrl: string | null | undefined,
   defaultScale: number = 1.0,
-  priority: CropAnalysisPriority = "normal"
+  priority: CropAnalysisPriority = "normal",
+  signal?: AbortSignal
 ): Promise<CoverCropResult> {
-  if (!coverUrl) return createDefaultCropResult(defaultScale);
-  const result = await runEdgeAnalysis(coverUrl, priority);
+  if (!coverUrl || signal?.aborted) return createDefaultCropResult(defaultScale);
+  const result = await runEdgeAnalysis(coverUrl, priority, signal);
   if (!result) return createDefaultCropResult(defaultScale);
   return applyDefaultScale(result, defaultScale);
 }

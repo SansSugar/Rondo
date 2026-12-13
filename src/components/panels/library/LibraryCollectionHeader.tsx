@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "../../../stores/useToastStore";
 import { Track } from "../../../types/library";
 import { PlayMode } from "../../../types/settings";
-import { useTranslation } from "../../../i18n";
+import { BUILTIN_QUEUE_CONTEXT, useTranslation } from "../../../i18n";
 import { ScrollFadeText } from "../../common/ScrollFadeText";
 import { FeatheredSweepText } from "../../common/FeatheredSweepText";
 import { PlaylistCollageCover } from "./PlaylistCollageCover";
@@ -181,19 +181,19 @@ export const LibraryCollectionHeader: React.FC<LibraryCollectionHeaderProps> = (
                       const targetTracks =
                         activeCategory === visualCategory ? sortedSourceTracks : tracks;
                       if (targetTracks.length > 0) {
-                        onPlayTrack(targetTracks[0], targetTracks, t("library.categories.all"));
+                        onPlayTrack(targetTracks[0], targetTracks, BUILTIN_QUEUE_CONTEXT.all);
                       }
                     } else if (kind === "favorites") {
                       const targetTracks =
                         activeCategory === visualCategory ? sortedSourceTracks : favoriteTracks;
                       if (targetTracks.length > 0) {
-                        onPlayTrack(targetTracks[0], targetTracks, t("library.categories.favorites"));
+                        onPlayTrack(targetTracks[0], targetTracks, BUILTIN_QUEUE_CONTEXT.favorites);
                       }
                     } else if (kind === "recent") {
                       const targetTracks =
                         activeCategory === visualCategory ? sortedSourceTracks : recentTracks;
                       if (targetTracks.length > 0) {
-                        onPlayTrack(targetTracks[0], targetTracks, t("library.categories.recent"));
+                        onPlayTrack(targetTracks[0], targetTracks, BUILTIN_QUEUE_CONTEXT.recent);
                       }
                     } else if (actionPlaylist) {
                       onPlayPlaylist(actionPlaylist.id, 0, false);
@@ -245,10 +245,10 @@ export const LibraryCollectionHeader: React.FC<LibraryCollectionHeaderProps> = (
                           : 0;
                       const ctxName =
                         kind === "all"
-                          ? t("library.categories.all")
+                          ? BUILTIN_QUEUE_CONTEXT.all
                           : kind === "favorites"
-                          ? t("library.categories.favorites")
-                          : t("library.categories.recent");
+                          ? BUILTIN_QUEUE_CONTEXT.favorites
+                          : BUILTIN_QUEUE_CONTEXT.recent;
                       onSetPlayMode("shuffle");
                       onPlayTrack(targetTracks[randIdx], targetTracks, ctxName);
                     } else if (actionPlaylist) {

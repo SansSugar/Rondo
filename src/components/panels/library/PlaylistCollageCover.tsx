@@ -173,12 +173,13 @@ export const PlaylistCollageCover: React.FC<{
     }
 
     let isMounted = true;
+    const controller = new AbortController();
     const targetSignature = tracksSignature;
 
     const loadCovers = async () => {
       const found: string[] = [];
       for (const t of tracks) {
-        if (found.length >= 4) break;
+        if (!isMounted || found.length >= 4) break;
         let c = resolveCachedTrackCover(t.id, currentTrackId, currentCoverUrl);
         if (c === undefined) {
           c = await fetchAndCacheTrackCover(t.id);
@@ -200,7 +201,9 @@ export const PlaylistCollageCover: React.FC<{
       const resolvedCrops = await Promise.all(
         targets.map((c) => {
           const cached = getCachedCoverCrop(c, 1.0);
-          return cached !== null ? Promise.resolve(cached) : analyzeCoverCrop(c, 1.0, "normal");
+          return cached !== null
+            ? Promise.resolve(cached)
+            : analyzeCoverCrop(c, 1.0, "normal", controller.signal);
         })
       );
       if (isMounted) {
@@ -216,6 +219,7 @@ export const PlaylistCollageCover: React.FC<{
 
     return () => {
       isMounted = false;
+      controller.abort();
     };
   }, [tracks, tracksSignature, initial.isComplete, currentTrackId, currentCoverUrl]);
 

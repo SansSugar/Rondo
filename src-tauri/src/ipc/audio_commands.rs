@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ pub struct AppAudioState {
     pub pending_launch_tracks: Arc<Mutex<Vec<Track>>>,
     pub prewarmed_media: Arc<Mutex<Option<PrewarmedTrackMedia>>>,
     pub frontend_ready: Arc<AtomicBool>,
+    pub play_request_seq: Arc<AtomicU64>,
     pub app_paths: AppPaths,
 }
 

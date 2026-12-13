@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "../../../stores/useToastStore";
 import { Track, Playlist } from "../../../types/library";
 import { SwitchDirection } from "../../../stores/library/types";
-import { localizeTrackMetaField, useTranslation } from "../../../i18n";
+import { BUILTIN_QUEUE_CONTEXT, localizeTrackMetaField, useTranslation } from "../../../i18n";
 import { ContextMenuItem } from "../../common/QuartzContextMenu";
 
 export interface UseLibraryContextMenusParams {
@@ -297,7 +297,7 @@ export function useLibraryContextMenus({
         ),
         onClick: () => {
           if (recentTracks.length > 0) {
-            playTrack(recentTracks[0], recentTracks, t("library.categories.recent"));
+            playTrack(recentTracks[0], recentTracks, BUILTIN_QUEUE_CONTEXT.recent);
           }
         },
       },

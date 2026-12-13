@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub(crate) fn default_queue_context_name() -> String {
-    "全部歌曲".to_string()
+    "__builtin:all".to_string()
 }
 
 fn default_play_mode() -> String {

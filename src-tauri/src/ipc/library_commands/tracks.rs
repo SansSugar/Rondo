@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use tauri::{Emitter, State};
 
 use crate::audio::{AudioEngine, ReplayGainInfo};
@@ -137,28 +138,58 @@ pub fn load_library_track_into_engine(
 }
 
 /// 加载并播放曲库曲目（CUE 分轨自动配置起止边界并定位），成功后更新会话断点并广播 `player://track-changed` 事件。
+/// 若在并发切歌期间被更新的请求序号超越，则返回 `Ok(None)` 并跳过引擎覆盖。
 #[tauri::command]
 pub async fn play_library_track(
     track_id: i64,
+    request_seq: Option<u64>,
     app: tauri::AppHandle,
     state: State<'_, AppAudioState>,
-) -> Result<PlayerSnapshot, String> {
+) -> Result<Option<PlayerSnapshot>, String> {
     let db = state.db.clone();
     let engine = state.engine.clone();
     let config_mgr = state.config_mgr.clone();
     let win_integration = state.win_integration.clone();
     let stream_mgr = state.stream_mgr.clone();
+    let play_request_seq = state.play_request_seq.clone();
+
+    let my_seq = match request_seq {
+        Some(seq) if seq > 0 => {
+            let prev = play_request_seq.fetch_max(seq, Ordering::AcqRel);
+            if prev > seq {
+                return Ok(None);
+            }
+            seq
+        }
+        _ => play_request_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1),
+    };
 
     tauri::async_runtime::spawn_blocking(move || {
+        if play_request_seq.load(Ordering::Acquire) > my_seq {
+            return Ok(None);
+        }
+
         let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
         let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
+
+        if play_request_seq.load(Ordering::Acquire) > my_seq {
+            return Ok(None);
+        }
+
         let replay_gain = crate::library::metadata::read_replay_gain_info(Path::new(&track.file_path));
 
         let snapshot = {
             let mut eng = engine.lock();
+            if play_request_seq.load(Ordering::Acquire) > my_seq {
+                return Ok(None);
+            }
             load_library_track_into_engine(&mut eng, &track, replay_gain, None, true)?
         };
         stream_mgr.wake();
+
+        if play_request_seq.load(Ordering::Acquire) > my_seq {
+            return Ok(None);
+        }
 
         config_mgr.update_fast(|cfg| {
             let mut changed = false;
@@ -190,7 +221,7 @@ pub async fn play_library_track(
 
         let _ = app.emit("player://track-changed", &track);
 
-        Ok(snapshot)
+        Ok(Some(snapshot))
     })
     .await
     .map_err(|e| format!("播放曲库曲目任务调度失败: {e}"))?

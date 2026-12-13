@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 use parking_lot::Mutex;
 use tauri::Manager;
@@ -279,6 +279,7 @@ pub fn run() {
                 pending_launch_tracks,
                 prewarmed_media,
                 frontend_ready,
+                play_request_seq: Arc::new(AtomicU64::new(0)),
                 app_paths: app_paths.clone(),
             };
 

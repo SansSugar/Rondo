@@ -33,7 +33,11 @@ interface PlayerState {
   /** 初始化 60fps 实时推流通道并按需并发拉取一次状态快照；重复调用直接跳过 */
   initStream: (options?: { skipInitialSnapshot?: boolean }) => Promise<void>;
   /** 在切歌前重置进度并开启 300ms 过渡锁，屏蔽旧音频流残留帧 */
-  prepareTrackSwitch: (expectedDurationMs: number) => void;
+  prepareTrackSwitch: (expectedDurationMs: number, expectedTrackId?: number) => void;
+  /** 在切歌完成或失败回滚时立即解除过渡锁，避免丢弃引擎停机/新曲首帧 */
+  releaseTrackSwitchLock: () => void;
+  /** 标记进入新一轮播放会话（无缝切歌/手动切歌/定位），重置播毕去重键 */
+  markTrackSessionChanged: () => void;
   togglePlay: () => Promise<void>;
   stop: () => Promise<void>;
   /** 跳转播放位置（ms），乐观更新前端状态并触发 250ms 残留帧防抖 */
@@ -63,13 +67,23 @@ function isAbRepeatStateEqual(a: AbRepeatState, b: AbRepeatState): boolean {
 }
 
 // 模块级状态，避免组件重渲染重置切歌与 Seek 防抖计时
-let globalLastTrackEndedTime = 0;
 let isSwitchingTrack = false;
+let switchLockTimer: ReturnType<typeof setTimeout> | null = null;
+let switchingExpectedTrackId: number | null = null;
+let trackSessionSeq = 0;
+let lastEndedSessionKey: string | null = null;
 let lastSeekTimestamp = 0;
 let lastSeekTargetMs = 0;
 let lastVolumeActionTimestamp = 0;
 let lastMuteActionTimestamp = 0;
 let lastPlayStateActionTimestamp = 0;
+
+function clearSwitchLockTimer(): void {
+  if (switchLockTimer !== null) {
+    clearTimeout(switchLockTimer);
+    switchLockTimer = null;
+  }
+}
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   isPlaying: false,
@@ -99,8 +113,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set(patch);
   },
 
-  prepareTrackSwitch: (expectedDurationMs: number) => {
+  prepareTrackSwitch: (expectedDurationMs: number, expectedTrackId?: number) => {
+    clearSwitchLockTimer();
     isSwitchingTrack = true;
+    switchingExpectedTrackId = expectedTrackId ?? null;
+    trackSessionSeq += 1;
+    lastEndedSessionKey = null;
     lastSeekTimestamp = 0;
     lastSeekTargetMs = 0;
     lastPlayStateActionTimestamp = 0;
@@ -115,10 +133,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       durationMs: expectedDurationMs,
       isPlaying: true,
     });
-    // 300ms 切歌过渡锁，防止切歌瞬间旧音频流的残留帧反弹冲刷新状态
-    setTimeout(() => {
+    // 300ms 切歌过渡兜底锁，防止切歌瞬间旧音频流的残留帧反弹冲刷新状态
+    switchLockTimer = setTimeout(() => {
+      switchLockTimer = null;
       isSwitchingTrack = false;
+      switchingExpectedTrackId = null;
     }, 300);
+  },
+
+  releaseTrackSwitchLock: () => {
+    clearSwitchLockTimer();
+    isSwitchingTrack = false;
+    switchingExpectedTrackId = null;
+  },
+
+  markTrackSessionChanged: () => {
+    trackSessionSeq += 1;
+    lastEndedSessionKey = null;
   },
 
   initStream: async (options?: { skipInitialSnapshot?: boolean }) => {
@@ -153,7 +184,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const channel = new Channel<RealtimeFrame>();
       channel.onmessage = (frame: RealtimeFrame) => {
         if (isSwitchingTrack) {
-          return;
+          if (
+            switchingExpectedTrackId !== null &&
+            frame.track_id === switchingExpectedTrackId
+          ) {
+            clearSwitchLockTimer();
+            isSwitchingTrack = false;
+            switchingExpectedTrackId = null;
+          } else {
+            return;
+          }
         }
 
         // Seek 后 250ms 内屏蔽与目标偏差 > 800ms 的残留旧帧，避免进度条与歌词回弹
@@ -216,18 +256,22 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           set(patch);
         }
 
-        // 曲目自然结束判定：优先采用底层 is_ended，兜底检查 position_ms >= duration_ms，并以 1500ms 节流防重复触发
+        // 曲目自然结束判定：优先采用底层 is_ended，兜底检查 position_ms >= duration_ms；按播放会话序号与曲目 ID 精确去重，不误杀短音轨
         const isEnded =
           Boolean(frame.is_ended) ||
           (frame.duration_ms > 0 && frame.position_ms >= frame.duration_ms);
 
-        const now = Date.now();
-        if (isEnded && now - globalLastTrackEndedTime > 1500) {
-          globalLastTrackEndedTime = now;
-          const onEnded = get().onTrackEnded;
-          if (onEnded) {
-            onEnded();
+        if (isEnded) {
+          const endedKey = `${trackSessionSeq}:${frame.track_id ?? "none"}`;
+          if (lastEndedSessionKey !== endedKey) {
+            lastEndedSessionKey = endedKey;
+            const onEnded = get().onTrackEnded;
+            if (onEnded) {
+              onEnded();
+            }
           }
+        } else if (lastEndedSessionKey !== null) {
+          lastEndedSessionKey = null;
         }
       };
 
@@ -260,6 +304,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   stop: async () => {
+    clearSwitchLockTimer();
+    isSwitchingTrack = false;
+    switchingExpectedTrackId = null;
+    trackSessionSeq += 1;
+    lastEndedSessionKey = null;
     try {
       await invoke("stop_track");
       realtimeBus.syncDiscrete({
@@ -276,6 +325,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   seek: async (positionMs: number) => {
     lastSeekTimestamp = performance.now();
     lastSeekTargetMs = positionMs;
+    trackSessionSeq += 1;
+    lastEndedSessionKey = null;
     // 乐观更新进度，消除 IPC 往返导致的 UI 滞后
     realtimeBus.syncDiscrete({ positionMs });
     set({ positionMs });

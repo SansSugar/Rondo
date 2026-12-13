@@ -175,6 +175,7 @@ impl LyricWindowManager {
             next_state = rt.state.clone();
         }
 
+        self.persist_lyric_preferences();
         self.emit_state_if_needed(app);
         self.request_ui_apply(app);
         self.wake_monitor();

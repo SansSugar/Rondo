@@ -410,10 +410,19 @@ export function translateBackendMessage(
 }
 
 const BUILTIN_TRACK_META_SENTINELS = {
-  title: new Set(["未知歌曲", "Unknown Track"]),
-  artist: new Set(["未知艺术家", "Unknown Artist"]),
-  album: new Set(["未知专辑", "Unknown Album"]),
+  title: new Set(["未知歌曲", "Unknown Track", "未知", "Unknown"]),
+  artist: new Set(["未知艺术家", "Unknown Artist", "未知", "Unknown"]),
+  album: new Set(["未知专辑", "Unknown Album", "未知", "Unknown"]),
 } as const;
+
+/** 判断曲目元数据字段是否为空或属于内置缺省占位哨兵词。 */
+export function isTrackMetaUnknownSentinel(
+  value: string | null | undefined,
+  field: "title" | "artist" | "album"
+): boolean {
+  const trimmed = (value ?? "").trim();
+  return !trimmed || BUILTIN_TRACK_META_SENTINELS[field].has(trimmed);
+}
 
 /** 将音频标签缺失时后端写入数据库的内置占位符映射为当前语言文本。 */
 export function localizeTrackMetaField(
@@ -421,8 +430,7 @@ export function localizeTrackMetaField(
   field: "title" | "artist" | "album",
   localeOverride?: string
 ): string {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed || BUILTIN_TRACK_META_SENTINELS[field].has(trimmed)) {
+  if (isTrackMetaUnknownSentinel(value, field)) {
     const key: TranslationKey =
       field === "title"
         ? "common.unknownTrack"
@@ -432,6 +440,71 @@ export function localizeTrackMetaField(
     return translate(key, undefined, localeOverride);
   }
   return value ?? "";
+}
+
+export const BUILTIN_QUEUE_CONTEXT = {
+  all: "__builtin:all",
+  favorites: "__builtin:favorites",
+  queue: "__builtin:queue",
+  recent: "__builtin:recent",
+  external: "__builtin:external",
+  customPlaylist: "__builtin:customPlaylist",
+} as const;
+
+const QUEUE_CONTEXT_KEY_TO_I18N: Record<string, TranslationKey> = {
+  [BUILTIN_QUEUE_CONTEXT.all]: "library.categories.all",
+  [BUILTIN_QUEUE_CONTEXT.favorites]: "library.categories.favorites",
+  [BUILTIN_QUEUE_CONTEXT.queue]: "library.categories.queue",
+  [BUILTIN_QUEUE_CONTEXT.recent]: "library.categories.recent",
+  [BUILTIN_QUEUE_CONTEXT.external]: "library.categories.externalOpen",
+  [BUILTIN_QUEUE_CONTEXT.customPlaylist]: "library.categories.customPlaylist",
+  "全部歌曲": "library.categories.all",
+  "All Tracks": "library.categories.all",
+  "我的收藏": "library.categories.favorites",
+  "Favorites": "library.categories.favorites",
+  "播放列表": "library.categories.queue",
+  "Playback Queue": "library.categories.queue",
+  "最近播放": "library.categories.recent",
+  "Recently Played": "library.categories.recent",
+  "外部打开": "library.categories.externalOpen",
+  "External": "library.categories.externalOpen",
+  "自建歌单": "library.categories.customPlaylist",
+  "Playlist": "library.categories.customPlaylist",
+};
+
+const LEGACY_QUEUE_CONTEXT_TO_BUILTIN: Record<string, string> = {
+  "全部歌曲": BUILTIN_QUEUE_CONTEXT.all,
+  "All Tracks": BUILTIN_QUEUE_CONTEXT.all,
+  "我的收藏": BUILTIN_QUEUE_CONTEXT.favorites,
+  "Favorites": BUILTIN_QUEUE_CONTEXT.favorites,
+  "播放列表": BUILTIN_QUEUE_CONTEXT.queue,
+  "Playback Queue": BUILTIN_QUEUE_CONTEXT.queue,
+  "最近播放": BUILTIN_QUEUE_CONTEXT.recent,
+  "Recently Played": BUILTIN_QUEUE_CONTEXT.recent,
+  "外部打开": BUILTIN_QUEUE_CONTEXT.external,
+  "External": BUILTIN_QUEUE_CONTEXT.external,
+  "自建歌单": BUILTIN_QUEUE_CONTEXT.customPlaylist,
+  "Playlist": BUILTIN_QUEUE_CONTEXT.customPlaylist,
+};
+
+/** 将内置播放队列上下文（含历史已落盘的中英文字面量）归一化为与语言无关的语义键；自建歌单名保持原样。 */
+export function normalizeQueueContextKey(raw: string | null | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return BUILTIN_QUEUE_CONTEXT.all;
+  return LEGACY_QUEUE_CONTEXT_TO_BUILTIN[trimmed] ?? trimmed;
+}
+
+/** 将持久化的队列上下文键或历史字面量渲染为当前界面语言文本。 */
+export function localizeQueueContextName(
+  raw: string | null | undefined,
+  localeOverride?: string
+): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    return translate("library.categories.all", undefined, localeOverride);
+  }
+  const key = QUEUE_CONTEXT_KEY_TO_I18N[trimmed];
+  return key ? translate(key, undefined, localeOverride) : trimmed;
 }
 
 /** 同步文档根节点 lang 属性。 */

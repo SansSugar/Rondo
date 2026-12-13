@@ -41,15 +41,15 @@ pub fn format_i18n(key: &str) -> String {
     format!("i18n:{key}")
 }
 
-/// 对结构化错误参数进行轻量 URL 编码，确保 `|`、`&`、`=` 与换行不破坏前端解析。
+/// 对结构化错误参数进行轻量 URL 编码，确保 `|`、`&`、`=` 与换行不破坏前端解析，同时保留非 ASCII Unicode 字符完整无损。
 fn encode_param_value(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        match byte {
-            b'%' | b'&' | b'=' | b'|' | b'#' | b'?' | b'\r' | b'\n' => {
-                out.push_str(&format!("%{byte:02X}"));
+    for ch in raw.chars() {
+        match ch {
+            '%' | '&' | '=' | '|' | '#' | '?' | '\r' | '\n' => {
+                out.push_str(&format!("%{:02X}", ch as u8));
             }
-            _ => out.push(byte as char),
+            _ => out.push(ch),
         }
     }
     out
@@ -203,5 +203,42 @@ impl LocaleTextsState {
             .trim()
             .to_ascii_lowercase()
             .starts_with("zh")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_param_value_preserves_utf8_and_escapes_delimiters() {
+        let raw = "由于目标计算机积极拒绝，无法连接 | a=1&b=2?c#d%50\r\n";
+        let encoded = encode_param_value(raw);
+        assert!(encoded.starts_with("由于目标计算机积极拒绝，无法连接 "));
+        assert!(encoded.contains("%7C"));
+        assert!(encoded.contains("%3D"));
+        assert!(encoded.contains("%26"));
+        assert!(encoded.contains("%3F"));
+        assert!(encoded.contains("%23"));
+        assert!(encoded.contains("%2550"));
+        assert!(encoded.ends_with("%0D%0A"));
+        assert!(!encoded.contains('|'));
+        assert!(!encoded.contains('&'));
+        assert!(!encoded.contains('='));
+        assert!(!encoded.contains('\r'));
+        assert!(!encoded.contains('\n'));
+    }
+
+    #[test]
+    fn format_i18n_param_keeps_multibyte_chinese_intact() {
+        let msg = format_i18n_param(
+            "audioLoadFailed",
+            "detail",
+            "C:\\音乐\\测试曲目 (code -10)",
+        );
+        assert_eq!(
+            msg,
+            "i18n:audioLoadFailed|detail=C:\\音乐\\测试曲目 (code -10)"
+        );
     }
 }

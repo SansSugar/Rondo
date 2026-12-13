@@ -12,10 +12,7 @@ import {
   LyricPlaybackStatePayload,
   LyricWindowState,
 } from "../types/lyric";
-import {
-  DEFAULT_AMBIENT_PALETTE,
-  extractPaletteFromImage,
-} from "../utils/colorExtractor";
+import { DEFAULT_AMBIENT_PALETTE } from "../utils/colorPaletteCore";
 import {
   ActiveLyricDisplay,
   applyFeatheredMaskProgress,
@@ -31,7 +28,7 @@ import {
 } from "../utils/lyricWrap";
 import { getStoredIdlePoeticTheme, IdlePoeticTheme } from "../utils/poetryQuotes";
 import { localizeTrackMetaField, useTranslation } from "../i18n";
-import { LyricLine } from "../types/library";
+import { LyricLine, Track } from "../types/library";
 
 interface ResolvedRenderDisplay {
   base: ActiveLyricDisplay;
@@ -95,9 +92,10 @@ function computeRenderDisplay(
   durationMs: number,
   isTaskbarMode: boolean,
   maxTextWidth: number,
-  fontOpt: string | LyricMeasureOptions
+  fontOpt: string | LyricMeasureOptions,
+  currentTrack: Track | null = null
 ): ResolvedRenderDisplay {
-  const base = resolveActiveLyricDisplay(lyrics, posMs, durationMs);
+  const base = resolveActiveLyricDisplay(lyrics, posMs, durationMs, currentTrack);
   if (base.mode !== "line" || !base.currentLine) {
     return {
       base,
@@ -278,7 +276,6 @@ export const DesktopLyricWindow: React.FC = () => {
 
   const currentTrack = useLibraryStore((s) => s.currentTrack);
   const currentLyrics = useLibraryStore((s) => s.currentLyrics);
-  const currentCoverUrl = useLibraryStore((s) => s.currentCoverUrl);
   const syncFromSnapshot = useLibraryStore((s) => s.syncFromSnapshot);
 
   const taskbarLyricFontSize = useSettingsStore((s) => s.taskbarLyricFontSize);
@@ -364,7 +361,8 @@ export const DesktopLyricWindow: React.FC = () => {
       durationMs,
       isTaskbar,
       initialMaxTextSpan,
-      taskbarMeasureFont
+      taskbarMeasureFont,
+      currentTrack
     )
   );
   const [overflowPx, setOverflowPx] = useState<number>(0);
@@ -589,7 +587,7 @@ export const DesktopLyricWindow: React.FC = () => {
     let active = true;
 
     initStream();
-    syncFromSnapshot();
+    syncFromSnapshot({ skipCover: true });
     emit("lyric://request-idle-theme").catch(() => {});
     emit("lyric://request-playback-state").catch(() => {});
 
@@ -671,28 +669,13 @@ export const DesktopLyricWindow: React.FC = () => {
     };
   }, [initStream, syncFromSnapshot, applyBackendLyricState]);
 
-  // 窗口重新可见时同步一次快照，避免隐藏期间漏掉曲目与歌词变化
+  // 窗口重新可见时同步一次快照与主窗口动态配色，避免隐藏期间漏掉曲目、歌词或调色板变化
   useEffect(() => {
     if (winState.effectiveVisible) {
-      syncFromSnapshot();
+      syncFromSnapshot({ skipCover: true });
+      emit("lyric://request-playback-state").catch(() => {});
     }
   }, [winState.effectiveVisible, syncFromSnapshot]);
-
-  // 本地独立提取封面调色板，避免在主窗口事件到达前缺少配色
-  useEffect(() => {
-    let cancelled = false;
-    extractPaletteFromImage(currentCoverUrl).then((palette) => {
-      if (!cancelled) {
-        setAmbientHue(palette.primaryHue);
-        setAmbientSat(palette.saturationScale);
-        setDesktopLyricColor(palette.desktopLyricColor);
-        setDesktopLyricGlowRgb(palette.desktopLyricGlowRgb);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentCoverUrl]);
 
   // 使用 useLayoutEffect 在布局阶段同步重算展示条目，避免模式或尺寸切换首帧错位
   const displayKeyRef = useRef<string>(buildDisplayKey(display));
@@ -704,7 +687,8 @@ export const DesktopLyricWindow: React.FC = () => {
       dur,
       isTaskbar,
       getTaskbarTextBoxLength(),
-      taskbarMeasureFont
+      taskbarMeasureFont,
+      currentTrack
     );
     const nextKey = buildDisplayKey(next);
     if (nextKey !== displayKeyRef.current) {
@@ -813,7 +797,8 @@ export const DesktopLyricWindow: React.FC = () => {
         state.durationMs,
         isTaskbar,
         getTaskbarTextBoxLength(),
-        taskbarMeasureFont
+        taskbarMeasureFont,
+        currentTrack
       );
       const nextKey = buildDisplayKey(next);
       if (nextKey !== displayKeyRef.current) {

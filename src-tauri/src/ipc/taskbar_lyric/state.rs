@@ -384,6 +384,41 @@ impl LyricWindowManager {
         }
     }
 
+    pub(super) fn persist_lyric_preferences(&self) {
+        let (preferred_mode, locked, auto_hide, always_on_top) = {
+            let rt = self.inner.lock();
+            (
+                rt.state.preferred_mode.clone(),
+                rt.state.locked,
+                rt.state.auto_hide_fullscreen,
+                rt.state.always_on_top,
+            )
+        };
+        let cfg_opt = self.config_mgr.lock().clone();
+        if let Some(cfg_mgr) = cfg_opt {
+            cfg_mgr.update_fast(|cfg| {
+                let mut changed = false;
+                if cfg.settings.lyric_preferred_mode != preferred_mode {
+                    cfg.settings.lyric_preferred_mode = preferred_mode.clone();
+                    changed = true;
+                }
+                if cfg.settings.lyric_locked != locked {
+                    cfg.settings.lyric_locked = locked;
+                    changed = true;
+                }
+                if cfg.settings.lyric_auto_hide_on_fullscreen != auto_hide {
+                    cfg.settings.lyric_auto_hide_on_fullscreen = auto_hide;
+                    changed = true;
+                }
+                if cfg.settings.desktop_lyric_always_on_top != always_on_top {
+                    cfg.settings.desktop_lyric_always_on_top = always_on_top;
+                    changed = true;
+                }
+                changed
+            });
+        }
+    }
+
     pub fn wake_monitor(&self) {
         let (lock, cvar) = &*self.wake_pair;
         let mut signaled = lock.lock();

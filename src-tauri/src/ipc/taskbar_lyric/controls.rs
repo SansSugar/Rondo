@@ -191,6 +191,7 @@ impl LyricWindowManager {
                 Self::invalidate_win32_caches(&mut rt);
             }
         }
+        self.persist_lyric_preferences();
         if delayed_switch {
             let snap = self.snapshot();
             self.emit_state_if_needed(app);
@@ -222,6 +223,7 @@ impl LyricWindowManager {
             Self::recompute_visibility(&mut rt);
             next_state = rt.state.clone();
         }
+        self.persist_lyric_preferences();
         self.emit_state_if_needed(app);
         self.request_ui_apply(app);
         Ok(next_state)
@@ -240,6 +242,7 @@ impl LyricWindowManager {
                 rt.state.fullscreen_hidden = false;
             }
         }
+        self.persist_lyric_preferences();
         self.sync_now(app)
     }
 
@@ -253,6 +256,7 @@ impl LyricWindowManager {
             let mut rt = self.inner.lock();
             rt.state.always_on_top = enabled;
         }
+        self.persist_lyric_preferences();
         self.sync_now(app)
     }
 

@@ -3,7 +3,7 @@ import type { Playlist, Track } from "../../types/library";
 import type { LibrarySortConfig } from "../../types/settings";
 import { preloadPlaylistsCovers } from "../../utils/coverCache";
 import { getViewSortState, sortTracksForView } from "../../utils/trackSort";
-import { translate } from "../../i18n";
+import { BUILTIN_QUEUE_CONTEXT } from "../../i18n";
 import type { LibrarySliceCreator, PlaylistsSlice } from "./types";
 
 // 按歌单 ID 并发去重映射，防止高速切换或重复刷新时并发拉取同一歌单
@@ -262,7 +262,7 @@ export const createPlaylistsSlice: LibrarySliceCreator<PlaylistsSlice> = (set, g
     const orderedTracks = sortTracksForView(playlistTracks, sortState, category);
 
     const targetPl = get().playlists.find((p) => p.id === playlistId);
-    const queueName = targetPl ? targetPl.name : translate("library.categories.customPlaylist");
+    const queueName = targetPl ? targetPl.name : BUILTIN_QUEUE_CONTEXT.customPlaylist;
 
     let trackToPlay = orderedTracks[startIndex] || orderedTracks[0];
     if (shuffle) {

@@ -15,7 +15,7 @@ import {
   matchesTrackSearch,
   sortTracksForView,
 } from "../../utils/trackSort";
-import { useTranslation } from "../../i18n";
+import { BUILTIN_QUEUE_CONTEXT, useTranslation } from "../../i18n";
 import { useFixedRowVirtualizer } from "../../utils/useFixedRowVirtualizer";
 import { QuartzContextMenu } from "../common/QuartzContextMenu";
 import {
@@ -687,12 +687,12 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         return;
       }
       const ctxName = isCustomPlaylist
-        ? currentPlaylist?.name || t("library.categories.customPlaylist")
+        ? currentPlaylist?.name || BUILTIN_QUEUE_CONTEXT.customPlaylist
         : isRecentView
-        ? t("library.categories.recent")
+        ? BUILTIN_QUEUE_CONTEXT.recent
         : activeCategory === "favorites"
-        ? t("library.categories.favorites")
-        : t("library.categories.all");
+        ? BUILTIN_QUEUE_CONTEXT.favorites
+        : BUILTIN_QUEUE_CONTEXT.all;
       playTrack(track, sortedSourceTracks, ctxName);
     },
     [
@@ -703,7 +703,6 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
       currentPlaylist?.name,
       sortedSourceTracks,
       playTrack,
-      t,
     ]
   );
 

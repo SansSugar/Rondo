@@ -1,13 +1,24 @@
+import { translate } from "../i18n";
+
+const MAX_TOOLTIP_WIDTH_CACHE = 256;
 const tooltipWidthCache = new Map<string, number>();
 
+if (typeof document !== "undefined" && document.fonts?.ready) {
+  void document.fonts.ready.then(() => {
+    tooltipWidthCache.clear();
+  });
+}
+
 /**
- * 同步测量底栏悬停提示胶囊（`.quartz-tooltip-pill`）的渲染像素宽度（带内存缓存）。
+ * 同步测量底栏悬停提示胶囊（`.quartz-tooltip-pill`）的渲染像素宽度（带容量上限 LRU 缓存与 WebFont 就绪重测）。
  * 探测节点盒模型与逐字 `inline-block` 排版须与 `MeasuredTooltipBubble` 保持一致，
  * 确保未先悬停直接触发时也能得到准确的起止宽度；无 DOM 环境时按字符数降级估算。
  */
 export function measureQuartzTooltipWidth(text: string): number {
   const cached = tooltipWidthCache.get(text);
   if (cached !== undefined) {
+    tooltipWidthCache.delete(text);
+    tooltipWidthCache.set(text, cached);
     return cached;
   }
 
@@ -38,11 +49,15 @@ export function measureQuartzTooltipWidth(text: string): number {
   host.removeChild(probe);
 
   const result = measured > 0 ? measured : Math.max(44, text.length * 11 + 22);
+  if (tooltipWidthCache.size >= MAX_TOOLTIP_WIDTH_CACHE) {
+    const oldest = tooltipWidthCache.keys().next().value;
+    if (oldest !== undefined) {
+      tooltipWidthCache.delete(oldest);
+    }
+  }
   tooltipWidthCache.set(text, result);
   return result;
 }
-
-import { translate } from "../i18n";
 
 export function getPanelTooltipText(id: "library" | "eq" | "settings"): string {
   return translate(`panels.${id}`);

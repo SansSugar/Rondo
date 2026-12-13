@@ -13,7 +13,7 @@ import {
 } from "./shared";
 
 /**
- * 渲染 3× 超采样 (1008×1008) 物理 3D 底座：
+ * 渲染 3× 超采样 (1056×1056) 物理 3D 底座：
  * G2 连续超椭圆轮廓 (n=5.4) + 3D 倒角圆润外唇 + 哑光陶瓷/曜石微颗粒肌理 + 雕塑感下沉凹槽 + 真实超椭圆柔光投影
  */
 export function renderPlinthToContext(
@@ -23,7 +23,7 @@ export function renderPlinthToContext(
   const isDark = theme === "dark";
   const size = PLINTH_CANVAS_SIZE;
   const scale = PLINTH_RENDER_SCALE;
-  const halfLogical = PLINTH_LOGICAL_SIZE * 0.5; // 168
+  const halfLogical = PLINTH_LOGICAL_SIZE * 0.5; // 176
   const halfPlinth = DECK_SIZE * 0.5; // 124
   const nExp = 5.4;
 

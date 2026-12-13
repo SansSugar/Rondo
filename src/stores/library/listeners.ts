@@ -18,129 +18,116 @@ import {
 import type { LibraryState } from "./types";
 
 export function registerLibraryStoreListeners(store: StoreApi<LibraryState>): void {
-  // 仅主窗口注册自动切歌与远端控制监听，防止歌词副窗口重复触发切歌
+  let windowLabel: string;
   try {
-    if (getCurrentWindow().label === "main") {
-      usePlayerStore.getState().setOnTrackEnded(() => {
-        store.getState().playNextTrack(true);
-      });
-
-      listen<string>("player://control-action", (event) => {
-        const action = event.payload;
-        if (action === "previous") {
-          store.getState().playPreviousTrack();
-        } else if (action === "next") {
-          store.getState().playNextTrack(false);
-        } else if (action === "toggle_play") {
-          usePlayerStore.getState().togglePlay();
-        } else if (action === "toggle_favorite") {
-          const track = store.getState().currentTrack;
-          if (track) {
-            store.getState().toggleFavorite(track.id);
-          }
-        }
-      });
-
-      listen<Track>("player://gapless-switched", (event) => {
-        const track = event.payload;
-        if (!track) return;
-        const requestId = nextPlayRequestId();
-        setRemovedCurrentNextTrackId(null);
-
-        const expectedDurationMs = resolveTrackExpectedDurationMs(track);
-
-        usePlayerStore.getState().syncPlayerState({
-          isPlaying: true,
-          positionMs: 0,
-          durationMs: expectedDurationMs,
-          currentFile: track.file_path,
-          abState: "Idle",
-        });
-
-        const cached = getTrackMediaCache(track.id);
-        if (cached) {
-          store.setState((s) => ({
-            currentTrack: track,
-            currentCoverUrl: cached.cover,
-            currentLyrics: cached.lyrics,
-            isLyricsLoading: false,
-            isCoverLoading: false,
-            switchDirection: "next",
-            switchSeq: s.switchSeq + 1,
-          }));
-          store.getState().syncPreloadNextTrack();
-        } else {
-          store.setState((s) => ({
-            currentTrack: track,
-            switchDirection: "next",
-            switchSeq: s.switchSeq + 1,
-          }));
-          Promise.all([
-            store.getState().fetchCover(track.id),
-            invoke<LyricLine[]>("get_track_lyrics", { trackId: track.id }).catch(
-              () => [] as LyricLine[]
-            ),
-          ]).then(([cover, lyrics]) => {
-            if (requestId !== getLatestPlayRequestId()) return;
-            const nextLyrics = lyrics || [];
-            setTrackMediaCache(track.id, { cover, lyrics: nextLyrics });
-            store.setState({
-              currentCoverUrl: cover,
-              currentLyrics: nextLyrics,
-              isLyricsLoading: false,
-              isCoverLoading: false,
-            });
-          });
-          store.getState().syncPreloadNextTrack();
-        }
-      });
-
-      let lastGaplessPref = useSettingsStore.getState().gaplessPlayback;
-      useSettingsStore.subscribe((st) => {
-        if (st.gaplessPlayback !== lastGaplessPref) {
-          lastGaplessPref = st.gaplessPlayback;
-          store.getState().syncPreloadNextTrack();
-        }
-      });
-
-      listen<number>("library://recent-updated", () => {
-        store.getState().fetchRecentTracks();
-      });
-
-      listen("library://tracks-updated", () => {
-        const current = store.getState();
-        void current.fetchTracks();
-        void current.fetchPlaylists();
-        void current.fetchRecentTracks();
-      });
-    }
+    windowLabel = getCurrentWindow().label;
   } catch {
+    // 非 Tauri 运行环境仅保留自动连播回调
     usePlayerStore.getState().setOnTrackEnded(() => {
       store.getState().playNextTrack(true);
     });
+    return;
   }
 
-  // 跨窗口同步切歌与歌词时间轴微调广播
-  try {
-    listen<Track>("player://track-changed", (event) => {
+  // 悬浮工具栏仅依赖 lyric://playback-state 广播，无需订阅曲库/歌词/封面事件
+  if (windowLabel === "lyric-toolbar") {
+    return;
+  }
+
+  if (windowLabel === "main") {
+    usePlayerStore.getState().setOnTrackEnded(() => {
+      store.getState().playNextTrack(true);
+    });
+
+    listen<string>("player://control-action", (event) => {
+      const action = event.payload;
+      if (action === "previous") {
+        store.getState().playPreviousTrack();
+      } else if (action === "next") {
+        store.getState().playNextTrack(false);
+      } else if (action === "toggle_play") {
+        usePlayerStore.getState().togglePlay();
+      } else if (action === "toggle_favorite") {
+        const track = store.getState().currentTrack;
+        if (track) {
+          store.getState().toggleFavorite(track.id);
+        }
+      }
+    }).catch(() => {});
+
+    listen<Track>("player://gapless-switched", (event) => {
       const track = event.payload;
       if (!track) return;
-      const { currentTrack } = store.getState();
-      if (currentTrack?.id !== track.id) {
-        store.setState({ currentTrack: track });
+      const requestId = nextPlayRequestId();
+      setRemovedCurrentNextTrackId(null);
+
+      const expectedDurationMs = resolveTrackExpectedDurationMs(track);
+
+      usePlayerStore.getState().markTrackSessionChanged();
+      usePlayerStore.getState().syncPlayerState({
+        isPlaying: true,
+        positionMs: 0,
+        durationMs: expectedDurationMs,
+        currentFile: track.file_path,
+        abState: "Idle",
+      });
+
+      const cached = getTrackMediaCache(track.id);
+      if (cached) {
+        store.setState((s) => ({
+          currentTrack: track,
+          currentCoverUrl: cached.cover,
+          currentLyrics: cached.lyrics,
+          isLyricsLoading: false,
+          isCoverLoading: false,
+          switchDirection: "next",
+          switchSeq: s.switchSeq + 1,
+        }));
+        store.getState().syncPreloadNextTrack();
+      } else {
+        store.setState((s) => ({
+          currentTrack: track,
+          switchDirection: "next",
+          switchSeq: s.switchSeq + 1,
+        }));
         Promise.all([
+          store.getState().fetchCover(track.id),
           invoke<LyricLine[]>("get_track_lyrics", { trackId: track.id }).catch(
             () => [] as LyricLine[]
           ),
-          store.getState().fetchCover(track.id),
-        ]).then(([lyrics, cover]) => {
-          if (store.getState().currentTrack?.id === track.id) {
-            store.setState({ currentLyrics: lyrics || [], currentCoverUrl: cover });
-            setTrackMediaCache(track.id, { cover, lyrics: lyrics || [] });
-          }
+        ]).then(([cover, lyrics]) => {
+          if (requestId !== getLatestPlayRequestId()) return;
+          const nextLyrics = lyrics || [];
+          setTrackMediaCache(track.id, { cover, lyrics: nextLyrics });
+          store.setState({
+            currentCoverUrl: cover,
+            currentLyrics: nextLyrics,
+            isLyricsLoading: false,
+            isCoverLoading: false,
+          });
         });
+        store.getState().syncPreloadNextTrack();
+      }
+    }).catch(() => {});
+
+    let lastGaplessPref = useSettingsStore.getState().gaplessPlayback;
+    useSettingsStore.subscribe((st) => {
+      if (st.gaplessPlayback !== lastGaplessPref) {
+        lastGaplessPref = st.gaplessPlayback;
+        store.getState().syncPreloadNextTrack();
       }
     });
+
+    listen<number>("library://recent-updated", () => {
+      store.getState().fetchRecentTracks();
+    }).catch(() => {});
+
+    listen("library://tracks-updated", () => {
+      const current = store.getState();
+      void current.fetchTracks();
+      void current.fetchPlaylists();
+      void current.fetchRecentTracks();
+    }).catch(() => {});
 
     listen<number>("lyric://timing-adjusted", (event) => {
       const trackId = event.payload;
@@ -150,7 +137,7 @@ export function registerLibraryStoreListeners(store: StoreApi<LibraryState>): vo
       if (currentTrack?.id === trackId) {
         store.getState().fetchLyrics(trackId);
       }
-    });
+    }).catch(() => {});
 
     listen<number>("library://cover-updated", async (event) => {
       const trackId = event.payload;
@@ -169,8 +156,51 @@ export function registerLibraryStoreListeners(store: StoreApi<LibraryState>): vo
           });
         }
       }
-    });
-  } catch {
-    // 忽略非 Tauri 运行环境
+    }).catch(() => {});
+
+    return;
   }
+
+  // desktop-lyric 副窗口：切歌瞬间同步清空旧歌词并仅拉取新歌词，不提取无用封面
+  let latestLyricFetchSeq = 0;
+
+  listen<Track>("player://track-changed", (event) => {
+    const track = event.payload;
+    if (!track) return;
+    const { currentTrack } = store.getState();
+    if (currentTrack?.id !== track.id) {
+      const fetchSeq = ++latestLyricFetchSeq;
+      store.setState({ currentTrack: track, currentLyrics: [] });
+      invoke<LyricLine[]>("get_track_lyrics", { trackId: track.id })
+        .catch(() => [] as LyricLine[])
+        .then((lyrics) => {
+          if (
+            fetchSeq === latestLyricFetchSeq &&
+            store.getState().currentTrack?.id === track.id
+          ) {
+            store.setState({ currentLyrics: lyrics || [] });
+          }
+        });
+    }
+  }).catch(() => {});
+
+  listen<number>("lyric://timing-adjusted", (event) => {
+    const trackId = event.payload;
+    if (typeof trackId !== "number") return;
+    invalidateTrackMediaCache(trackId);
+    const { currentTrack } = store.getState();
+    if (currentTrack?.id === trackId) {
+      const fetchSeq = ++latestLyricFetchSeq;
+      invoke<LyricLine[]>("get_track_lyrics", { trackId })
+        .catch(() => [] as LyricLine[])
+        .then((lyrics) => {
+          if (
+            fetchSeq === latestLyricFetchSeq &&
+            store.getState().currentTrack?.id === trackId
+          ) {
+            store.setState({ currentLyrics: lyrics || [] });
+          }
+        });
+    }
+  }).catch(() => {});
 }

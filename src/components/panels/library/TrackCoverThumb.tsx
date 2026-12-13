@@ -97,13 +97,15 @@ export const TrackCoverThumb: React.FC<{
     if (!isNearViewport) return;
 
     let isMounted = true;
-    analyzeCoverCrop(effectiveCover, 1.0, "normal").then((res) => {
+    const controller = new AbortController();
+    analyzeCoverCrop(effectiveCover, 1.0, "normal", controller.signal).then((res) => {
       if (isMounted) {
         setCropResult(res);
       }
     });
     return () => {
       isMounted = false;
+      controller.abort();
     };
   }, [effectiveCover, isNearViewport]);
 

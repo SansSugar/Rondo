@@ -4,6 +4,7 @@ use std::ptr;
 use std::time::Instant;
 use thiserror::Error;
 
+use crate::locale::{format_i18n, format_i18n_param};
 use super::device::normalize_device_id;
 use super::dsp::{
     compute_replay_gain_linear, AbRepeatState, EqPreset, ReplayGainInfo, EQ_BAND_COUNT,
@@ -13,13 +14,13 @@ use super::spectrum::FFT_SIZE;
 
 #[derive(Error, Debug)]
 pub enum AudioError {
-    #[error("初始化音频引擎失败")]
+    #[error("{}", format_i18n("audioInitFailed"))]
     EngineInitFailed,
-    #[error("无法加载音频文件: {0}")]
+    #[error("{}", format_i18n_param("audioLoadFailed", "detail", .0))]
     LoadFileFailed(String),
-    #[error("当前未加载任何音频")]
+    #[error("{}", format_i18n("audioNotLoaded"))]
     NoAudioLoaded,
-    #[error("音频操作失败，错误码: {0}")]
+    #[error("{}", format_i18n_param("audioOpFailed", "detail", &.0.to_string()))]
     OperationFailed(i32),
 }
 
@@ -236,7 +237,7 @@ impl AudioEngine {
         };
         if res != MA_SUCCESS {
             self.preloaded_next = None;
-            return Err(AudioError::LoadFileFailed(format!("{file_path} (码: {res})")));
+            return Err(AudioError::LoadFileFailed(format!("{file_path} (code {res})")));
         }
 
         self.preloaded_next = Some(PreloadedNextTrack {
@@ -285,7 +286,7 @@ impl AudioEngine {
         let c_path = CString::new(path).map_err(|_| AudioError::LoadFileFailed(path.to_string()))?;
         let res = unsafe { rondo_audio_engine_load_file(self.raw, c_path.as_ptr()) };
         if res != MA_SUCCESS {
-            return Err(AudioError::LoadFileFailed(format!("{path} (码: {res})")));
+            return Err(AudioError::LoadFileFailed(format!("{path} (code {res})")));
         }
 
         self.current_replay_gain = replay_gain;

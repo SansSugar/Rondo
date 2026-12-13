@@ -115,11 +115,17 @@ export interface TrackMediaCacheEntry {
 const trackMediaCache = new Map<number, TrackMediaCacheEntry>();
 
 export function getTrackMediaCache(trackId: number): TrackMediaCacheEntry | undefined {
-  return trackMediaCache.get(trackId);
+  const hit = trackMediaCache.get(trackId);
+  if (!hit) return undefined;
+  trackMediaCache.delete(trackId);
+  trackMediaCache.set(trackId, hit);
+  return hit;
 }
 
 export function setTrackMediaCache(trackId: number, entry: TrackMediaCacheEntry): void {
-  if (!trackMediaCache.has(trackId) && trackMediaCache.size >= MEDIA_CACHE_LIMIT) {
+  if (trackMediaCache.has(trackId)) {
+    trackMediaCache.delete(trackId);
+  } else if (trackMediaCache.size >= MEDIA_CACHE_LIMIT) {
     const oldestKey = trackMediaCache.keys().next().value;
     if (oldestKey !== undefined) trackMediaCache.delete(oldestKey);
   }
