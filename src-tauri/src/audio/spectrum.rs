@@ -45,11 +45,17 @@ pub struct SpectrumProcessor {
     band_lut: [BandLutEntry; SPECTRUM_BANDS],
 }
 
+impl Default for SpectrumProcessor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SpectrumProcessor {
     pub fn new() -> Self {
         let mut hann_window = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            hann_window[i] = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE as f32 - 1.0)).cos());
+        for (i, slot) in hann_window.iter_mut().enumerate() {
+            *slot = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE as f32 - 1.0)).cos());
         }
 
         let mut planner = RealFftPlanner::<f32>::new();
@@ -173,8 +179,12 @@ impl SpectrumProcessor {
     ) -> [f32; SPECTRUM_BANDS] {
         self.ensure_band_lut(sample_rate);
 
-        for i in 0..FFT_SIZE {
-            self.fft_in[i] = samples[i] * self.hann_window[i];
+        for (dst, (&sample, &win)) in self
+            .fft_in
+            .iter_mut()
+            .zip(samples.iter().zip(self.hann_window.iter()))
+        {
+            *dst = sample * win;
         }
 
         let _ = self.r2c.process_with_scratch(
@@ -187,16 +197,14 @@ impl SpectrumProcessor {
         // 汉宁窗相干增益为 0.5，单边幅度乘子为 2/N，故 N*0.25 可将满幅正弦波归一化至 ~1.0 (0 dBFS)
         let norm_scale = 1.0 / (FFT_SIZE as f32 * 0.25);
         let norm_scale_sq = norm_scale * norm_scale;
-        for i in 0..nyquist_len {
-            let c = self.fft_out[i];
-            self.power_buf[i] = (c.re * c.re + c.im * c.im) * norm_scale_sq;
+        for (dst, c) in self.power_buf.iter_mut().zip(self.fft_out.iter().take(nyquist_len)) {
+            *dst = (c.re * c.re + c.im * c.im) * norm_scale_sq;
         }
 
         let inv_span = 1.0 / (MAX_DISPLAY_DB - MIN_DISPLAY_DB);
         let mut any_nonzero = false;
 
-        for b in 0..SPECTRUM_BANDS {
-            let entry = self.band_lut[b];
+        for (entry, smoothed) in self.band_lut.iter().zip(self.smoothed_bands.iter_mut()) {
             let target = match entry.mapping {
                 BandMapping::AboveNyquist => 0.0,
                 BandMapping::Interpolate { lo, hi, frac } => {
@@ -216,8 +224,7 @@ impl SpectrumProcessor {
                 } => {
                     let mut sum_sq = 0.0f32;
                     let mut peak_sq = 0.0f32;
-                    for i in start..=end {
-                        let p = self.power_buf[i];
+                    for &p in &self.power_buf[start..=end] {
                         sum_sq += p;
                         if p > peak_sq {
                             peak_sq = p;
@@ -233,16 +240,16 @@ impl SpectrumProcessor {
                 }
             };
 
-            let prev = self.smoothed_bands[b];
+            let prev = *smoothed;
             let next = if target > prev {
                 prev * (1.0 - ATTACK_ALPHA) + target * ATTACK_ALPHA
             } else {
                 prev * (1.0 - DECAY_ALPHA) + target * DECAY_ALPHA
             };
             if next < SETTLED_THRESHOLD {
-                self.smoothed_bands[b] = 0.0;
+                *smoothed = 0.0;
             } else {
-                self.smoothed_bands[b] = next;
+                *smoothed = next;
                 any_nonzero = true;
             }
         }
@@ -271,8 +278,8 @@ mod tests {
 
         let mut sp_1k = SpectrumProcessor::new();
         let mut s_1k = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            s_1k[i] = 0.5 * (2.0 * PI * 1000.0 * i as f32 / sample_rate as f32).sin();
+        for (i, slot) in s_1k.iter_mut().enumerate() {
+            *slot = 0.5 * (2.0 * PI * 1000.0 * i as f32 / sample_rate as f32).sin();
         }
         let bands_1k = sp_1k.compute_spectrum(&s_1k, sample_rate);
         let peak_1k = bands_1k
@@ -286,9 +293,9 @@ mod tests {
 
         let mut sp_8k = SpectrumProcessor::new();
         let mut s_8k = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
+        for (i, slot) in s_8k.iter_mut().enumerate() {
             // 约 -24 dBFS 高频正弦波，验证对数映射与高频补偿可见性
-            s_8k[i] = 0.063 * (2.0 * PI * 8000.0 * i as f32 / sample_rate as f32).sin();
+            *slot = 0.063 * (2.0 * PI * 8000.0 * i as f32 / sample_rate as f32).sin();
         }
         let bands_8k = sp_8k.compute_spectrum(&s_8k, sample_rate);
         let (peak_8k, &val_8k) = bands_8k
@@ -306,17 +313,17 @@ mod tests {
         let sample_rate = 16000u32;
         let mut sp = SpectrumProcessor::new();
         let mut samples = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
+        for (i, slot) in samples.iter_mut().enumerate() {
             // 7.5kHz 接近 16kHz 的奈奎斯特极限，应不导致 8kHz 以上频段被镜像拉高
-            samples[i] = 0.5 * (2.0 * PI * 7500.0 * i as f32 / sample_rate as f32).sin();
+            *slot = 0.5 * (2.0 * PI * 7500.0 * i as f32 / sample_rate as f32).sin();
         }
         let bands = sp.compute_spectrum(&samples, sample_rate);
         let total_octaves = (F_MAX / F_MIN).log2();
         let step_oct = total_octaves / (SPECTRUM_BANDS - 1) as f32;
-        for b in 0..SPECTRUM_BANDS {
+        for (b, &band_val) in bands.iter().enumerate() {
             let f_center = F_MIN * 2.0f32.powf(b as f32 * step_oct);
             if f_center > sample_rate as f32 * 0.495 {
-                assert_eq!(bands[b], 0.0, "band {b} ({f_center}Hz) should be 0 above Nyquist");
+                assert_eq!(band_val, 0.0, "band {b} ({f_center}Hz) should be 0 above Nyquist");
             }
         }
     }
@@ -326,8 +333,8 @@ mod tests {
         let sample_rate = 48000u32;
         let mut sp = SpectrumProcessor::new();
         let mut samples = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            samples[i] = 0.5 * (2.0 * PI * 1000.0 * i as f32 / sample_rate as f32).sin();
+        for (i, slot) in samples.iter_mut().enumerate() {
+            *slot = 0.5 * (2.0 * PI * 1000.0 * i as f32 / sample_rate as f32).sin();
         }
         let initial = sp.compute_spectrum(&samples, sample_rate);
         assert!(!sp.is_settled());
@@ -354,8 +361,8 @@ mod tests {
         let mut sp = SpectrumProcessor::new();
 
         let mut s_48k = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            s_48k[i] = 0.5 * (2.0 * PI * 8000.0 * i as f32 / 48000.0).sin();
+        for (i, slot) in s_48k.iter_mut().enumerate() {
+            *slot = 0.5 * (2.0 * PI * 8000.0 * i as f32 / 48000.0).sin();
         }
         let bands_48k = sp.compute_spectrum(&s_48k, 48000);
         let peak_8k = bands_48k
@@ -369,8 +376,8 @@ mod tests {
         // 同一实例切换至 16kHz 采样率，1kHz 峰值应重新对齐且 >7.92kHz 频段应归零
         sp.reset();
         let mut s_16k = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            s_16k[i] = 0.5 * (2.0 * PI * 1000.0 * i as f32 / 16000.0).sin();
+        for (i, slot) in s_16k.iter_mut().enumerate() {
+            *slot = 0.5 * (2.0 * PI * 1000.0 * i as f32 / 16000.0).sin();
         }
         let bands_16k = sp.compute_spectrum(&s_16k, 16000);
         let peak_1k = bands_16k
@@ -383,10 +390,10 @@ mod tests {
 
         let total_octaves = (F_MAX / F_MIN).log2();
         let step_oct = total_octaves / (SPECTRUM_BANDS - 1) as f32;
-        for b in 0..SPECTRUM_BANDS {
+        for (b, &band_val) in bands_16k.iter().enumerate() {
             let f_center = F_MIN * 2.0f32.powf(b as f32 * step_oct);
             if f_center > 16000.0 * 0.495 {
-                assert_eq!(bands_16k[b], 0.0, "band {b} ({f_center}Hz) should be 0 above 16kHz Nyquist");
+                assert_eq!(band_val, 0.0, "band {b} ({f_center}Hz) should be 0 above 16kHz Nyquist");
             }
         }
     }

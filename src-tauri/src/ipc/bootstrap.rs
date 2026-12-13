@@ -4,7 +4,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::config::AppConfig;
-use crate::ipc::commands::{AppAudioState, PlayerSnapshot};
+use crate::ipc::{AppAudioState, PlayerSnapshot};
 use crate::ipc::library_commands::load_lyrics_for_track;
 use crate::ipc::taskbar_lyric::{LyricWindowManager, LyricWindowState};
 use crate::library::cover_cache::{

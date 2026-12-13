@@ -6,13 +6,20 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/32x32.png");
     println!("cargo:rerun-if-changed=icons/128x128.png");
     println!("cargo:rerun-if-changed=icons/128x128@2x.png");
+    println!("cargo:rerun-if-changed=../vendor/rondo_audio_internal.h");
     println!("cargo:rerun-if-changed=../vendor/miniaudio_impl.c");
+    println!("cargo:rerun-if-changed=../vendor/rondo_dsp_node.c");
+    println!("cargo:rerun-if-changed=../vendor/rondo_device_enum.c");
+    println!("cargo:rerun-if-changed=../vendor/rondo_waveform.c");
     println!("cargo:rerun-if-changed=../vendor/miniaudio.h");
     println!("cargo:rerun-if-changed=../vendor/stb_vorbis.c");
 
     let mut build = cc::Build::new();
     build
         .file("../vendor/miniaudio_impl.c")
+        .file("../vendor/rondo_dsp_node.c")
+        .file("../vendor/rondo_device_enum.c")
+        .file("../vendor/rondo_waveform.c")
         .include("../vendor")
         .define("MA_NO_ENCODING", None)
         .define("MA_NO_GENERATION", None);

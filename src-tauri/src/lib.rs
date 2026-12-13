@@ -41,7 +41,7 @@ use ipc::{
     get_file_association_status, get_global_hotkey_status, get_library_playlists,
     get_library_tracks, get_monitored_folders, get_playback_queue_ids, get_player_snapshot,
     get_playlist_tracks, get_recent_tracks, get_startup_bootstrap, get_track_lyrics, get_track_waveform,
-    list_audio_output_devices, open_windows_default_apps, pause_track, pick_folder, play_library_track, play_track,
+    list_audio_output_devices, open_windows_default_apps, pause_track, pick_folder, play_library_track,
     preload_next_library_track, probe_global_hotkey, reconfigure_audio_output, remove_monitored_folder, remove_recent_tracks,
     remove_track_from_playlist, remove_tracks_from_playlist, rename_library_playlist, reorder_playlist_tracks, reset_settings_config, resume_track,
     reveal_track_in_explorer, scan_library_folder, search_online_metadata,
@@ -333,7 +333,6 @@ pub fn run() {
             handle_window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
-            play_track,
             pause_track,
             resume_track,
             stop_track,

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use tauri::State;
 
-use crate::ipc::commands::AppAudioState;
+use crate::ipc::AppAudioState;
 use crate::library::cue::read_text_smart;
 use crate::library::lyrics::{
     adjust_lrc_offset_on_disk, find_local_lrc_for_audio, parse_lrc, save_lrc_file, LyricLine,

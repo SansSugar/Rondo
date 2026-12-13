@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
-use crate::ipc::commands::AppAudioState;
+use crate::ipc::AppAudioState;
 use crate::library::models::Track;
 use crate::locale::{format_i18n, LocaleTextsState};
 

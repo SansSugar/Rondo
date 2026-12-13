@@ -95,6 +95,27 @@ fn quantize_spectrum(bands: &[f32; SPECTRUM_BANDS]) -> Vec<u8> {
     out
 }
 
+#[derive(PartialEq, Eq)]
+struct FrameMetaKey {
+    position_ms: u32,
+    duration_ms: u32,
+    is_playing: bool,
+    is_ended: bool,
+    track_id: Option<i64>,
+    volume_bits: u32,
+    is_muted: bool,
+    ab_state: AbRepeatState,
+}
+
+/// 推流线程运行期依赖上下文，用于向 `StreamManager::register_channel` 传递共享服务句柄。
+pub struct StreamContext {
+    pub engine: Arc<Mutex<AudioEngine>>,
+    pub config_mgr: Arc<ConfigManager>,
+    pub db: Arc<LibraryDatabase>,
+    pub win_integration: Arc<WindowsIntegrationManager>,
+    pub app: AppHandle,
+}
+
 /// 多窗口高频实时推流管理器，按窗口标签维护 IPC 通道并以单一 60fps 后台线程广播进度与频谱帧。
 pub struct StreamManager {
     channels: Arc<Mutex<HashMap<Arc<str>, RegisteredChannel>>>,
@@ -103,6 +124,12 @@ pub struct StreamManager {
     next_generation: AtomicU64,
     worker: Mutex<Option<JoinHandle<()>>>,
     wake_pair: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Default for StreamManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StreamManager {
@@ -135,12 +162,15 @@ impl StreamManager {
         window_label: String,
         window_hwnd: isize,
         channel: Channel<RealtimeFrame>,
-        engine: Arc<Mutex<AudioEngine>>,
-        config_mgr: Arc<ConfigManager>,
-        db: Arc<LibraryDatabase>,
-        win_integration: Arc<WindowsIntegrationManager>,
-        app: AppHandle,
+        ctx: StreamContext,
     ) {
+        let StreamContext {
+            engine,
+            config_mgr,
+            db,
+            win_integration,
+            app,
+        } = ctx;
         let chan_id = self.next_channel_id.fetch_add(1, Ordering::Relaxed);
         let label_arc: Arc<str> = Arc::from(window_label);
         {
@@ -178,16 +208,7 @@ impl StreamManager {
                     let mut dead_channels: Vec<(Arc<str>, u64)> = Vec::with_capacity(4);
                     let mut prev_active_channels: Vec<(u64, bool)> = Vec::with_capacity(4);
                     let mut curr_active_channels: Vec<(u64, bool)> = Vec::with_capacity(4);
-                    let mut last_sent_meta: Option<(
-                        u32,
-                        u32,
-                        bool,
-                        bool,
-                        Option<i64>,
-                        u32,
-                        bool,
-                        AbRepeatState,
-                    )> = None;
+                    let mut last_sent_meta: Option<FrameMetaKey> = None;
                     let mut last_health_poll = Instant::now() - DEVICE_HEALTH_POLL_INTERVAL;
                     let mut last_win_tick_at = Instant::now() - WIN_INTEGRATION_TICK_INTERVAL;
                     let mut last_win_tick_state: Option<(bool, bool)> = None;
@@ -305,15 +326,20 @@ impl StreamManager {
                                     RecentPlayTracker::compute_threshold_ms(duration_ms);
                                 if recent_tracker.accumulated_ms >= threshold_ms {
                                     recent_tracker.recorded = true;
-                                    if let Err(e) = db.record_track_play(tid) {
-                                        tracing::warn!(
-                                            "记录最近播放失败 (track_id={}): {}",
-                                            tid,
-                                            e
-                                        );
-                                    } else {
-                                        let _ = app.emit("library://recent-updated", tid);
-                                    }
+                                    // 异步下沉 SQLite 写入，防止后台扫描持写锁时阻塞 60fps 实时推流主循环
+                                    let db_for_recent = db.clone();
+                                    let app_for_recent = app.clone();
+                                    tauri::async_runtime::spawn_blocking(move || {
+                                        if let Err(e) = db_for_recent.record_track_play(tid) {
+                                            tracing::warn!(
+                                                "记录最近播放失败 (track_id={}): {}",
+                                                tid,
+                                                e
+                                            );
+                                        } else {
+                                            let _ = app_for_recent.emit("library://recent-updated", tid);
+                                        }
+                                    });
                                 }
                             }
                         }
@@ -334,23 +360,28 @@ impl StreamManager {
                                 }
                                 changed
                             });
-                            if let Ok(Some(track)) = db.get_track_by_id(new_tid) {
-                                let custom_cover = db
-                                    .get_track_media_binding(track.id)
-                                    .ok()
-                                    .flatten()
-                                    .and_then(|(_, c)| c)
-                                    .map(std::path::PathBuf::from);
-                                win_integration.on_track_changed(
-                                    &track,
-                                    0,
-                                    duration_ms,
-                                    true,
-                                    custom_cover,
-                                );
-                                let _ = app.emit("player://gapless-switched", &track);
-                                let _ = app.emit("player://track-changed", &track);
-                            }
+                            let db_for_gapless = db.clone();
+                            let win_for_gapless = win_integration.clone();
+                            let app_for_gapless = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Ok(Some(track)) = db_for_gapless.get_track_by_id(new_tid) {
+                                    let custom_cover = db_for_gapless
+                                        .get_track_media_binding(track.id)
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|(_, c)| c)
+                                        .map(std::path::PathBuf::from);
+                                    win_for_gapless.on_track_changed(
+                                        &track,
+                                        0,
+                                        duration_ms,
+                                        true,
+                                        custom_cover,
+                                    );
+                                    let _ = app_for_gapless.emit("player://gapless-switched", &track);
+                                    let _ = app_for_gapless.emit("player://track-changed", &track);
+                                }
+                            });
                         } else {
                             let has_track = track_id.is_some() || duration_ms > 0;
                             let cur_win_state = (is_playing, has_track);
@@ -421,16 +452,16 @@ impl StreamManager {
                         }
 
                         if let Some((volume, is_muted, ab_state, samples)) = channel_payload {
-                            let current_meta = (
+                            let current_meta = FrameMetaKey {
                                 position_ms,
                                 duration_ms,
                                 is_playing,
                                 is_ended,
                                 track_id,
-                                volume.to_bits(),
+                                volume_bits: volume.to_bits(),
                                 is_muted,
                                 ab_state,
-                            );
+                            };
                             let spectrum_needs_step =
                                 need_fft && (is_playing || !sp.is_settled());
                             let meta_changed =
@@ -461,7 +492,7 @@ impl StreamManager {
                                     track_id,
                                     volume,
                                     is_muted,
-                                    ab_state: ab_state.clone(),
+                                    ab_state,
                                     spectrum: Vec::new(),
                                 };
                                 let mut main_frame = if main_active {

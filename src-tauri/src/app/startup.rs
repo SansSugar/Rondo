@@ -270,7 +270,9 @@ fn try_load_first_playable_track(
     tracks: &[Track],
 ) -> Option<(Vec<Track>, Track, u32, u32)> {
     for (idx, candidate) in tracks.iter().enumerate() {
-        match load_library_track_into_engine(eng, candidate, None, true) {
+        let replay_gain =
+            crate::library::metadata::read_replay_gain_info(Path::new(&candidate.file_path));
+        match load_library_track_into_engine(eng, candidate, replay_gain, None, true) {
             Ok(snap) => {
                 // 跳过已确认无法解码的前缀坏轨，将首个可播曲目置于队列首位并保留后续曲目
                 let ordered = tracks[idx..].to_vec();
@@ -574,9 +576,13 @@ pub(crate) fn spawn_background_init(
                     match last_track_lookup {
                         LastTrackLookup::Ready(track) => {
                             let track_id = track.id;
+                            let replay_gain = crate::library::metadata::read_replay_gain_info(
+                                Path::new(&track.file_path),
+                            );
                             match load_library_track_into_engine(
                                 &mut eng,
                                 &track,
+                                replay_gain,
                                 Some(startup_cfg.playback.last_position_ms),
                                 false,
                             ) {

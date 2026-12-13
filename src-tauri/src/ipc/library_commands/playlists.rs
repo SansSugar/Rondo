@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::ipc::commands::AppAudioState;
+use crate::ipc::AppAudioState;
 use crate::library::models::{Playlist, Track};
 use crate::library::playlist::{delete_m3u8_resolved, export_m3u8, rename_m3u8_resolved};
 use crate::locale::format_i18n;

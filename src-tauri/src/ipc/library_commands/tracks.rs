@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use tauri::{Emitter, State};
 
-use crate::audio::AudioEngine;
-use crate::ipc::commands::{AppAudioState, PlayerSnapshot};
+use crate::audio::{AudioEngine, ReplayGainInfo};
+use crate::ipc::{AppAudioState, PlayerSnapshot};
 use crate::library::cover_cache::{resolve_cover_url, CoverSizeTier};
 use crate::library::models::{MonitoredFolder, RecentTrack, Track};
 use crate::library::scanner::scan_directory;
@@ -80,14 +80,17 @@ pub async fn extract_track_cover(
     .map_err(|e| format!("提取封面任务调度失败: {e}"))?
 }
 
-/// 将曲库曲目加载至音频引擎（配置 CUE 分轨边界并可选恢复断点位置与自动起播）。
+/// 将曲库曲目加载至音频引擎（配置 CUE 分轨边界并可选恢复断点位置与自动起播）；
+/// `replay_gain` 须由调用方在获取 `engine.lock()` 前完成磁盘读取，避免持锁解析标签阻塞 60fps 推流线程。
 pub fn load_library_track_into_engine(
     eng: &mut AudioEngine,
     track: &Track,
+    replay_gain: Option<ReplayGainInfo>,
     initial_position_ms: Option<u32>,
     auto_play: bool,
 ) -> Result<PlayerSnapshot, String> {
-    eng.load_file(&track.file_path).map_err(|e| e.to_string())?;
+    eng.load_file_with_replay_gain(&track.file_path, replay_gain)
+        .map_err(|e| e.to_string())?;
     eng.set_current_track_id(Some(track.id));
 
     if let (Some(start_ms), Some(end_ms)) = (track.cue_start_ms, track.cue_end_ms) {
@@ -141,10 +144,11 @@ pub async fn play_library_track(
     tauri::async_runtime::spawn_blocking(move || {
         let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
         let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
+        let replay_gain = crate::library::metadata::read_replay_gain_info(Path::new(&track.file_path));
 
         let snapshot = {
             let mut eng = engine.lock();
-            load_library_track_into_engine(&mut eng, &track, None, true)?
+            load_library_track_into_engine(&mut eng, &track, replay_gain, None, true)?
         };
         stream_mgr.wake();
 
@@ -266,9 +270,27 @@ pub async fn preload_next_library_track(
             _ => None,
         };
 
+        {
+            let mut eng = engine.lock();
+            if !eng.gapless_enabled() {
+                return Ok(false);
+            }
+            if eng.is_next_track_preloaded(track.id, &track.file_path, cue_bounds) {
+                return Ok(true);
+            }
+        }
+
+        let replay_gain =
+            crate::library::metadata::read_replay_gain_info(Path::new(&track.file_path));
+
         let mut eng = engine.lock();
-        eng.preload_next_track(track.id, &track.file_path, cue_bounds)
-            .map_err(|e| e.to_string())?;
+        eng.preload_next_track_with_replay_gain(
+            track.id,
+            &track.file_path,
+            cue_bounds,
+            replay_gain,
+        )
+        .map_err(|e| e.to_string())?;
         Ok(true)
     })
     .await

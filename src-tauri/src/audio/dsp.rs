@@ -35,20 +35,15 @@ impl EqPreset {
 }
 
 /// 区间循环三态状态机（时间单位：毫秒）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AbRepeatState {
     /// 未启用。
+    #[default]
     Idle,
     /// 已标记起点 A，等待标记终点 B。
     MarkedA { point_a_ms: u32 },
     /// A/B 区间均已确立，循环运行中。
     ActiveLoop { point_a_ms: u32, point_b_ms: u32 },
-}
-
-impl Default for AbRepeatState {
-    fn default() -> Self {
-        AbRepeatState::Idle
-    }
 }
 
 impl AbRepeatState {

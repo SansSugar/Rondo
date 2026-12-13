@@ -34,7 +34,6 @@ interface PlayerState {
   initStream: (options?: { skipInitialSnapshot?: boolean }) => Promise<void>;
   /** 在切歌前重置进度并开启 300ms 过渡锁，屏蔽旧音频流残留帧 */
   prepareTrackSwitch: (expectedDurationMs: number) => void;
-  playTrack: (path: string) => Promise<void>;
   togglePlay: () => Promise<void>;
   stop: () => Promise<void>;
   /** 跳转播放位置（ms），乐观更新前端状态并触发 250ms 残留帧防抖 */
@@ -236,28 +235,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     } catch (err) {
       console.error("Failed to initialize realtime channel:", err);
       set({ isStreamInitialized: false });
-    }
-  },
-
-  playTrack: async (path: string) => {
-    try {
-      const snapshot = await invoke<PlayerSnapshot>("play_track", { path });
-      realtimeBus.syncDiscrete({
-        positionMs: snapshot.position_ms,
-        durationMs: snapshot.duration_ms,
-        isPlaying: snapshot.is_playing,
-      });
-      set({
-        isPlaying: snapshot.is_playing,
-        positionMs: snapshot.position_ms,
-        durationMs: snapshot.duration_ms,
-        volume: snapshot.volume,
-        isMuted: snapshot.is_muted,
-        currentFile: snapshot.current_file,
-        abState: snapshot.ab_state,
-      });
-    } catch (err) {
-      console.error("Failed to play track:", err);
     }
   },
 

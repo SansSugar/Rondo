@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use tauri::{Manager, State};
 
-use crate::ipc::commands::AppAudioState;
+use crate::ipc::AppAudioState;
 use crate::locale::{format_i18n, LocaleTextsState};
 
 pub(super) fn normalize_win_path_str(raw: &str) -> String {
