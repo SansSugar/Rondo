@@ -14,9 +14,52 @@ import { useResolvedTheme } from "../utils/theme";
 import { useTranslation } from "../i18n";
 
 const COLLAPSE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
-const ENTER_EASE: [number, number, number, number] = [0.2, 0.9, 0.3, 1];
-// 采用快起步缓出曲线配合短时长收拢，确保点击关闭时功能栏先于歌词迅速退场
-const EXIT_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const ENTER_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+const EXIT_EASE: [number, number, number, number] = [0.32, 0, 0.45, 1];
+const FAST_EXIT_EASE: [number, number, number, number] = [0.4, 0, 1, 1];
+
+interface ToolbarMotionSpec {
+  fast: boolean;
+  x: number;
+  y: number;
+}
+
+const TOOLBAR_CAPSULE_VARIANTS = {
+  hidden: ({ x, y }: ToolbarMotionSpec) => ({
+    opacity: 0,
+    x,
+    y,
+    scale: 0.94,
+  }),
+  visible: {
+    opacity: 1,
+    x: 0,
+    y: 0,
+    scale: 1,
+    transition: {
+      opacity: { duration: 0.22, ease: ENTER_EASE },
+      x: { duration: 0.22, ease: ENTER_EASE },
+      y: { duration: 0.22, ease: ENTER_EASE },
+      scale: { duration: 0.22, ease: ENTER_EASE },
+    },
+  },
+  exit: ({ fast, x, y }: ToolbarMotionSpec) => {
+    const duration = fast ? 0.095 : 0.18;
+    const ease = fast ? FAST_EXIT_EASE : EXIT_EASE;
+    return {
+      opacity: 0,
+      x,
+      y,
+      scale: 0.95,
+      transition: {
+        opacity: { duration, ease },
+        x: { duration, ease },
+        y: { duration, ease },
+        scale: { duration, ease },
+      },
+    };
+  },
+};
 
 const TOOLBAR_LENGTH_PX = 224;
 const TOOLBAR_THICKNESS_PX = 34;
@@ -162,7 +205,9 @@ export const LyricToolbarWindow: React.FC = () => {
   }));
   const lockPendingRef = useRef<boolean>(false);
   const closePendingRef = useRef<boolean>(false);
+  const showToolbarRef = useRef<boolean>(false);
   const [isClosingLocally, setIsClosingLocally] = useState<boolean>(false);
+  const [enterReady, setEnterReady] = useState<boolean>(false);
   const [hoveredBtn, setHoveredBtn] = useState<string | null>(null);
   const resolvedTheme = useResolvedTheme();
   const isDarkTheme = resolvedTheme === "dark";
@@ -259,6 +304,33 @@ export const LyricToolbarWindow: React.FC = () => {
     !winState.snapDocking &&
     !winState.modeSwitching &&
     !winState.visibilityExiting;
+  const isFastExit =
+    isClosingLocally ||
+    winState.visibilityExiting ||
+    winState.modeSwitching ||
+    winState.isDragging ||
+    winState.snapDocking ||
+    !winState.effectiveVisible;
+  showToolbarRef.current = showToolbar;
+
+  // 等 SW_SHOWNOACTIVATE 唤醒 WebView2 并恢复正常 VSync 节拍后再启动入场过渡，防止隐藏窗首帧唤醒吞掉前半段动画
+  useEffect(() => {
+    if (!showToolbar) {
+      setEnterReady(false);
+      return;
+    }
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setEnterReady(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [showToolbar]);
 
   useEffect(() => {
     if (!isClosingLocally) return;
@@ -334,28 +406,37 @@ export const LyricToolbarWindow: React.FC = () => {
     isTaskbar && (toolbarSide === "left" || toolbarSide === "right");
 
   const anchorOffsetX =
-    toolbarSide === "right" ? -5 : toolbarSide === "left" ? 5 : 0;
+    toolbarSide === "right" ? -7 : toolbarSide === "left" ? 7 : 0;
   const anchorOffsetY =
-    toolbarSide === "top" ? 5 : toolbarSide === "bottom" ? -5 : 0;
+    toolbarSide === "top" ? 7 : toolbarSide === "bottom" ? -7 : 0;
+  const motionSpec: ToolbarMotionSpec = {
+    fast: isFastExit,
+    x: anchorOffsetX,
+    y: anchorOffsetY,
+  };
 
   const handlePrev = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!showToolbarRef.current) return;
     emit("player://control-action", "previous").catch(() => {});
   };
 
   const handleTogglePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!showToolbarRef.current) return;
     setIsPlaying((prev) => !prev);
     emit("player://control-action", "toggle_play").catch(() => {});
   };
 
   const handleNext = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!showToolbarRef.current) return;
     emit("player://control-action", "next").catch(() => {});
   };
 
   const handleToggleMode = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!showToolbarRef.current) return;
     setHoveredBtn(null);
     const targetMode = isTaskbar ? "desktop" : "taskbar";
     invoke<LyricWindowState>("set_lyric_window_mode", { mode: targetMode })
@@ -368,14 +449,14 @@ export const LyricToolbarWindow: React.FC = () => {
 
   const handleToggleFavorite = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!hasTrack) return;
+    if (!showToolbarRef.current || !hasTrack) return;
     setIsFavorite((prev) => !prev);
     emit("player://control-action", "toggle_favorite").catch(() => {});
   };
 
   const handleToggleLock = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (lockPendingRef.current) return;
+    if (!showToolbarRef.current || lockPendingRef.current) return;
     const targetLocked = !winState.locked;
     lockPendingRef.current = true;
 
@@ -401,7 +482,7 @@ export const LyricToolbarWindow: React.FC = () => {
 
   const handleClose = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isClosingLocally) return;
+    if (!showToolbarRef.current || isClosingLocally) return;
     setHoveredBtn(null);
     setIsClosingLocally(true);
     closePendingRef.current = true;
@@ -494,7 +575,7 @@ export const LyricToolbarWindow: React.FC = () => {
         } as React.CSSProperties
       }
     >
-      <AnimatePresence>
+      <AnimatePresence custom={motionSpec}>
         {isSnapPreviewMode ? (
           <motion.div
             key="lyric-taskbar-snap-preview"
@@ -588,31 +669,11 @@ export const LyricToolbarWindow: React.FC = () => {
           showToolbar && (
             <motion.div
               key={`lyric-toolbar-capsule-${isVerticalToolbar ? "v" : "h"}`}
-              initial={{ opacity: 0, x: anchorOffsetX, y: anchorOffsetY, scale: 0.97 }}
-              animate={{
-                opacity: 1,
-                x: 0,
-                y: 0,
-                scale: 1,
-                transition: {
-                  opacity: { duration: 0.18, ease: ENTER_EASE },
-                  x: { duration: 0.18, ease: ENTER_EASE },
-                  y: { duration: 0.18, ease: ENTER_EASE },
-                  scale: { duration: 0.18, ease: ENTER_EASE },
-                },
-              }}
-              exit={{
-                opacity: 0,
-                x: anchorOffsetX,
-                y: anchorOffsetY,
-                scale: 0.96,
-                transition: {
-                  opacity: { duration: 0.085, ease: EXIT_EASE },
-                  x: { duration: 0.085, ease: EXIT_EASE },
-                  y: { duration: 0.085, ease: EXIT_EASE },
-                  scale: { duration: 0.085, ease: EXIT_EASE },
-                },
-              }}
+              custom={motionSpec}
+              variants={TOOLBAR_CAPSULE_VARIANTS}
+              initial="hidden"
+              animate={enterReady ? "visible" : "hidden"}
+              exit="exit"
               transformTemplate={gpuTranslateTemplate}
               style={{ willChange: "transform, opacity" }}
               className={`absolute inset-0 m-auto flex items-center justify-center pointer-events-none ${

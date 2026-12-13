@@ -13,7 +13,6 @@ use crate::config::ConfigManager;
 use crate::library::db::LibraryDatabase;
 use crate::windows_integration::WindowsIntegrationManager;
 
-const PLAYBACK_POSITION_PERSIST_INTERVAL: Duration = Duration::from_secs(10);
 const RECENT_PLAY_THRESHOLD_MS: u64 = 30_000;
 const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -199,7 +198,6 @@ impl StreamManager {
                 .name("rondo-realtime-stream".to_string())
                 .spawn(move || {
                     let mut sp = SpectrumProcessor::new();
-                    let mut last_position_persist_at = Instant::now();
                     let mut recent_tracker = RecentPlayTracker::new(Instant::now());
                     let mut last_ended_notify: Option<(u64, Option<i64>, Instant)> = None;
                     let mut last_main_active: Option<bool> = None;
@@ -345,20 +343,15 @@ impl StreamManager {
                         }
 
                         if let Some(new_tid) = gapless_new_track_id {
-                            last_position_persist_at = start_time;
                             last_win_tick_at = start_time;
                             last_win_tick_state = Some((true, true));
                             config_mgr.update_fast(|cfg| {
-                                let mut changed = false;
                                 if cfg.playback.last_track_id != Some(new_tid) {
                                     cfg.playback.last_track_id = Some(new_tid);
-                                    changed = true;
+                                    true
+                                } else {
+                                    false
                                 }
-                                if cfg.playback.last_position_ms != 0 {
-                                    cfg.playback.last_position_ms = 0;
-                                    changed = true;
-                                }
-                                changed
                             });
                             let db_for_gapless = db.clone();
                             let win_for_gapless = win_integration.clone();
@@ -397,26 +390,6 @@ impl StreamManager {
                                     position_ms,
                                     duration_ms,
                                 );
-                            }
-                            if is_playing
-                                && start_time.duration_since(last_position_persist_at)
-                                    >= PLAYBACK_POSITION_PERSIST_INTERVAL
-                            {
-                                last_position_persist_at = start_time;
-                                if let Some(tid) = track_id {
-                                    config_mgr.update_fast_lazy(|cfg| {
-                                        let mut changed = false;
-                                        if cfg.playback.last_track_id != Some(tid) {
-                                            cfg.playback.last_track_id = Some(tid);
-                                            changed = true;
-                                        }
-                                        if cfg.playback.last_position_ms != position_ms {
-                                            cfg.playback.last_position_ms = position_ms;
-                                            changed = true;
-                                        }
-                                        changed
-                                    });
-                                }
                             }
                         }
 

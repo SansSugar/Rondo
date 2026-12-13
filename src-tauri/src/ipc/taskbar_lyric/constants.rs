@@ -23,8 +23,8 @@ pub(super) const TOOLBAR_UNLOCK_VISUAL_WIDTH_DP: f64 = TOOLBAR_VISUAL_HEIGHT_DP;
 pub(super) const TOOLBAR_UNLOCK_HIT_HALF_WIDTH_DP: f64 = TOOLBAR_UNLOCK_VISUAL_WIDTH_DP * 0.5 + 7.0;
 pub(crate) const TOOLBAR_HEIGHT_DP: f64 =
     TOOLBAR_VISUAL_HEIGHT_DP + TOOLBAR_SHADOW_PAD_Y_DP * 2.0;
-pub(super) const TOOLBAR_HIDE_GRACE_MS: u64 = 240;
-pub(super) const TOOLBAR_CLOSE_HIDE_MS: u64 = 105;
+pub(super) const TOOLBAR_HIDE_GRACE_MS: u64 = 280;
+pub(super) const TOOLBAR_CLOSE_HIDE_MS: u64 = 120;
 pub(super) const MODE_SWITCH_EXIT_MS: u64 = 140;
 pub(super) const LYRIC_HIDE_EXIT_MS: u64 = 150;
 pub(super) const LYRIC_HIDE_EXIT_WITH_TOOLBAR_MS: u64 = 200;

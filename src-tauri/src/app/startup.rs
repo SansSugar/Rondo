@@ -56,22 +56,15 @@ pub(crate) fn persist_and_flush_on_exit(app: &tauri::AppHandle) {
     }
     if let Some(audio_state) = app.try_state::<AppAudioState>() {
         audio_state.stream_mgr.stop();
-        let (track_id, pos_ms) = {
-            let eng = audio_state.engine.lock();
-            (eng.current_track_id(), eng.position_ms())
-        };
+        let track_id = audio_state.engine.lock().current_track_id();
         if let Some(tid) = track_id {
             audio_state.config_mgr.update_fast(|cfg| {
-                let mut changed = false;
                 if cfg.playback.last_track_id != Some(tid) {
                     cfg.playback.last_track_id = Some(tid);
-                    changed = true;
+                    true
+                } else {
+                    false
                 }
-                if cfg.playback.last_position_ms != pos_ms {
-                    cfg.playback.last_position_ms = pos_ms;
-                    changed = true;
-                }
-                changed
             });
         }
         audio_state.config_mgr.flush();
@@ -154,16 +147,12 @@ pub(crate) fn handle_forwarded_instance_args(
                     try_load_first_playable_track(&mut eng, &tracks)
                 {
                     audio_state.config_mgr.update_fast(|cfg| {
-                        let mut changed = false;
                         if cfg.playback.last_track_id != Some(loaded.id) {
                             cfg.playback.last_track_id = Some(loaded.id);
-                            changed = true;
+                            true
+                        } else {
+                            false
                         }
-                        if cfg.playback.last_position_ms != 0 {
-                            cfg.playback.last_position_ms = 0;
-                            changed = true;
-                        }
-                        changed
                     });
                     newly_loaded = Some((loaded, pos_ms, dur_ms));
                 }
@@ -374,16 +363,12 @@ pub(crate) fn spawn_background_init(
                     {
                         launch_pending = ordered;
                         config_mgr.update_fast(|cfg| {
-                            let mut changed = false;
                             if cfg.playback.last_track_id != Some(loaded.id) {
                                 cfg.playback.last_track_id = Some(loaded.id);
-                                changed = true;
+                                true
+                            } else {
+                                false
                             }
-                            if cfg.playback.last_position_ms != 0 {
-                                cfg.playback.last_position_ms = 0;
-                                changed = true;
-                            }
-                            changed
                         });
                         if prewarmed_media
                             .as_ref()
@@ -412,7 +397,7 @@ pub(crate) fn spawn_background_init(
                                 &mut eng,
                                 &track,
                                 replay_gain,
-                                Some(startup_cfg.playback.last_position_ms),
+                                None,
                                 false,
                             ) {
                                 Ok(snap) => {
@@ -429,10 +414,8 @@ pub(crate) fn spawn_background_init(
                                     );
                                     prewarmed_media = None;
                                     config_mgr.update_fast(|cfg| {
-                                        let changed = cfg.playback.last_track_id.is_some()
-                                            || cfg.playback.last_position_ms != 0;
+                                        let changed = cfg.playback.last_track_id.is_some();
                                         cfg.playback.last_track_id = None;
-                                        cfg.playback.last_position_ms = 0;
                                         changed
                                     });
                                 }
@@ -442,23 +425,19 @@ pub(crate) fn spawn_background_init(
                             tracing::warn!("启动恢复跳过缺失文件: {path}");
                             prewarmed_media = None;
                             config_mgr.update_fast(|cfg| {
-                                let changed = cfg.playback.last_track_id.is_some()
-                                    || cfg.playback.last_position_ms != 0;
+                                let changed = cfg.playback.last_track_id.is_some();
                                 cfg.playback.last_track_id = None;
-                                cfg.playback.last_position_ms = 0;
                                 changed
                             });
                         }
                         LastTrackLookup::NotFound(track_id) => {
                             tracing::warn!(
-                                "启动恢复未找到曲目记录 (id={track_id})，清除失效断点"
+                                "启动恢复未找到曲目记录 (id={track_id})，清除失效曲目记录"
                             );
                             prewarmed_media = None;
                             config_mgr.update_fast(|cfg| {
-                                let changed = cfg.playback.last_track_id.is_some()
-                                    || cfg.playback.last_position_ms != 0;
+                                let changed = cfg.playback.last_track_id.is_some();
                                 cfg.playback.last_track_id = None;
-                                cfg.playback.last_position_ms = 0;
                                 changed
                             });
                         }

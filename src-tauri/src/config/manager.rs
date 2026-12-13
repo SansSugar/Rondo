@@ -418,32 +418,14 @@ impl ConfigManager {
             let mut mode_changed = false;
 
             if patch.clear_last_track.unwrap_or(false) {
-                if guard.core.playback.last_track_id.is_some()
-                    || guard.core.playback.last_position_ms != 0
-                {
+                if guard.core.playback.last_track_id.is_some() {
                     guard.core.playback.last_track_id = None;
-                    guard.core.playback.last_position_ms = 0;
                     cfg_dirty = true;
                 }
             } else if let Some(tid) = patch.last_track_id {
                 let next_tid = if tid > 0 { Some(tid) } else { None };
                 if guard.core.playback.last_track_id != next_tid {
                     guard.core.playback.last_track_id = next_tid;
-                    if next_tid.is_none() {
-                        guard.core.playback.last_position_ms = 0;
-                    }
-                    cfg_dirty = true;
-                }
-            }
-
-            if let Some(pos) = patch.last_position_ms {
-                let next_pos = if guard.core.playback.last_track_id.is_some() {
-                    pos
-                } else {
-                    0
-                };
-                if guard.core.playback.last_position_ms != next_pos {
-                    guard.core.playback.last_position_ms = next_pos;
                     cfg_dirty = true;
                 }
             }

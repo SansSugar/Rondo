@@ -233,7 +233,6 @@ fn test_config_full_save_flush_and_reload() {
         });
         mgr.update_playback_session(PlaybackSessionPatch {
             last_track_id: Some(42),
-            last_position_ms: Some(123456),
             queue_track_ids: Some(vec![41, 42, 43]),
             queue_context_name: Some("夜听歌单".to_string()),
             play_mode: Some("shuffle".to_string()),
@@ -260,7 +259,6 @@ fn test_config_full_save_flush_and_reload() {
     assert!((loaded.eq.bands[0] - 3.5).abs() < 1e-6);
     assert!((loaded.eq.custom_bands[0] - 3.5).abs() < 1e-6);
     assert_eq!(loaded.playback.last_track_id, Some(42));
-    assert_eq!(loaded.playback.last_position_ms, 123456);
     assert_eq!(loaded.playback.queue_track_ids, vec![41, 42, 43]);
     assert_eq!(loaded.playback.queue_context_name, "夜听歌单");
     assert_eq!(loaded.playback.play_mode, "shuffle");
@@ -419,7 +417,6 @@ fn test_update_fast_skips_disk_when_unchanged_and_separates_queue_io() {
 
     mgr.update_fast_lazy(|cfg| {
         cfg.playback.last_track_id = Some(101);
-        cfg.playback.last_position_ms = 42_000;
         true
     });
     mgr.schedule_save_volume(0.62);
@@ -429,7 +426,6 @@ fn test_update_fast_skips_disk_when_unchanged_and_separates_queue_io() {
     let reloaded = ConfigManager::new(path.clone()).snapshot();
     assert!((reloaded.volume - 0.62).abs() < 1e-6);
     assert_eq!(reloaded.playback.last_track_id, Some(101));
-    assert_eq!(reloaded.playback.last_position_ms, 42_000);
 
     let _ = fs::remove_dir_all(&dir);
 }

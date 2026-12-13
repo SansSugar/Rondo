@@ -135,10 +135,9 @@ export interface EqConfig {
   customBands: number[];
 }
 
-/** 持久化的播放会话断点与队列状态。 */
+/** 持久化的播放会话与队列状态。 */
 export interface PlaybackSessionConfig {
   lastTrackId: number | null;
-  lastPositionMs: number;
   queueTrackIds: number[];
   unshuffledQueueTrackIds?: number[];
   queueContextName: string;
@@ -149,7 +148,6 @@ export interface PlaybackSessionConfig {
 export interface PlaybackSessionPatch {
   lastTrackId?: number;
   clearLastTrack?: boolean;
-  lastPositionMs?: number;
   queueTrackIds?: number[];
   unshuffledQueueTrackIds?: number[];
   queueContextName?: string;

@@ -9,14 +9,12 @@ fn default_play_mode() -> String {
     "repeat-all".to_string()
 }
 
-/// 播放会话断点与队列状态持久化配置。
+/// 播放会话状态持久化配置（仅记录上次曲目、队列与播放模式，不保留播放进度）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSessionConfig {
     #[serde(default)]
     pub last_track_id: Option<i64>,
-    #[serde(default)]
-    pub last_position_ms: u32,
     #[serde(default)]
     pub queue_track_ids: Vec<i64>,
     #[serde(default)]
@@ -31,7 +29,6 @@ impl Default for PlaybackSessionConfig {
     fn default() -> Self {
         Self {
             last_track_id: None,
-            last_position_ms: 0,
             queue_track_ids: Vec::new(),
             unshuffled_queue_track_ids: Vec::new(),
             queue_context_name: default_queue_context_name(),
@@ -54,10 +51,7 @@ impl PlaybackSessionConfig {
         if let Some(id) = self.last_track_id {
             if id <= 0 {
                 self.last_track_id = None;
-                self.last_position_ms = 0;
             }
-        } else {
-            self.last_position_ms = 0;
         }
         self.queue_track_ids.retain(|&id| id > 0);
         self.unshuffled_queue_track_ids.retain(|&id| id > 0);
@@ -76,8 +70,6 @@ pub struct PlaybackSessionPatch {
     pub last_track_id: Option<i64>,
     #[serde(default)]
     pub clear_last_track: Option<bool>,
-    #[serde(default)]
-    pub last_position_ms: Option<u32>,
     #[serde(default)]
     pub queue_track_ids: Option<Vec<i64>>,
     #[serde(default)]

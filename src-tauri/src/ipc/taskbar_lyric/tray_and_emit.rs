@@ -274,10 +274,21 @@ impl LyricWindowManager {
                     && !state_snapshot.mode_switching
                     && !state_snapshot.visibility_exiting));
 
-        let want_tb_ignore = if !want_tb_visible
-            || is_snap_preview
-            || !state_snapshot.hover_active
-            || is_dragging
+        // 退场动画窗口期内避免对可见工具栏窗口翻转 WS_EX_LAYERED，防止 DWM 重建合成树吞掉消失动画；
+        // 待退场结束窗口 SW_HIDE 后再统一恢复穿透样式
+        let hold_clickable_during_exit = want_tb_visible
+            && keep_tb_for_exit
+            && !state_snapshot.hover_active
+            && !is_snap_preview
+            && !is_dragging
+            && !state_snapshot.snap_docking
+            && prev_toolbar_ignore_cursor == Some(false);
+
+        let want_tb_ignore = if !want_tb_visible || is_snap_preview || is_dragging {
+            true
+        } else if hold_clickable_during_exit {
+            false
+        } else if !state_snapshot.hover_active
             || state_snapshot.mode_switching
             || state_snapshot.visibility_exiting
         {
@@ -287,16 +298,6 @@ impl LyricWindowManager {
         } else {
             false
         };
-
-        if force_resync || want_tb_visible || prev_toolbar_ignore_cursor != Some(want_tb_ignore) {
-            #[cfg(target_os = "windows")]
-            win32_impl::set_ignore_cursor_events_raw(tb_win, want_tb_ignore);
-            #[cfg(not(target_os = "windows"))]
-            if force_resync || prev_toolbar_ignore_cursor != Some(want_tb_ignore) {
-                let _ = tb_win.set_ignore_cursor_events(want_tb_ignore);
-            }
-            next_toolbar_ignore_cursor = Some(want_tb_ignore);
-        }
 
         if !want_tb_visible {
             #[cfg(target_os = "windows")]
@@ -318,6 +319,15 @@ impl LyricWindowManager {
                 let _ = tb_win.hide();
             }
             next_toolbar_vis = Some(false);
+            if force_resync || prev_toolbar_ignore_cursor != Some(want_tb_ignore) {
+                #[cfg(target_os = "windows")]
+                win32_impl::set_ignore_cursor_events_raw(tb_win, want_tb_ignore);
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = tb_win.set_ignore_cursor_events(want_tb_ignore);
+                }
+                next_toolbar_ignore_cursor = Some(want_tb_ignore);
+            }
             if !is_dragging && !state_snapshot.snap_docking {
                 if let Some(rect) = target_toolbar_rect {
                     #[cfg(target_os = "windows")]
@@ -353,6 +363,15 @@ impl LyricWindowManager {
                 }
             }
         } else {
+            if force_resync || prev_toolbar_ignore_cursor != Some(want_tb_ignore) {
+                #[cfg(target_os = "windows")]
+                win32_impl::set_ignore_cursor_events_raw(tb_win, want_tb_ignore);
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = tb_win.set_ignore_cursor_events(want_tb_ignore);
+                }
+                next_toolbar_ignore_cursor = Some(want_tb_ignore);
+            }
             #[cfg(target_os = "windows")]
             let desired_tb_owner = if is_snap_preview {
                 win32_impl::find_taskbar_hwnd_raw()

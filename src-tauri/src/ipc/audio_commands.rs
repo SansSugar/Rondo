@@ -59,36 +59,20 @@ fn eq_preset_name(preset: EqPreset) -> &'static str {
 #[tauri::command]
 pub async fn pause_track(state: State<'_, AppAudioState>) -> Result<(), String> {
     let engine = state.engine.clone();
-    let config_mgr = state.config_mgr.clone();
     let win_integration = state.win_integration.clone();
     let stream_mgr = state.stream_mgr.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let (track_id, pos_ms, dur_ms, has_track) = {
+        let (pos_ms, dur_ms, has_track) = {
             let mut eng = engine.lock();
             eng.pause().map_err(|e| e.to_string())?;
             (
-                eng.current_track_id(),
                 eng.position_ms(),
                 eng.duration_ms(),
                 eng.current_file().is_some(),
             )
         };
         stream_mgr.wake();
-        if let Some(tid) = track_id {
-            config_mgr.update_fast(|cfg| {
-                let mut changed = false;
-                if cfg.playback.last_track_id != Some(tid) {
-                    cfg.playback.last_track_id = Some(tid);
-                    changed = true;
-                }
-                if cfg.playback.last_position_ms != pos_ms {
-                    cfg.playback.last_position_ms = pos_ms;
-                    changed = true;
-                }
-                changed
-            });
-        }
         win_integration.on_playback_state_changed(false, has_track, pos_ms, dur_ms);
         Ok(())
     })
@@ -123,35 +107,16 @@ pub async fn resume_track(state: State<'_, AppAudioState>) -> Result<(), String>
 #[tauri::command]
 pub async fn stop_track(state: State<'_, AppAudioState>) -> Result<(), String> {
     let engine = state.engine.clone();
-    let config_mgr = state.config_mgr.clone();
     let win_integration = state.win_integration.clone();
     let stream_mgr = state.stream_mgr.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let (track_id, dur_ms, has_track) = {
+        let (dur_ms, has_track) = {
             let mut eng = engine.lock();
             eng.stop().map_err(|e| e.to_string())?;
-            (
-                eng.current_track_id(),
-                eng.duration_ms(),
-                eng.current_file().is_some(),
-            )
+            (eng.duration_ms(), eng.current_file().is_some())
         };
         stream_mgr.wake();
-        if let Some(tid) = track_id {
-            config_mgr.update_fast(|cfg| {
-                let mut changed = false;
-                if cfg.playback.last_track_id != Some(tid) {
-                    cfg.playback.last_track_id = Some(tid);
-                    changed = true;
-                }
-                if cfg.playback.last_position_ms != 0 {
-                    cfg.playback.last_position_ms = 0;
-                    changed = true;
-                }
-                changed
-            });
-        }
         win_integration.on_playback_state_changed(false, has_track, 0, dur_ms);
         Ok(())
     })
@@ -162,16 +127,14 @@ pub async fn stop_track(state: State<'_, AppAudioState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn seek_track(position_ms: u32, state: State<'_, AppAudioState>) -> Result<(), String> {
     let engine = state.engine.clone();
-    let config_mgr = state.config_mgr.clone();
     let win_integration = state.win_integration.clone();
     let stream_mgr = state.stream_mgr.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let (track_id, actual_pos, dur_ms, is_playing, has_track) = {
+        let (actual_pos, dur_ms, is_playing, has_track) = {
             let mut eng = engine.lock();
             eng.seek(position_ms).map_err(|e| e.to_string())?;
             (
-                eng.current_track_id(),
                 eng.position_ms(),
                 eng.duration_ms(),
                 eng.is_playing(),
@@ -179,20 +142,6 @@ pub async fn seek_track(position_ms: u32, state: State<'_, AppAudioState>) -> Re
             )
         };
         stream_mgr.wake();
-        if let Some(tid) = track_id {
-            config_mgr.update_fast(|cfg| {
-                let mut changed = false;
-                if cfg.playback.last_track_id != Some(tid) {
-                    cfg.playback.last_track_id = Some(tid);
-                    changed = true;
-                }
-                if cfg.playback.last_position_ms != actual_pos {
-                    cfg.playback.last_position_ms = actual_pos;
-                    changed = true;
-                }
-                changed
-            });
-        }
         win_integration.on_seek(is_playing, has_track, actual_pos, dur_ms);
         Ok(())
     })

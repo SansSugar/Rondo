@@ -192,16 +192,12 @@ pub async fn play_library_track(
         }
 
         config_mgr.update_fast(|cfg| {
-            let mut changed = false;
             if cfg.playback.last_track_id != Some(track.id) {
                 cfg.playback.last_track_id = Some(track.id);
-                changed = true;
+                true
+            } else {
+                false
             }
-            if cfg.playback.last_position_ms != 0 {
-                cfg.playback.last_position_ms = 0;
-                changed = true;
-            }
-            changed
         });
 
         let custom_cover = db
