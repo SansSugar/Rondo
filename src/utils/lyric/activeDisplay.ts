@@ -1,6 +1,7 @@
 /**
  * 桌面/任务栏双栖歌词激活行解析与任务栏两段折行接力调度。
- * 复用 `LyricStructure` 过滤演职员表（`metadata`）与间奏标记行（`marker`），避免次行预演或前奏挂出非唱词。
+ * 与主舞台 `LyricsStage` 对齐：切歌与前奏期按时间轴完整展示前导歌名/作词/作曲等元信息行，
+ * 正文期遇空行、间奏标记行或尾注演职员行时保持上一句有效唱词完成态。
  */
 
 import type { LyricLine, Track } from "../../types/library";
@@ -120,6 +121,40 @@ function getCachedStructure(
   return structure;
 }
 
+function isDisplayableIntroRole(role: LyricStructure["roles"][number]): boolean {
+  return role === "singing" || role === "metadata";
+}
+
+function findNextDisplayableAfter(
+  structure: LyricStructure,
+  fromIdx: number
+): number {
+  const { roles, firstSingingIdx, nextSingingIdxByLine } = structure;
+  // 进入首句正式唱词前，次行按时间轴顺延展示后续元信息行直至首句唱词；进入正文后仅预览下一句有效唱词
+  if (firstSingingIdx === -1 || fromIdx < firstSingingIdx) {
+    for (let i = fromIdx + 1; i < roles.length; i++) {
+      if (isDisplayableIntroRole(roles[i])) {
+        return i;
+      }
+    }
+    return -1;
+  }
+  return nextSingingIdxByLine[fromIdx];
+}
+
+function findPrevDisplayableBefore(
+  structure: LyricStructure,
+  fromIdx: number
+): number {
+  const { roles } = structure;
+  for (let i = fromIdx - 1; i >= 0; i--) {
+    if (isDisplayableIntroRole(roles[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function resolveActiveLyricDisplay(
   lyrics: LyricLine[],
   positionMs: number,
@@ -143,8 +178,9 @@ export function resolveActiveLyricDisplay(
   const structure =
     structureOverride ?? getCachedStructure(lyrics, currentTrack, durationMs);
   const firstSingingIdx = structure.firstSingingIdx;
+  const firstDisplayableIdx = structure.roles.findIndex(isDisplayableIntroRole);
 
-  if (firstSingingIdx === -1) {
+  if (firstDisplayableIdx === -1) {
     return {
       mode: "empty",
       lineIndex: -1,
@@ -157,28 +193,39 @@ export function resolveActiveLyricDisplay(
     };
   }
 
-  const curIdx = findLyricIndexAt(lyrics, positionMs);
-
-  // 前奏期（含前导作词/作曲演职员与纯音乐标记行）：直接锚定首句真正唱词，不把演职员表挂在任务栏
-  if (curIdx < firstSingingIdx) {
-    const firstLine = lyrics[firstSingingIdx];
-    const nextRaw = firstSingingIdx + 1 < lyrics.length ? lyrics[firstSingingIdx + 1] : null;
-    const nextSingingIdx = structure.nextSingingIdxByLine[firstSingingIdx];
-    const nextSinging = nextSingingIdx >= 0 ? lyrics[nextSingingIdx] : null;
-    const transText = firstLine.translation?.trim() || "";
+  const buildLineResult = (
+    idx: number,
+    endMs: number,
+    isCompletedHold?: boolean
+  ): ActiveLyricDisplay => {
+    const line = lyrics[idx];
+    const nextIdx = findNextDisplayableAfter(structure, idx);
+    const nextLine = nextIdx >= 0 ? lyrics[nextIdx] : null;
+    const transText = line.translation?.trim() || "";
     const hasTrans = Boolean(transText);
     return {
       mode: "line",
-      lineIndex: firstSingingIdx,
-      currentLine: firstLine,
-      secondaryText: transText || nextSinging?.text.trim() || null,
+      lineIndex: idx,
+      currentLine: line,
+      secondaryText: transText || nextLine?.text.trim() || null,
       secondaryIsTranslation: hasTrans,
-      nextLineIndex: hasTrans ? -1 : nextSingingIdx,
-      startMs: firstLine.time_ms,
-      endMs: nextRaw
-        ? nextRaw.time_ms
-        : Math.max(durationMs, firstLine.time_ms + 3000),
+      nextLineIndex: hasTrans ? -1 : nextIdx,
+      startMs: line.time_ms,
+      endMs,
+      ...(isCompletedHold ? { isCompletedHold: true } : {}),
     };
+  };
+
+  const curIdx = findLyricIndexAt(lyrics, positionMs);
+
+  // 尚未到达首条可展示歌词（含首行歌名/作词/作曲元信息）的时间点时，锚定首条可展示行（与主界面一致）
+  if (curIdx < firstDisplayableIdx) {
+    const firstLine = lyrics[firstDisplayableIdx];
+    const nextRaw = firstDisplayableIdx + 1 < lyrics.length ? lyrics[firstDisplayableIdx + 1] : null;
+    const endMs = nextRaw
+      ? nextRaw.time_ms
+      : Math.max(durationMs, firstLine.time_ms + 3000);
+    return buildLineResult(firstDisplayableIdx, endMs);
   }
 
   const cur = lyrics[curIdx];
@@ -186,29 +233,47 @@ export function resolveActiveLyricDisplay(
   const rawLineEnd = nextRaw
     ? nextRaw.time_ms
     : Math.max(durationMs, cur.time_ms + 3500);
-  const nextSingingIdx = structure.nextSingingIdxByLine[curIdx];
-  const nextSinging = nextSingingIdx >= 0 ? lyrics[nextSingingIdx] : null;
+  const role = structure.roles[curIdx];
+  const inIntroPhase = firstSingingIdx === -1 || curIdx < firstSingingIdx;
 
-  // 当前时间点落在空行、间奏标记行或曲尾演职员行时，保持上一句有效唱词完成态，不串显非唱词文本
-  if (structure.roles[curIdx] !== "singing") {
+  // 前奏/开场阶段：正常按时间轴展示元信息与唱词，仅在穿插空行或间奏标记行时保持前一条已完成文本
+  if (inIntroPhase) {
+    if (isDisplayableIntroRole(role)) {
+      return buildLineResult(curIdx, rawLineEnd);
+    }
+    const prevIdx = findPrevDisplayableBefore(structure, curIdx);
+    if (prevIdx >= 0) {
+      return buildLineResult(prevIdx, cur.time_ms, true);
+    }
+    const nextIdx = findNextDisplayableAfter(structure, curIdx);
+    if (nextIdx >= 0) {
+      const nextRawAfter = nextIdx + 1 < lyrics.length ? lyrics[nextIdx + 1] : null;
+      return buildLineResult(
+        nextIdx,
+        nextRawAfter ? nextRawAfter.time_ms : Math.max(durationMs, lyrics[nextIdx].time_ms + 3000)
+      );
+    }
+    return {
+      mode: "empty",
+      lineIndex: -1,
+      currentLine: null,
+      secondaryText: null,
+      secondaryIsTranslation: false,
+      nextLineIndex: -1,
+      startMs: cur.time_ms,
+      endMs: rawLineEnd,
+    };
+  }
+
+  // 进入正式唱词后：当前时间点落在空行、间奏标记行或曲尾演职员行时，保持上一句有效唱词完成态
+  if (role !== "singing") {
     const prevSingingIdx = structure.prevSingingIdxByLine[curIdx];
     if (prevSingingIdx >= 0) {
-      const prevLine = lyrics[prevSingingIdx];
-      const prevTrans = prevLine.translation?.trim() || "";
-      const hasTrans = Boolean(prevTrans);
-      return {
-        mode: "line",
-        lineIndex: prevSingingIdx,
-        currentLine: prevLine,
-        secondaryText: prevTrans || nextSinging?.text.trim() || null,
-        secondaryIsTranslation: hasTrans,
-        nextLineIndex: hasTrans ? -1 : nextSingingIdx,
-        startMs: prevLine.time_ms,
-        endMs: cur.time_ms,
-        isCompletedHold: true,
-      };
+      return buildLineResult(prevSingingIdx, cur.time_ms, true);
     }
 
+    const nextSingingIdx = structure.nextSingingIdxByLine[curIdx];
+    const nextSinging = nextSingingIdx >= 0 ? lyrics[nextSingingIdx] : null;
     return {
       mode: "empty",
       lineIndex: -1,
@@ -221,17 +286,5 @@ export function resolveActiveLyricDisplay(
     };
   }
 
-  const curTrans = cur.translation?.trim() || "";
-  const hasTrans = Boolean(curTrans);
-
-  return {
-    mode: "line",
-    lineIndex: curIdx,
-    currentLine: cur,
-    secondaryText: curTrans || nextSinging?.text.trim() || null,
-    secondaryIsTranslation: hasTrans,
-    nextLineIndex: hasTrans ? -1 : nextSingingIdx,
-    startMs: cur.time_ms,
-    endMs: rawLineEnd,
-  };
+  return buildLineResult(curIdx, rawLineEnd);
 }
