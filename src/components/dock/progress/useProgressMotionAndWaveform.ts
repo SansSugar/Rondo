@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { animate, useMotionValue, useTransform } from "framer-motion";
 import { realtimeBus } from "../../../stores/realtimeBus";
+import { subscribeStageFrame } from "../../../utils/framePacer";
 import { formatProgressTime } from "./ProgressPreviewBubble";
 import {
   useProgressWaveform,
@@ -438,6 +439,56 @@ export function useProgressMotionAndWaveform({
   );
 
   useEffect(() => {
+    // 播放中将进度条 3 处 transform 写入对齐主舞台 60Hz 同相位 VSync 帧，消除与后端 16ms 推流错相导致的双倍合成
+    let unsubFrame: (() => void) | null = null;
+    let lastSyncedPos = -1;
+    let lastSyncedDur = -1;
+
+    const stopFrame = () => {
+      unsubFrame?.();
+      unsubFrame = null;
+    };
+
+    const syncFromTelemetry = (posMs: number, dataDurMs: number, force = false) => {
+      if (isDraggingRef.current || optimisticSeekMsRef.current !== null) {
+        return;
+      }
+      if (!force && posMs === lastSyncedPos && dataDurMs === lastSyncedDur) {
+        return;
+      }
+      lastSyncedPos = posMs;
+      lastSyncedDur = dataDurMs;
+      const dur = dataDurMs > 0 ? dataDurMs : durationMsRef.current;
+      const liveRatio = dur > 0 ? Math.max(0, Math.min(1, posMs / dur)) : 0;
+      syncLeftTimeMs(posMs);
+      syncWaveformColors(liveRatio);
+
+      // 被动播放期间仅当轨道物理位移 >= 0.35px 或发生回卷时推进 MotionValue，消除亚像素级高频 Framer Motion 错相提交
+      const trackW = grooveWidthMv.get() || 440;
+      const prevR = prevRatioRef.current;
+      const isWrapBack = prevR - liveRatio > 0.008;
+      if (force || isWrapBack || Math.abs(liveRatio - prevR) * trackW >= 0.35) {
+        applyVisualRatio(liveRatio, true);
+      }
+    };
+
+    const tickProgress = () => {
+      syncFromTelemetry(realtimeBus.positionMs, realtimeBus.durationMs);
+      if (!realtimeBus.isPlaying) {
+        stopFrame();
+      }
+    };
+
+    const ensureFrame = () => {
+      if (!unsubFrame) {
+        unsubFrame = subscribeStageFrame(tickProgress);
+      }
+    };
+
+    if (realtimeBus.isPlaying) {
+      ensureFrame();
+    }
+
     const unsubscribe = realtimeBus.subscribe((data) => {
       if (
         optimisticSeekMsRef.current !== null &&
@@ -451,19 +502,18 @@ export function useProgressMotionAndWaveform({
         setOptimisticSeekMs(null);
       }
 
-      if (isDraggingRef.current || optimisticSeekMsRef.current !== null) {
-        return;
+      if (data.isPlaying) {
+        ensureFrame();
+      } else {
+        syncFromTelemetry(data.positionMs, data.durationMs, true);
       }
-
-      const dur = data.durationMs > 0 ? data.durationMs : durationMsRef.current;
-      const liveRatio = dur > 0 ? Math.max(0, Math.min(1, data.positionMs / dur)) : 0;
-      applyVisualRatio(liveRatio, true);
-      syncLeftTimeMs(data.positionMs);
-      syncWaveformColors(liveRatio);
     });
 
-    return unsubscribe;
-  }, [applyVisualRatio, syncLeftTimeMs, syncWaveformColors]);
+    return () => {
+      unsubscribe();
+      stopFrame();
+    };
+  }, [applyVisualRatio, grooveWidthMv, syncLeftTimeMs, syncWaveformColors]);
 
   useLayoutEffect(() => {
     if (isDragging && dragRatio !== null) {

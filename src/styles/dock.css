@@ -314,7 +314,6 @@
   cursor: default;
   position: relative;
   isolation: isolate;
-  transform: translateZ(0);
   transition: color 150ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -327,8 +326,6 @@
   opacity: 0;
   pointer-events: none;
   z-index: 0;
-  transform: translateZ(0);
-  backface-visibility: hidden;
   transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
               background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
 }

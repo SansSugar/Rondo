@@ -481,6 +481,8 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                             rotateX: targetRotateX,
                             opacity: targetOpacity,
                             filter: animateFilter,
+                            // 终态无模糊时强制剥离 Framer Motion 残留的 filter: blur(0px)，消除中心 3 行多余离屏 RenderSurface
+                            transitionEnd: targetBlur === 0 ? { filter: "none" } : undefined,
                           }}
                           transition={lineTransition}
                           style={{ transformOrigin: "center center" }}

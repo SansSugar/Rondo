@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef } from "react";
 import { animate, useMotionValue } from "framer-motion";
 import { realtimeBus } from "../../../stores/realtimeBus";
-import { buildIslandBoxShadow } from "./constants";
+import { subscribeStageFrame } from "../../../utils/framePacer";
 import type { DockHoverCursor } from "./DockSlotItem";
 
 export interface UseIslandOpticalEffectsOptions {
   islandRef: React.RefObject<HTMLDivElement | null>;
+  pulseGlowRef: React.RefObject<HTMLDivElement | null>;
   glareRef: React.RefObject<HTMLDivElement | null>;
   containerRef: React.RefObject<HTMLDivElement | null>;
   isDark: boolean;
@@ -14,12 +15,13 @@ export interface UseIslandOpticalEffectsOptions {
 
 /**
  * 底部控制岛高频光学与悬停坐标采样 Hook：
- * - 频谱阴影 0.02 阈值节流直写（窗口休眠期短路）
+ * - 频谱外发光由独立静态阴影叠层的 GPU opacity 驱动（同相位 60Hz 节流，零 box-shadow 重绘）
  * - 缓存控制岛与按钮行 DOMRect（ResizeObserver + resize 更新），指针滑过零强制重排
  * - 以 MotionValue 驱动光标高光与 9 个槽位高斯力场，实现滑过底栏零 React 重渲染
  */
 export function useIslandOpticalEffects({
   islandRef,
+  pulseGlowRef,
   glareRef,
   containerRef,
   isDark,
@@ -57,35 +59,69 @@ export function useIslandOpticalEffects({
   }, [islandRef, containerRef]);
 
   useEffect(() => {
-    let lastPulse = -1;
-    const applyShadow = (pulse: number) => {
-      if (!islandRef.current) return;
-      islandRef.current.style.boxShadow = buildIslandBoxShadow(isDarkRef.current, pulse);
-    };
-    applyShadow(0);
+    let lastOpacity = -1;
+    let unsubFrame: (() => void) | null = null;
 
-    const unsubscribe = realtimeBus.subscribe((state) => {
-      if (suspendedRef.current || !islandRef.current) return;
-      if (!state.isPlaying || state.spectrumLength === 0) {
-        if (lastPulse !== 0) {
-          lastPulse = 0;
-          applyShadow(0);
+    const applyOpacity = (val: number) => {
+      if (!pulseGlowRef.current) return;
+      pulseGlowRef.current.style.opacity = val.toFixed(2);
+    };
+
+    const stopFrame = () => {
+      unsubFrame?.();
+      unsubFrame = null;
+    };
+
+    const tickGlow = () => {
+      if (suspendedRef.current || !pulseGlowRef.current) return;
+      if (!realtimeBus.isPlaying || realtimeBus.spectrumLength === 0) {
+        if (lastOpacity !== 0) {
+          lastOpacity = 0;
+          applyOpacity(0);
         }
+        stopFrame();
         return;
       }
-      const count = Math.min(20, state.spectrumLength);
+      const count = Math.min(20, realtimeBus.spectrumLength);
       let sum = 0;
-      for (let i = 0; i < count; i++) sum += state.spectrum[i] || 0;
+      for (let i = 0; i < count; i++) sum += realtimeBus.spectrum[i] || 0;
       const energy = Math.min(sum / count, 1);
-      const pulse = energy * 0.28;
-      if (Math.abs(pulse - lastPulse) > 0.02) {
-        lastPulse = pulse;
-        applyShadow(pulse);
+      const nextOpacity = energy * 0.55;
+      if (Math.abs(nextOpacity - lastOpacity) >= 0.03) {
+        lastOpacity = nextOpacity;
+        applyOpacity(nextOpacity);
+      }
+    };
+
+    const ensureFrame = () => {
+      if (!unsubFrame) {
+        unsubFrame = subscribeStageFrame(tickGlow);
+      }
+    };
+
+    if (realtimeBus.isPlaying && !suspendedRef.current) {
+      ensureFrame();
+    } else {
+      lastOpacity = 0;
+      applyOpacity(0);
+    }
+
+    const unsubscribe = realtimeBus.subscribe((state) => {
+      if (suspendedRef.current) return;
+      if (state.isPlaying) {
+        ensureFrame();
+      } else if (lastOpacity !== 0) {
+        lastOpacity = 0;
+        applyOpacity(0);
+        stopFrame();
       }
     });
 
-    return () => unsubscribe();
-  }, [isDark, islandRef]);
+    return () => {
+      unsubscribe();
+      stopFrame();
+    };
+  }, [isDark, pulseGlowRef]);
 
   const handleIslandPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {

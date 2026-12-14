@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { animate, useSpring } from "framer-motion";
+import { animate, useMotionValue } from "framer-motion";
 import { realtimeBus } from "../../../stores/realtimeBus";
+import { subscribeStageFrame } from "../../../utils/framePacer";
 
 // 唱臂循迹角度常量（248×248 底座坐标系，轴承圆心 217.5, 30.5，黑胶 210×210，停靠支架 240.22, 148.30）
 export const TONEARM_PARK_ANGLE = -19.1;
@@ -20,7 +21,7 @@ export interface UseTurntableKinematicsOptions {
   suspended: boolean;
   isFullVinylMode: boolean;
   bassEnergy?: number;
-  sleeveRef: React.RefObject<HTMLDivElement | null>;
+  sleeveGlowRef: React.RefObject<HTMLDivElement | null>;
 }
 
 /**
@@ -39,7 +40,7 @@ export function useTurntableKinematics({
   suspended,
   isFullVinylMode,
   bassEnergy,
-  sleeveRef,
+  sleeveGlowRef,
 }: UseTurntableKinematicsOptions) {
   const [isDiscSwapping, setIsDiscSwapping] = useState<boolean>(false);
   const [isCueUp, setIsCueUp] = useState<boolean>(false);
@@ -50,7 +51,7 @@ export function useTurntableKinematics({
   const angleRef = useRef<number>(0);
   const velocityRef = useRef<number>(0); // deg/s
   const lastTimeRef = useRef<number>(performance.now());
-  const rafIdRef = useRef<number | null>(null);
+  const unsubSpinFrameRef = useRef<(() => void) | null>(null);
   const wasSuspendedRef = useRef<boolean>(suspended);
 
   const applyDiscOpticalPose = useCallback((angleDeg: number) => {
@@ -106,21 +107,17 @@ export function useTurntableKinematics({
       }
 
       if (!isPlaying && velocityRef.current === 0) {
-        rafIdRef.current = null;
-        return;
+        unsubSpinFrameRef.current?.();
+        unsubSpinFrameRef.current = null;
       }
-
-      rafIdRef.current = requestAnimationFrame(loop);
     };
 
     lastTimeRef.current = performance.now();
-    rafIdRef.current = requestAnimationFrame(loop);
+    unsubSpinFrameRef.current = subscribeStageFrame(loop);
 
     return () => {
-      if (rafIdRef.current) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
+      unsubSpinFrameRef.current?.();
+      unsubSpinFrameRef.current = null;
     };
   }, [isPlaying, suspended, applyDiscOpticalPose]);
 
@@ -267,45 +264,69 @@ export function useTurntableKinematics({
       ? TONEARM_PARK_ANGLE
       : TONEARM_START_ANGLE + initialRatio * TONEARM_SWEEP_SPAN;
 
-  const armSpringAngle = useSpring(initialArmAngle, { stiffness: 120, damping: 20 });
+  // 仅在启停、切歌、Seek 等明显角度跳变时启用弹簧动画；正常循迹（~0.08°/s）直写角度，避免常驻弹簧锁死 160Hz 合成管线
+  const armSpringAngle = useMotionValue(initialArmAngle);
+  const armSpringCtrlRef = useRef<ReturnType<typeof animate> | null>(null);
   const prevSuspendedForArmRef = useRef<boolean>(suspended);
+
+  const springArmTo = useCallback(
+    (target: number) => {
+      armSpringCtrlRef.current?.stop();
+      armSpringCtrlRef.current = animate(armSpringAngle, target, {
+        type: "spring",
+        stiffness: 120,
+        damping: 20,
+        onComplete: () => {
+          armSpringCtrlRef.current = null;
+        },
+      });
+    },
+    [armSpringAngle]
+  );
+
+  useEffect(() => {
+    return () => {
+      armSpringCtrlRef.current?.stop();
+      armSpringCtrlRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (bassEnergy !== undefined || suspended || isFullVinylMode || !isPlaying) {
       if (lastSleeveEnergyRef.current !== 0) {
         lastSleeveEnergyRef.current = 0;
-        sleeveRef.current?.style.setProperty("--bass-energy", "0");
+        if (sleeveGlowRef.current) {
+          sleeveGlowRef.current.style.opacity = "0";
+        }
       }
+      return;
     }
-  }, [bassEnergy, suspended, isFullVinylMode, isPlaying, sleeveRef]);
+
+    // 与主舞台 60Hz 同相位帧合批更新封套呼吸外发光透明度（纯 GPU 合成属性，零重绘）
+    const unsubGlow = subscribeStageFrame(() => {
+      if (!sleeveGlowRef.current || suspendedRef.current || isFullVinylModeRef.current) return;
+      let energy = 0;
+      if (realtimeBus.isPlaying && realtimeBus.spectrumLength > 0) {
+        const sampleCount = Math.min(20, realtimeBus.spectrumLength);
+        let sum = 0;
+        for (let i = 0; i < sampleCount; i++) {
+          sum += realtimeBus.spectrum[i] || 0;
+        }
+        energy = Math.min(sum / sampleCount, 1);
+      }
+      if (
+        (energy === 0 && lastSleeveEnergyRef.current !== 0) ||
+        Math.abs(energy - lastSleeveEnergyRef.current) >= BASS_ENERGY_STEP_THRESHOLD
+      ) {
+        lastSleeveEnergyRef.current = energy;
+        sleeveGlowRef.current.style.opacity = (energy * 0.55).toFixed(2);
+      }
+    });
+    return unsubGlow;
+  }, [bassEnergy, suspended, isFullVinylMode, isPlaying, sleeveGlowRef]);
 
   useEffect(() => {
     const unsubscribe = realtimeBus.subscribe((state) => {
-      // 封套可见且播放中时，按 0.02 阈值节流直写至封套叶子 DOM，避免污染主舞台祖先节点
-      if (
-        bassEnergy === undefined &&
-        !suspendedRef.current &&
-        !isFullVinylModeRef.current &&
-        sleeveRef.current
-      ) {
-        let energy = 0;
-        if (state.isPlaying && state.spectrumLength > 0) {
-          const sampleCount = Math.min(20, state.spectrumLength);
-          let sum = 0;
-          for (let i = 0; i < sampleCount; i++) {
-            sum += state.spectrum[i] || 0;
-          }
-          energy = Math.min(sum / sampleCount, 1);
-        }
-        if (
-          (energy === 0 && lastSleeveEnergyRef.current !== 0) ||
-          Math.abs(energy - lastSleeveEnergyRef.current) >= BASS_ENERGY_STEP_THRESHOLD
-        ) {
-          lastSleeveEnergyRef.current = energy;
-          sleeveRef.current.style.setProperty("--bass-energy", energy.toFixed(2));
-        }
-      }
-
       const dur = durationMsRef.current > 0 ? durationMsRef.current : trackDurationRef.current;
       if (dur <= 0) return;
 
@@ -340,15 +361,22 @@ export function useTurntableKinematics({
       prevPositionRef.current = state.positionMs;
 
       const currentR = Math.min(Math.max(state.positionMs / dur, 0), 1);
-      if (Math.abs(currentR - lastRatioRef.current) >= 0.001) {
+      const targetAngle = TONEARM_START_ANGLE + currentR * TONEARM_SWEEP_SPAN;
+      const prevAngle = TONEARM_START_ANGLE + lastRatioRef.current * TONEARM_SWEEP_SPAN;
+      const deltaDeg = Math.abs(targetAngle - prevAngle);
+      if (deltaDeg >= 0.04) {
         lastRatioRef.current = currentR;
         if (!suspendedRef.current && overrideAngleRef.current === null && isPlayingRef.current) {
-          armSpringAngle.set(TONEARM_START_ANGLE + currentR * TONEARM_SWEEP_SPAN);
+          if (deltaDeg >= 0.35 || isRecentUserSeek) {
+            springArmTo(targetAngle);
+          } else if (!armSpringCtrlRef.current) {
+            armSpringAngle.set(targetAngle);
+          }
         }
       }
     });
     return unsubscribe;
-  }, [armSpringAngle, bassEnergy, runCueToStartSequence, sleeveRef]);
+  }, [armSpringAngle, runCueToStartSequence, springArmTo]);
 
   useEffect(() => {
     const justRestored = prevSuspendedForArmRef.current && !suspended;
@@ -367,12 +395,14 @@ export function useTurntableKinematics({
         : TONEARM_START_ANGLE + freshRatio * TONEARM_SWEEP_SPAN;
 
     if (justRestored) {
+      armSpringCtrlRef.current?.stop();
+      armSpringCtrlRef.current = null;
       armSpringAngle.jump(target);
       return;
     }
 
-    armSpringAngle.set(target);
-  }, [armSpringAngle, suspended, durationMs, trackDurationMs, overrideAngle, isPlaying]);
+    springArmTo(target);
+  }, [armSpringAngle, suspended, durationMs, trackDurationMs, overrideAngle, isPlaying, springArmTo]);
 
   return {
     discRef,

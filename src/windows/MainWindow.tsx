@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { motion, AnimatePresence } from "framer-motion";
 import { usePlayerStore } from "../stores/usePlayerStore";
 import { realtimeBus } from "../stores/realtimeBus";
+import { subscribeStageFrame } from "../utils/framePacer";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { useSettingsStore } from "../stores/useSettingsStore";
 import { toast } from "../stores/useToastStore";
@@ -181,15 +182,22 @@ export const MainWindow: React.FC = () => {
       return;
     }
 
-    const unsubscribe = realtimeBus.subscribe((state) => {
+    // 与主舞台 60Hz 同相位帧合批写入，避免后端推流异步错相触发额外 BeginMainFrame
+    let unsubFrame: (() => void) | null = null;
+    const stopFrame = () => {
+      unsubFrame?.();
+      unsubFrame = null;
+    };
+
+    const tickBokeh = () => {
       if (!bokehRef.current) return;
 
       let rawEnergy = 0;
-      if (state.spectrumLength > 0 && state.isPlaying) {
-        const sampleCount = Math.min(20, state.spectrumLength);
+      if (realtimeBus.spectrumLength > 0 && realtimeBus.isPlaying) {
+        const sampleCount = Math.min(20, realtimeBus.spectrumLength);
         let sum = 0;
         for (let i = 0; i < sampleCount; i++) {
-          sum += state.spectrum[i] || 0;
+          sum += realtimeBus.spectrum[i] || 0;
         }
         rawEnergy = Math.min(sum / sampleCount, 1);
       }
@@ -208,8 +216,31 @@ export const MainWindow: React.FC = () => {
         lastWrittenBokehEnergyRef.current = nextVal;
         bokehRef.current.style.setProperty("--bass-energy", nextVal.toFixed(2));
       }
+
+      if (!realtimeBus.isPlaying && nextVal === 0) {
+        stopFrame();
+      }
+    };
+
+    const ensureFrame = () => {
+      if (!unsubFrame) {
+        unsubFrame = subscribeStageFrame(tickBokeh);
+      }
+    };
+
+    if (realtimeBus.isPlaying || lastWrittenBokehEnergyRef.current !== 0) {
+      ensureFrame();
+    }
+
+    const unsubscribe = realtimeBus.subscribe((state) => {
+      if (state.isPlaying || lastWrittenBokehEnergyRef.current !== 0) {
+        ensureFrame();
+      }
     });
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      stopFrame();
+    };
   }, [gaussianBokehBackground, panel.activePanel, isWindowSuspended]);
 
   const handleAdjustLyricOffset = useCallback(

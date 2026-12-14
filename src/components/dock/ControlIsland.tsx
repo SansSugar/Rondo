@@ -64,6 +64,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
   const { t, locale } = useTranslation();
 
   const islandRef = useRef<HTMLDivElement | null>(null);
+  const pulseGlowRef = useRef<HTMLDivElement | null>(null);
   const glareRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const volumeWheelHandlerRef = useRef<React.WheelEventHandler<HTMLDivElement> | null>(null);
@@ -80,6 +81,7 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
     setHoverCursor,
   } = useIslandOpticalEffects({
     islandRef,
+    pulseGlowRef,
     glareRef,
     containerRef,
     isDark,
@@ -399,7 +401,19 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
         onFlightComplete={finalizeFlightLanding}
       />
 
-      <div>
+      <div className="relative">
+        {/* 底栏低频呼吸外发光静态阴影叠层：仅通过 GPU opacity 驱动脉冲，避免高频修改 .daylight-quartz-island box-shadow 触发毛玻璃整层重绘 */}
+        <div
+          ref={pulseGlowRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[26px]"
+          style={{
+            opacity: 0,
+            boxShadow: isDark
+              ? "0 24px 52px -10px rgba(0, 0, 0, 0.32), 0 0 32px var(--ambient-glow, rgba(217, 119, 6, 0.22))"
+              : "0 22px 48px -10px rgba(15, 23, 42, 0.08), 0 0 28px var(--ambient-glow, rgba(217, 119, 6, 0.18))",
+          }}
+        />
         <div
           ref={islandRef}
           onPointerMove={handleIslandPointerMove}

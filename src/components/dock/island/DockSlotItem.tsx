@@ -192,6 +192,7 @@ const DockSlotItemInner: React.FC<DockSlotItemProps> = ({
     (itemId === "volume" && isVolumeOpen) ||
     (itemId === "more" && isPodOpen);
   const isItemHovered = !draggingId && hoveredDockId === itemId;
+  const isSlotMotionActive = Boolean(draggingId || isFlying || hoveredDockId !== null);
   const showIndicator = !isDraggedItem && hasSubMenu && (isItemActive || isItemHovered);
 
   const waveOpacityTarget = isDraggedItem ? 0 : waveOpacity;
@@ -397,8 +398,8 @@ const DockSlotItemInner: React.FC<DockSlotItemProps> = ({
           x: hoverX,
           y: hoverY,
           scale: hoverScale,
-          willChange: "transform",
-          backfaceVisibility: "hidden",
+          willChange: isSlotMotionActive ? "transform" : "auto",
+          backfaceVisibility: isSlotMotionActive ? "hidden" : "visible",
           pointerEvents: isDraggedItem ? "none" : "auto",
         }}
       >

@@ -524,9 +524,12 @@ export function useLyricWindowSync(
 
     let lastTickPos = realtimeBus.positionMs;
     let lastTickDur = realtimeBus.durationMs || usePlayerStore.getState().durationMs;
+    let lastSweepWriteAt = 0;
+    const LYRIC_SWEEP_MIN_INTERVAL_MS = 32; // ~30Hz 遮罩推进，肉眼平滑且将透明副窗 Paint/Swap 减半
 
     if (latestWinStateRef.current.effectiveVisible) {
       applySweepAt(lastTickPos);
+      lastSweepWriteAt = performance.now();
     }
 
     const unsub = realtimeBus.subscribe((state) => {
@@ -540,11 +543,13 @@ export function useLyricWindowSync(
       lastTickDur = state.durationMs;
 
       const vr = validRangeRef.current;
+      let rangeSwitched = false;
       if (
         state.durationMs !== vr.dur ||
         state.positionMs < vr.from ||
         state.positionMs >= vr.until
       ) {
+        rangeSwitched = true;
         const next = computeRenderDisplay(
           currentLyrics,
           state.positionMs,
@@ -566,7 +571,11 @@ export function useLyricWindowSync(
           setDisplay(next);
         }
       }
-      applySweepAt(state.positionMs);
+      const now = performance.now();
+      if (rangeSwitched || !state.isPlaying || now - lastSweepWriteAt >= LYRIC_SWEEP_MIN_INTERVAL_MS) {
+        lastSweepWriteAt = now;
+        applySweepAt(state.positionMs);
+      }
     });
 
     return () => unsub();

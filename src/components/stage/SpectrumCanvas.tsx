@@ -2,21 +2,39 @@ import React, { useEffect, useRef, useState, useCallback } from "react";
 import { usePlayerStore } from "../../stores/usePlayerStore";
 import { realtimeBus } from "../../stores/realtimeBus";
 import { poolSpectrumRange, shapeOrderedSpectrum } from "../../utils/spectrumShaping";
+import { subscribeStageFrame } from "../../utils/framePacer";
 
 export type SpectrumMode = "pillars" | "ribbon";
 
 const BAND_COUNT = 56;
 const HALF_BAND_COUNT = BAND_COUNT / 2;
-const ALPHA_BUCKETS = 5;
-const HEIGHT_BUCKETS = 24;
+const BAR_ALPHA_BUCKETS = 6;
+const CAP_ALPHA_BUCKETS = 4;
 
-// 模块级预计算静态几何查表，避免 60fps 循环内重复三角/幂运算
+// 复用静态圆角数组与预计算几何查表，消除 60fps 循环内每帧堆分配与三角/幂运算
+const UP_BAR_RADII = [1.3, 1.3, 0.2, 0.2];
+const DOWN_BAR_RADII = [0.2, 0.2, 1.3, 1.3];
 const DIST_NORMS = new Float32Array(BAND_COUNT);
 const EDGE_TAPERS = new Float32Array(BAND_COUNT);
 const HALF_INDICES = new Uint8Array(BAND_COUNT);
-const ALPHA_BUCKET_INDICES = new Uint8Array(BAND_COUNT);
+const BAR_ALPHA_BUCKET_INDICES = new Uint8Array(BAND_COUNT);
+const BAR_BUCKET_ALPHAS = new Float32Array(BAR_ALPHA_BUCKETS);
 const PAUSED_BASELINES = new Float32Array(BAND_COUNT);
 const CAP_USE_ACCENT = new Uint8Array(BAND_COUNT);
+const EDGE_FADE_ALPHAS = new Float32Array(BAND_COUNT);
+
+function computeEdgeMaskAlpha(normPos: number): number {
+  const edge = Math.min(normPos, 1 - normPos);
+  if (edge >= 0.19) return 1;
+  if (edge <= 0) return 0;
+  // 与原 edgeMask 线性渐变色标（0 -> 0.04:0.14 -> 0.09:0.46 -> 0.14:0.80 -> 0.19:1）平滑一致
+  const t = edge / 0.19;
+  return t * t * (3 - 2 * t);
+}
+
+for (let b = 0; b < BAR_ALPHA_BUCKETS; b++) {
+  BAR_BUCKET_ALPHAS[b] = (b + 1) / BAR_ALPHA_BUCKETS;
+}
 
 for (let i = 0; i < BAND_COUNT; i++) {
   const distNorm = Math.abs(i - (BAND_COUNT - 1) / 2) / (BAND_COUNT / 2);
@@ -25,20 +43,28 @@ for (let i = 0; i < BAND_COUNT; i++) {
       ? 1
       : 0.34 + 0.66 * Math.pow(Math.cos(((distNorm - 0.76) / 0.24) * (Math.PI / 2)), 1.35);
   const centerBlend = Math.max(0, Math.min(1, 1 - (distNorm - 0.22) / 0.50));
+  const normPos = i / (BAND_COUNT - 1);
+  const edgeFade = computeEdgeMaskAlpha(normPos);
+  // 将水平淡出与中心权重合并为每柱静态透明系数，免去每帧整画布 destination-in 离屏混合
+  const combinedAlpha = (0.58 + 0.42 * centerBlend) * edgeFade;
 
   DIST_NORMS[i] = distNorm;
   EDGE_TAPERS[i] = edgeTaper;
+  EDGE_FADE_ALPHAS[i] = edgeFade;
   HALF_INDICES[i] = Math.min(
     HALF_BAND_COUNT - 1,
     Math.floor(Math.abs(i - (BAND_COUNT - 1) / 2))
   );
-  ALPHA_BUCKET_INDICES[i] = Math.min(
-    ALPHA_BUCKETS - 1,
-    Math.max(0, Math.round(centerBlend * (ALPHA_BUCKETS - 1)))
+  BAR_ALPHA_BUCKET_INDICES[i] = Math.min(
+    BAR_ALPHA_BUCKETS - 1,
+    Math.max(0, Math.round(combinedAlpha * (BAR_ALPHA_BUCKETS - 1)))
   );
   PAUSED_BASELINES[i] = Math.max(0, 0.02 * (1 - distNorm * 0.7)) * edgeTaper;
   CAP_USE_ACCENT[i] = distNorm < 0.35 ? 1 : 0;
 }
+
+const RIBBON_EDGE_MASK_CSS =
+  "linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.14) 4%, rgba(0,0,0,0.46) 9%, rgba(0,0,0,0.80) 14%, #000 19%, #000 81%, rgba(0,0,0,0.80) 86%, rgba(0,0,0,0.46) 91%, rgba(0,0,0,0.14) 96%, transparent 100%)";
 
 function traceBezierPoints(
   ctx: CanvasRenderingContext2D,
@@ -65,10 +91,9 @@ function traceBezierPoints(
 
 interface SpectrumGradCache {
   key: string;
-  edgeMask: CanvasGradient;
   capInkColor: string;
-  upGrads: CanvasGradient[][];
-  downGrads: CanvasGradient[][];
+  pillarUpGrad: CanvasGradient | null;
+  pillarDownGrad: CanvasGradient | null;
   upperGrad: CanvasGradient | null;
   lowerSlateGrad: CanvasGradient | null;
   lowerTintGrad: CanvasGradient | null;
@@ -81,7 +106,6 @@ function buildSpectrumGradCache(
   key: string,
   accentColor: string,
   isDark: boolean,
-  logicalWidth: number,
   logicalHeight: number,
   mode: SpectrumMode
 ): SpectrumGradCache {
@@ -89,31 +113,8 @@ function buildSpectrumGradCache(
   const inkRgb = isDark ? "241, 245, 249" : "15, 23, 42";
   const centerY = logicalHeight / 2;
 
-  let maskLeft = 0;
-  let maskRight = logicalWidth;
-  if (mode === "pillars") {
-    const barWidth = 2.6;
-    const barGap = 2.4;
-    const totalBarWidth = BAND_COUNT * barWidth + (BAND_COUNT - 1) * barGap;
-    const startX = Math.max(0, (logicalWidth - totalBarWidth) / 2);
-    maskLeft = startX;
-    maskRight = startX + totalBarWidth;
-  }
-
-  const edgeMask = ctx.createLinearGradient(maskLeft, 0, maskRight, 0);
-  edgeMask.addColorStop(0, "rgba(0, 0, 0, 0)");
-  edgeMask.addColorStop(0.04, "rgba(0, 0, 0, 0.14)");
-  edgeMask.addColorStop(0.09, "rgba(0, 0, 0, 0.46)");
-  edgeMask.addColorStop(0.14, "rgba(0, 0, 0, 0.80)");
-  edgeMask.addColorStop(0.19, "rgba(0, 0, 0, 1)");
-  edgeMask.addColorStop(0.81, "rgba(0, 0, 0, 1)");
-  edgeMask.addColorStop(0.86, "rgba(0, 0, 0, 0.80)");
-  edgeMask.addColorStop(0.91, "rgba(0, 0, 0, 0.46)");
-  edgeMask.addColorStop(0.96, "rgba(0, 0, 0, 0.14)");
-  edgeMask.addColorStop(1, "rgba(0, 0, 0, 0)");
-
-  const upGrads: CanvasGradient[][] = [];
-  const downGrads: CanvasGradient[][] = [];
+  let pillarUpGrad: CanvasGradient | null = null;
+  let pillarDownGrad: CanvasGradient | null = null;
   let upperGrad: CanvasGradient | null = null;
   let lowerSlateGrad: CanvasGradient | null = null;
   let lowerTintGrad: CanvasGradient | null = null;
@@ -121,35 +122,18 @@ function buildSpectrumGradCache(
   if (mode === "pillars") {
     const maxUpH = Math.max(0.8, centerY - 3.5);
     const maxDownH = Math.max(0.8, (centerY - 4.5) * 0.84);
+    const upBottomAlpha = isDark ? 0.36 : 0.45;
+    const downTopAlpha = isDark ? 0.28 : 0.35;
     const downEndAlpha = isDark ? 0.03 : 0.05;
 
-    for (let a = 0; a < ALPHA_BUCKETS; a++) {
-      const centerBlend = a / (ALPHA_BUCKETS - 1);
-      const upBaseAlpha = isDark ? 0.20 + 0.16 * centerBlend : 0.25 + 0.20 * centerBlend;
-      const downBaseAlpha = isDark ? 0.14 + 0.14 * centerBlend : 0.18 + 0.17 * centerBlend;
-      const upBottomColor = `rgba(${baseRgb}, ${upBaseAlpha.toFixed(3)})`;
-      const downTopColor = `rgba(${baseRgb}, ${downBaseAlpha.toFixed(3)})`;
-      const downBottomColor = `rgba(${baseRgb}, ${downEndAlpha})`;
+    pillarUpGrad = ctx.createLinearGradient(0, centerY - maxUpH, 0, centerY);
+    pillarUpGrad.addColorStop(0, accentColor);
+    pillarUpGrad.addColorStop(0.42, accentColor);
+    pillarUpGrad.addColorStop(1, `rgba(${baseRgb}, ${upBottomAlpha})`);
 
-      const upRow: CanvasGradient[] = [];
-      const downRow: CanvasGradient[] = [];
-      for (let h = 0; h < HEIGHT_BUCKETS; h++) {
-        const t = h / (HEIGHT_BUCKETS - 1);
-        const upH = 0.8 + t * Math.max(0, maxUpH - 0.8);
-        const upGrad = ctx.createLinearGradient(0, centerY - upH, 0, centerY);
-        upGrad.addColorStop(0, accentColor);
-        upGrad.addColorStop(1, upBottomColor);
-        upRow.push(upGrad);
-
-        const downH = 0.8 + t * Math.max(0, maxDownH - 0.8);
-        const downGrad = ctx.createLinearGradient(0, centerY, 0, centerY + downH);
-        downGrad.addColorStop(0, downTopColor);
-        downGrad.addColorStop(1, downBottomColor);
-        downRow.push(downGrad);
-      }
-      upGrads.push(upRow);
-      downGrads.push(downRow);
-    }
+    pillarDownGrad = ctx.createLinearGradient(0, centerY, 0, centerY + maxDownH);
+    pillarDownGrad.addColorStop(0, `rgba(${baseRgb}, ${downTopAlpha})`);
+    pillarDownGrad.addColorStop(1, `rgba(${baseRgb}, ${downEndAlpha})`);
   } else {
     const maxUp = centerY - 2.5;
     const maxDown = maxUp * 0.74;
@@ -171,10 +155,9 @@ function buildSpectrumGradCache(
 
   return {
     key,
-    edgeMask,
     capInkColor: `rgba(${inkRgb}, 0.75)`,
-    upGrads,
-    downGrads,
+    pillarUpGrad,
+    pillarDownGrad,
     upperGrad,
     lowerSlateGrad,
     lowerTintGrad,
@@ -235,7 +218,7 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
   isDarkRef.current = isDark;
 
   const lastTimeRef = useRef<number>(performance.now());
-  const rafIdRef = useRef<number | null>(null);
+  const unsubFrameRef = useRef<(() => void) | null>(null);
   const modeMorphRef = useRef<number>(1);
   const ensureRunningRef = useRef<(() => void) | null>(null);
 
@@ -291,14 +274,13 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
       const { width: logicalWidth, height: logicalHeight, dpr } = metricsRef.current;
       const activeColor = accentColorRef.current;
       const darkNow = isDarkRef.current;
-      const cacheKey = `${activeColor}|${darkNow ? 1 : 0}|${logicalWidth}|${logicalHeight}|${mode}`;
+      const cacheKey = `${activeColor}|${darkNow ? 1 : 0}|${logicalHeight}|${mode}`;
       if (!gradCacheRef.current || gradCacheRef.current.key !== cacheKey) {
         gradCacheRef.current = buildSpectrumGradCache(
           ctx,
           cacheKey,
           activeColor,
           darkNow,
-          logicalWidth,
           logicalHeight,
           mode
         );
@@ -379,8 +361,8 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
         }
       }
 
-      ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, logicalWidth, logicalHeight);
 
       const centerY = logicalHeight / 2;
@@ -388,51 +370,82 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
       if (mode === "pillars") {
         const barWidth = 2.6;
         const barGap = 2.4;
+        const barStep = barWidth + barGap;
         const totalBarWidth = BAND_COUNT * barWidth + (BAND_COUNT - 1) * barGap;
         const startX = Math.max(0, (logicalWidth - totalBarWidth) / 2);
         const maxUpH = Math.max(0.8, centerY - 3.5);
         const maxDownH = Math.max(0.8, (centerY - 4.5) * 0.84);
 
-        for (let i = 0; i < BAND_COUNT; i++) {
-          const val = Math.min(Math.max(smoothVals[i] * morph, 0), 1);
-          const peakVal = Math.min(Math.max(peakVals[i] * morph, 0), 1);
-          const x = startX + i * (barWidth + barGap);
-          const alphaBucket = ALPHA_BUCKET_INDICES[i];
-
-          const upH = Math.max(0.8, val * maxUpH);
-          const upY = centerY - upH;
-          const upHBucket = Math.min(
-            HEIGHT_BUCKETS - 1,
-            Math.max(0, Math.round(((upH - 0.8) / Math.max(1e-4, maxUpH - 0.8)) * (HEIGHT_BUCKETS - 1)))
-          );
-          ctx.fillStyle = grads.upGrads[alphaBucket][upHBucket];
-          ctx.beginPath();
-          ctx.roundRect(x, upY, barWidth, upH + 0.2, [1.3, 1.3, 0.2, 0.2]);
-          ctx.fill();
-
-          const downH = Math.max(0.8, val * maxDownH);
-          const downHBucket = Math.min(
-            HEIGHT_BUCKETS - 1,
-            Math.max(0, Math.round(((downH - 0.8) / Math.max(1e-4, maxDownH - 0.8)) * (HEIGHT_BUCKETS - 1)))
-          );
-          ctx.fillStyle = grads.downGrads[alphaBucket][downHBucket];
-          ctx.beginPath();
-          ctx.roundRect(x, centerY, barWidth, downH, [0.2, 0.2, 1.3, 1.3]);
-          ctx.fill();
-
-          const capAlpha = Math.min(1, Math.max(0, (peakVal - 0.04) / 0.10));
-          if (capAlpha > 0.01) {
-            const capGap = 2.0 * capAlpha;
-            const capY = Math.max(2, centerY - peakVal * maxUpH - capGap - 1.4 * capAlpha);
-            ctx.save();
-            ctx.globalAlpha = capAlpha;
-            ctx.fillStyle = CAP_USE_ACCENT[i] ? activeColor : grads.capInkColor;
-            ctx.beginPath();
-            ctx.roundRect(x, capY, barWidth, 1.6, 0.8);
+        // 按静态透明度分桶合批绘制上下频谱柱，将 112 次独立渐变 drawCall 压缩至 <= 12 次
+        ctx.fillStyle = grads.pillarUpGrad!;
+        for (let b = 0; b < BAR_ALPHA_BUCKETS; b++) {
+          let hasPath = false;
+          for (let i = 0; i < BAND_COUNT; i++) {
+            if (BAR_ALPHA_BUCKET_INDICES[i] !== b) continue;
+            const val = Math.min(Math.max(smoothVals[i] * morph, 0), 1);
+            const upH = Math.max(0.8, val * maxUpH);
+            if (!hasPath) {
+              ctx.beginPath();
+              hasPath = true;
+            }
+            ctx.roundRect(startX + i * barStep, centerY - upH, barWidth, upH + 0.2, UP_BAR_RADII);
+          }
+          if (hasPath) {
+            ctx.globalAlpha = BAR_BUCKET_ALPHAS[b];
             ctx.fill();
-            ctx.restore();
           }
         }
+
+        ctx.fillStyle = grads.pillarDownGrad!;
+        for (let b = 0; b < BAR_ALPHA_BUCKETS; b++) {
+          let hasPath = false;
+          for (let i = 0; i < BAND_COUNT; i++) {
+            if (BAR_ALPHA_BUCKET_INDICES[i] !== b) continue;
+            const val = Math.min(Math.max(smoothVals[i] * morph, 0), 1);
+            const downH = Math.max(0.8, val * maxDownH);
+            if (!hasPath) {
+              ctx.beginPath();
+              hasPath = true;
+            }
+            ctx.roundRect(startX + i * barStep, centerY, barWidth, downH, DOWN_BAR_RADII);
+          }
+          if (hasPath) {
+            ctx.globalAlpha = BAR_BUCKET_ALPHAS[b];
+            ctx.fill();
+          }
+        }
+
+        // 峰值帽按颜色（中心强调色/外围墨色）与 4 档透明度合批绘制，零 save/restore
+        for (let colorKind = 0; colorKind < 2; colorKind++) {
+          ctx.fillStyle = colorKind === 1 ? activeColor : grads.capInkColor;
+          for (let cb = 0; cb < CAP_ALPHA_BUCKETS; cb++) {
+            let hasPath = false;
+            for (let i = 0; i < BAND_COUNT; i++) {
+              if (CAP_USE_ACCENT[i] !== colorKind) continue;
+              const peakVal = Math.min(Math.max(peakVals[i] * morph, 0), 1);
+              const rawCapAlpha = Math.min(1, Math.max(0, (peakVal - 0.04) / 0.10));
+              const capAlpha = rawCapAlpha * EDGE_FADE_ALPHAS[i];
+              if (capAlpha <= 0.02) continue;
+              const bucket = Math.min(
+                CAP_ALPHA_BUCKETS - 1,
+                Math.floor(capAlpha * CAP_ALPHA_BUCKETS)
+              );
+              if (bucket !== cb) continue;
+              const capGap = 2.0 * rawCapAlpha;
+              const capY = Math.max(2, centerY - peakVal * maxUpH - capGap - 1.4 * rawCapAlpha);
+              if (!hasPath) {
+                ctx.beginPath();
+                hasPath = true;
+              }
+              ctx.roundRect(startX + i * barStep, capY, barWidth, 1.6, 0.8);
+            }
+            if (hasPath) {
+              ctx.globalAlpha = (cb + 0.5) / CAP_ALPHA_BUCKETS;
+              ctx.fill();
+            }
+          }
+        }
+        ctx.globalAlpha = 1;
       } else if (mode === "ribbon") {
         const step = logicalWidth / (BAND_COUNT - 1);
         const maxUp = centerY - 2.5;
@@ -509,26 +522,16 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
         ctx.stroke();
       }
 
-      // 柱状与丝带共用两端羽化遮罩，消除外侧边界处的生硬截断
-      ctx.save();
-      ctx.globalCompositeOperation = "destination-in";
-      ctx.fillStyle = grads.edgeMask;
-      ctx.fillRect(0, 0, logicalWidth, logicalHeight);
-      ctx.restore();
-
-      ctx.restore();
-
       if (shouldStop) {
-        rafIdRef.current = null;
-        return;
+        unsubFrameRef.current?.();
+        unsubFrameRef.current = null;
       }
-      rafIdRef.current = requestAnimationFrame(renderLoop);
     };
 
     const ensureRunning = () => {
-      if (rafIdRef.current === null) {
+      if (unsubFrameRef.current === null) {
         lastTimeRef.current = performance.now();
-        rafIdRef.current = requestAnimationFrame(renderLoop);
+        unsubFrameRef.current = subscribeStageFrame(renderLoop);
       }
     };
     ensureRunningRef.current = ensureRunning;
@@ -555,10 +558,8 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
       unsubscribe();
       ro?.disconnect();
       window.removeEventListener("resize", handleResize);
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
+      unsubFrameRef.current?.();
+      unsubFrameRef.current = null;
     };
   }, [mode, suspended]);
 
@@ -573,6 +574,11 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
     <div
       ref={containerRef}
       onClick={cycleMode}
+      style={
+        mode === "ribbon"
+          ? { maskImage: RIBBON_EDGE_MASK_CSS, WebkitMaskImage: RIBBON_EDGE_MASK_CSS }
+          : undefined
+      }
       className={`relative w-full max-w-[296px] h-[54px] flex items-center justify-center cursor-default select-none group ${className}`}
     >
       <canvas ref={canvasRef} className="w-full h-full block" />

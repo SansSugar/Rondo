@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { realtimeBus } from "../../../stores/realtimeBus";
+import { subscribeStageFrame } from "../../../utils/framePacer";
 import { estimateLyricTimingWeight } from "../../../utils/lyricWrap";
 import {
   applyLineKaraokeStyle,
@@ -76,8 +77,14 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
       acc += span;
     }
 
-    const updateProgress = (state: { positionMs: number }) => {
-      const elapsed = state.positionMs - lineTimeMs;
+    let lastWrittenPos = -1;
+    let lastDrawAt = 0;
+    const KARAOKE_MIN_INTERVAL_MS = 32; // ~30Hz 同相位扫掠，视觉平滑且将 DOM Paint/Raster 减半
+
+    const updateProgress = (posMs: number) => {
+      if (posMs === lastWrittenPos) return;
+      lastWrittenPos = posMs;
+      const elapsed = posMs - lineTimeMs;
       const totalProgress = Math.min(Math.max(elapsed / lineSpan, 0), 1);
 
       if (!hasMultipleLines) {
@@ -97,13 +104,52 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
     };
 
     // 同步首帧样式，消除切行瞬间或唤醒瞬间残留旧渐变
-    updateProgress({ positionMs: realtimeBus.positionMs });
+    updateProgress(realtimeBus.positionMs);
 
     if (suspended) {
       return;
     }
 
-    return realtimeBus.subscribe(updateProgress);
+    let unsubFrame: (() => void) | null = null;
+    const stopFrame = () => {
+      unsubFrame?.();
+      unsubFrame = null;
+    };
+
+    const tickKaraoke = (now: number) => {
+      if (now - lastDrawAt >= KARAOKE_MIN_INTERVAL_MS) {
+        lastDrawAt = now;
+        updateProgress(realtimeBus.positionMs);
+      }
+      if (!realtimeBus.isPlaying) {
+        updateProgress(realtimeBus.positionMs);
+        stopFrame();
+      }
+    };
+
+    const ensureFrame = () => {
+      if (!unsubFrame) {
+        unsubFrame = subscribeStageFrame(tickKaraoke);
+      }
+    };
+
+    if (realtimeBus.isPlaying) {
+      ensureFrame();
+    }
+
+    const unsubBus = realtimeBus.subscribe((state) => {
+      if (state.isPlaying) {
+        ensureFrame();
+      } else {
+        // 暂停态下拖动 Seek 需立即同步静态染色
+        updateProgress(state.positionMs);
+      }
+    });
+
+    return () => {
+      unsubBus();
+      stopFrame();
+    };
   }, [
     lineTimeMs,
     nextLineTimeMs,

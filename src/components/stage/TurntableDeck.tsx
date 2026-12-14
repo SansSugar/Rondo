@@ -68,7 +68,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
   const [isFullVinylMode, setIsFullVinylMode] = useState<boolean>(false);
 
   const cardRef = useRef<HTMLDivElement>(null);
-  const sleeveRef = useRef<HTMLDivElement>(null);
+  const sleeveGlowRef = useRef<HTMLDivElement>(null);
   const cardRectRef = useRef<DOMRect | null>(null);
 
   const springConfig = { stiffness: 260, damping: 22 };
@@ -213,7 +213,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
       suspended,
       isFullVinylMode,
       bassEnergy,
-      sleeveRef,
+      sleeveGlowRef,
     });
 
   const [themeMode, setThemeMode] = useState<TurntableTheme>(() => {
@@ -245,13 +245,10 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
     preloadOtherThemeDeck(themeMode);
   }, [themeMode]);
 
-  const dynamicGlow = useMemo(() => {
-    if (bassEnergy !== undefined) {
-      const pulseFactor = 1 + Math.min(Math.max(bassEnergy, 0), 1) * 0.14;
-      return `0 ${16 * pulseFactor}px ${42 * pulseFactor}px ${accentGlow}`;
-    }
-    return `0 calc(16px * (1 + var(--bass-energy, 0) * 0.14)) calc(42px * (1 + var(--bass-energy, 0) * 0.14)) ${accentGlow}`;
-  }, [bassEnergy, accentGlow]);
+  const baseGlow = useMemo(() => `0 16px 42px ${accentGlow}`, [accentGlow]);
+  const pulseGlow = useMemo(() => `0 20px 52px ${accentGlow}`, [accentGlow]);
+  const explicitGlowOpacity =
+    bassEnergy !== undefined ? Math.min(Math.max(bassEnergy, 0), 1) * 0.55 : 0;
 
   return (
     <div
@@ -290,9 +287,29 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
           keepGpuTransform={keepGpuTransform}
         />
 
-        {/* 画廊封套常驻外层容器：直接承接叶子 --bass-energy 写入 */}
+        {/* 封面呼吸外发光独立叠层：静态预绘阴影 + 纯 GPU opacity 驱动，消除 533×533 封面层逐帧 Skia 阴影重光栅化 */}
         <motion.div
-          ref={sleeveRef}
+          initial={false}
+          transition={{ type: "spring", stiffness: 320, damping: 28 }}
+          animate={
+            isFullVinylMode
+              ? { x: -115, scale: 0.82, opacity: 0 }
+              : { x: -38, scale: 1.0, opacity: 1 }
+          }
+          aria-hidden="true"
+          className="pointer-events-none absolute z-[29] w-[224px] h-[224px] rounded-[22px]"
+        >
+          <div
+            ref={sleeveGlowRef}
+            className="w-full h-full rounded-[inherit]"
+            style={{
+              boxShadow: pulseGlow,
+              opacity: explicitGlowOpacity,
+            }}
+          />
+        </motion.div>
+
+        <motion.div
           initial={false}
           transition={{ type: "spring", stiffness: 320, damping: 28 }}
           animate={
@@ -300,7 +317,7 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
               ? { x: -115, scale: 0.82, opacity: 0, pointerEvents: "none" }
               : { x: -38, scale: 1.0, opacity: 1, pointerEvents: "auto" }
           }
-          style={{ boxShadow: dynamicGlow }}
+          style={{ boxShadow: baseGlow }}
           className="absolute z-30 w-[224px] h-[224px] rounded-[22px] overflow-hidden bg-slate-100 dark:bg-slate-900 border border-white/60 dark:border-white/[0.15]"
         >
           <AnimatePresence custom={switchDirection} initial={false}>
