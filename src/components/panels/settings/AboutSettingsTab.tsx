@@ -42,7 +42,7 @@ function formatDateLabel(iso: string | null | undefined): string {
 }
 
 export const AboutSettingsTab: React.FC = () => {
-  const [appVersion, setAppVersion] = useState<string>("3.0.0");
+  const [appVersion, setAppVersion] = useState<string>("3.1.0");
   const [discTurns, setDiscTurns] = useState(0);
   const { t, formatBackendMessage } = useTranslation();
 
