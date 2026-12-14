@@ -186,8 +186,12 @@ export const MainTitleBar: React.FC<MainTitleBarProps> = ({
           type="button"
           onClick={handleClose}
           aria-label={t("window.closeToTray")}
-          className="w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-white hover:bg-[#EF4444] active:scale-[0.93] transition-[color,background-color,transform] duration-100 ease-out select-none outline-none"
+          className="group relative w-7 h-[26px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-white active:scale-[0.93] transition-[color,transform] duration-100 ease-out select-none outline-none overflow-hidden"
         >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[#EF4444] opacity-0 group-hover:opacity-100 transition-opacity duration-100 ease-out transform-gpu"
+          />
           <svg
             width="12"
             height="12"
@@ -197,7 +201,7 @@ export const MainTitleBar: React.FC<MainTitleBarProps> = ({
             strokeWidth="2.2"
             strokeLinecap="round"
             strokeLinejoin="round"
-            className="pointer-events-none"
+            className="relative z-10 pointer-events-none"
           >
             <path d="M18 6 6 18M6 6l12 12" />
           </svg>

@@ -32,7 +32,9 @@ function resolveCachedTrackCover(
   return getCachedTrackCover(trackId);
 }
 
-// 同步提取已缓存的歌单封面，并返回是否无需再走异步 IPC 扫描
+const MAX_COLLAGE_PROBE_TRACKS = 24;
+
+// 同步提取已缓存的歌单封面，并返回是否无需再走异步 IPC 扫描（最多探测前 24 首防止无封面大曲库风暴）
 function getInitialPlaylistCovers(
   tracks: Track[],
   currentTrackId?: number | null,
@@ -42,10 +44,11 @@ function getInitialPlaylistCovers(
     return { covers: [], crops: [], isComplete: true };
   }
 
+  const probeTracks = tracks.slice(0, MAX_COLLAGE_PROBE_TRACKS);
   const found: string[] = [];
   let hasUncachedTrack = false;
 
-  for (const t of tracks) {
+  for (const t of probeTracks) {
     if (found.length >= 4) break;
     const c = resolveCachedTrackCover(t.id, currentTrackId, currentCoverUrl);
     if (c === undefined) {
@@ -60,10 +63,9 @@ function getInitialPlaylistCovers(
   const targets = found.length >= 4 ? found.slice(0, 4) : found.slice(0, 1);
   const crops = targets.map((c) => getCachedCoverCrop(c, 1.0) ?? DEFAULT_COVER_CROP);
   const allTargetCropsCached = targets.every((c) => getCachedCoverCrop(c, 1.0) !== null);
-  // 仅当已凑满 4 张不同封面，或已检查完歌单所有曲目且无未缓存项，且目标裁切参数全部命中时，才跳过异步扫描
   const isComplete =
     allTargetCropsCached &&
-    (found.length >= 4 || (!hasUncachedTrack && (found.length >= 1 || tracks.length > 0)));
+    (found.length >= 4 || (!hasUncachedTrack && probeTracks.length > 0));
 
   return { covers: found, crops, isComplete };
 }
@@ -177,8 +179,9 @@ export const PlaylistCollageCover: React.FC<{
     const targetSignature = tracksSignature;
 
     const loadCovers = async () => {
+      const probeTracks = tracks.slice(0, MAX_COLLAGE_PROBE_TRACKS);
       const found: string[] = [];
-      for (const t of tracks) {
+      for (const t of probeTracks) {
         if (!isMounted || found.length >= 4) break;
         let c = resolveCachedTrackCover(t.id, currentTrackId, currentCoverUrl);
         if (c === undefined) {
@@ -286,7 +289,10 @@ export const PlaylistCollageCover: React.FC<{
                 }}
                 className="w-full h-full flex items-center justify-center"
               >
-                <div className="flex items-center justify-center gap-[3.5px] text-amber-700/65 dark:text-amber-400/75">
+                <div
+                  style={{ color: "var(--ambient-accent, #D97706)" }}
+                  className="flex items-center justify-center gap-[3.5px] opacity-75"
+                >
                   <span
                     style={{ background: "currentColor" }}
                     className="w-[3px] h-3.5 rounded-full inline-block opacity-75"

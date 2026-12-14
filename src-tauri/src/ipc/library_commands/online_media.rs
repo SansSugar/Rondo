@@ -12,7 +12,7 @@ use crate::library::models::Track;
 use crate::library::online_match::{
     download_cover_bytes, fetch_online_lyrics, search_online_candidates, OnlineMatchCandidate,
 };
-use crate::locale::format_i18n;
+use crate::locale::{format_i18n, format_i18n_param};
 
 #[tauri::command]
 pub async fn search_online_metadata(keyword: String) -> Result<Vec<OnlineMatchCandidate>, String> {
@@ -88,7 +88,7 @@ pub async fn fetch_and_apply_online_lyric(
             .ok_or_else(|| format_i18n("libraryTrackNotFound"))
     })
     .await
-    .map_err(|e| format!("读取曲目信息失败: {e}"))??;
+    .map_err(|e| format_i18n_param("libraryReadTrackFailed", "detail", &e.to_string()))??;
 
     let lyric_res = fetch_online_lyrics(online_song_id).await?;
     if lyric_res.lrc.trim().is_empty() {
@@ -104,12 +104,16 @@ pub async fn fetch_and_apply_online_lyric(
         save_lrc_file(&lrc_path, &full_content).map_err(|e| e.to_string())?;
         if let Err(err) = db.set_track_lyric_binding(track_id, &lrc_path.to_string_lossy()) {
             restore_disk_backup(&lrc_path, backup);
-            return Err(format!("写入歌词绑定记录失败: {err}"));
+            return Err(format_i18n_param(
+                "librarySaveLyricBindingFailed",
+                "detail",
+                &err.to_string(),
+            ));
         }
         Ok::<Vec<LyricLine>, String>(parse_lrc(&full_content))
     })
     .await
-    .map_err(|e| format!("保存歌词任务调度失败: {e}"))??;
+    .map_err(|e| format_i18n_param("librarySaveLyricTaskFailed", "detail", &e.to_string()))??;
 
     let _ = tauri::Emitter::emit(&app, "lyric://timing-adjusted", track_id);
     Ok(lines)
@@ -130,7 +134,7 @@ pub async fn fetch_and_apply_online_cover(
             .ok_or_else(|| format_i18n("libraryTrackNotFound"))
     })
     .await
-    .map_err(|e| format!("读取曲目信息失败: {e}"))??;
+    .map_err(|e| format_i18n_param("libraryReadTrackFailed", "detail", &e.to_string()))??;
 
     // 先完成远程下载与图片魔数校验；下载失败时直接返回，不触碰磁盘也不误刷原封面 mtime
     let (cover_bytes, real_ext) = download_cover_bytes(&cover_url).await?;
@@ -143,12 +147,16 @@ pub async fn fetch_and_apply_online_cover(
     let cover_path_str = tauri::async_runtime::spawn_blocking(move || {
         let backup = capture_disk_backup(&cover_file);
         write_bytes_atomic(&cover_file, "online_cover", &cover_bytes, true)
-            .map_err(|e| format!("写入封面文件失败: {e}"))?;
+            .map_err(|e| format_i18n_param("libraryWriteCoverFailed", "detail", &e.to_string()))?;
 
         let cover_path_str = cover_file.to_string_lossy().to_string();
         if let Err(err) = db.set_track_cover_binding(track_id, &cover_path_str) {
             restore_disk_backup(&cover_file, backup);
-            return Err(format!("写入封面绑定记录失败: {err}"));
+            return Err(format_i18n_param(
+                "librarySaveCoverBindingFailed",
+                "detail",
+                &err.to_string(),
+            ));
         }
         let _ = db.delete_track_cover_cache(track_id);
         if engine.lock().current_track_id() == Some(track_for_win.id) {
@@ -157,7 +165,7 @@ pub async fn fetch_and_apply_online_cover(
         Ok(cover_path_str)
     })
     .await
-    .map_err(|e| format!("保存封面任务调度失败: {e}"))??;
+    .map_err(|e| format_i18n_param("librarySaveCoverTaskFailed", "detail", &e.to_string()))??;
 
     let _ = tauri::Emitter::emit(&app, "library://cover-updated", track_id);
     Ok(cover_path_str)
@@ -203,7 +211,7 @@ pub async fn get_track_lyrics(
         Ok(load_lyrics_for_track(&db, &track))
     })
     .await
-    .map_err(|e| format!("读取歌词任务调度失败: {e}"))?
+    .map_err(|e| format_i18n_param("libraryLoadLyricsTaskFailed", "detail", &e.to_string()))?
 }
 
 /// 调整本地 `.lrc` 歌词时序（`delta_ms > 0` 延后，`< 0` 提前）并覆写原文件，成功后广播 `lyric://timing-adjusted` 事件。
@@ -228,7 +236,7 @@ pub async fn adjust_track_lyric_offset(
         Err(format_i18n("libraryNoLocalLyricFile"))
     })
     .await
-    .map_err(|e| format!("调整歌词时序任务调度失败: {e}"))?
+    .map_err(|e| format_i18n_param("libraryAdjustLyricTaskFailed", "detail", &e.to_string()))?
 }
 
 #[cfg(test)]

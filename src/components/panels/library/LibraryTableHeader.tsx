@@ -9,7 +9,7 @@ import {
 import { isSortableCategory } from "../../../utils/trackSort";
 import { useTranslation } from "../../../i18n";
 import { useResolvedTheme } from "../../../utils/theme";
-import { BATCH_ADD_DRAWER_WIDTH } from "../BatchAddTracksPopover";
+import { BATCH_ADD_DRAWER_WIDTH } from "./BatchAddFilterDrawer";
 
 // 表头第一列 # ↔ 复选框四线同源 SVG 拓扑变形路径（20×20 坐标系，中心 (10,10)，外框 15×15px / rx=4.5px）
 const HEADER_COL1_PATHS = {
@@ -253,9 +253,9 @@ const HeaderCol1MorphCell: React.FC<{
       }
       className={`relative w-6 h-6 rounded-[7px] flex items-center justify-center focus:outline-none transform-gpu ${
         isCheckboxActive
-          ? "disabled:opacity-40 cursor-pointer"
+          ? "disabled:opacity-40"
           : canToggleBase
-          ? "quartz-hover-surface quartz-hover-subtle cursor-pointer"
+          ? "quartz-hover-surface quartz-hover-subtle"
           : "pointer-events-none"
       }`}
     >

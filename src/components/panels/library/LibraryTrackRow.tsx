@@ -90,7 +90,7 @@ export const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(({
                 className={`w-[15px] h-[15px] rounded-[4.5px] flex items-center justify-center border transition-colors ${
                   isBatchSelected
                     ? "border-transparent text-white"
-                    : "border-slate-300/95 dark:border-white/25 group-hover:border-slate-400 dark:group-hover:border-white/40 bg-white dark:bg-white/[0.08] shadow-[inset_0_1px_1.5px_rgba(15,23,42,0.05),0_1px_0.5px_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_1.5px_rgba(0,0,0,0.3)]"
+                    : "border-slate-900/[0.18] dark:border-white/25 group-hover:border-slate-900/[0.30] dark:group-hover:border-white/40 bg-white dark:bg-white/[0.08] shadow-[inset_0_1px_1.5px_rgba(15,23,42,0.05),0_1px_0.5px_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_1.5px_rgba(0,0,0,0.3)]"
                 }`}
               >
                 {isBatchSelected && (

@@ -132,7 +132,7 @@ export const TrackCoverThumb: React.FC<{
               ? "hsla(var(--ambient-hue, 38), calc(35% * var(--ambient-sat, 1)), 22%, 0.72)"
               : "hsla(var(--ambient-hue, 38), calc(35% * var(--ambient-sat, 1)), 92%, 0.85)",
           }}
-          className="w-full h-full border border-slate-900/[0.06] dark:border-white/[0.10] flex items-center justify-center text-amber-700/60 dark:text-amber-400/75"
+          className="w-full h-full border border-slate-900/[0.06] dark:border-white/[0.10] flex items-center justify-center"
         >
           <svg
             width="14"

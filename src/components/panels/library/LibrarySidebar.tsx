@@ -53,8 +53,9 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(({
   const [createName, setCreateName] = useState("");
   const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
   const createInputRef = useRef<HTMLInputElement>(null);
+  const renameSettledRef = useRef(false);
 
-  const itemBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const itemBtnRefs = useRef<Map<string, HTMLElement>>(new Map());
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const hasMeasuredRef = useRef(false);
   const indicatorY = useMotionValue(0);
@@ -70,7 +71,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(({
   }, []);
 
   const registerNavRef = useCallback(
-    (key: string) => (node: HTMLButtonElement | null) => {
+    (key: string) => (node: HTMLElement | null) => {
       if (node) {
         itemBtnRefs.current.set(key, node);
       } else {
@@ -79,6 +80,10 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(({
     },
     []
   );
+
+  useEffect(() => {
+    renameSettledRef.current = false;
+  }, [editingPlaylistId]);
 
   useLayoutEffect(() => {
     const el = itemBtnRefs.current.get(activeCategory);
@@ -352,6 +357,10 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(({
 
             <button
               type="button"
+              onMouseDown={(e) => {
+                // 阻止取消按钮先触发输入框 blur 再触发 click 导致闪跳
+                if (isCreating) e.preventDefault();
+              }}
               onClick={isCreating ? handleCancelCreate : handleStartCreate}
               aria-label={
                 isCreating
@@ -413,12 +422,18 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(({
                       value={createName}
                       disabled={isSubmittingCreate}
                       onChange={(e) => setCreateName(e.target.value)}
+                      onBlur={() => {
+                        if (!isSubmittingCreate && !createName.trim()) {
+                          handleCancelCreate();
+                        }
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           if (e.nativeEvent.isComposing) return;
                           e.preventDefault();
                           handleCommitCreate();
                         } else if (e.key === "Escape") {
+                          if (e.nativeEvent.isComposing) return;
                           e.preventDefault();
                           handleCancelCreate();
                         }
@@ -438,7 +453,11 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(({
 
             if (isEditing) {
               return (
-                <div key={pl.id} className="py-0.5">
+                <div
+                  key={pl.id}
+                  ref={registerNavRef(catKey)}
+                  className="relative z-10 h-[34px] flex items-center"
+                >
                   <input
                     type="text"
                     autoFocus
@@ -447,12 +466,22 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(({
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         if (e.nativeEvent.isComposing) return;
+                        e.preventDefault();
+                        if (renameSettledRef.current) return;
+                        renameSettledRef.current = true;
                         onSaveRename();
                       } else if (e.key === "Escape") {
+                        if (e.nativeEvent.isComposing) return;
+                        e.preventDefault();
+                        renameSettledRef.current = true;
                         onCancelRename();
                       }
                     }}
-                    onBlur={onSaveRename}
+                    onBlur={() => {
+                      if (renameSettledRef.current) return;
+                      renameSettledRef.current = true;
+                      onSaveRename();
+                    }}
                     className="quartz-input w-full h-[32px] text-xs px-2.5 rounded-[10px]"
                   />
                 </div>

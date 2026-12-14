@@ -1,31 +1,19 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, RefObject } from "react";
-import { useMotionValue, animate } from "framer-motion";
 import { useLibraryStore } from "../../../stores/useLibraryStore";
 import { toast } from "../../../stores/useToastStore";
 import { Track, Playlist } from "../../../types/library";
 import { LibraryViewSortState, PlayMode } from "../../../types/settings";
-import { matchesTrackSearch } from "../../../utils/trackSort";
 import { useTranslation } from "../../../i18n";
-import { PickerFilterType } from "../BatchAddTracksPopover";
 import {
-  COLLECTION_EXIT_MS,
-  COLLECTION_ENTER_SEC,
-  COLLECTION_OPACITY_SEC,
-  COLLECTION_ENTER_OFFSET_Y,
-  COLLECTION_EXIT_EASE,
-  COLLECTION_ENTER_EASE,
   getCategoryOrder,
   isCollectionCategory,
   resolveCollectionHeaderMeta,
 } from "./utils";
-
-type PendingSwapAction =
-  | { type: "category"; target: string }
-  | { type: "picker-open" }
-  | { type: "picker-close" }
-  | { type: "picker-filter"; target: PickerFilterType }
-  | { type: "sort" }
-  | { type: "queue-refresh" };
+import {
+  PendingSwapAction,
+  useCollectionSwapMotion,
+} from "./useCollectionSwapMotion";
+import { useBatchPickerController } from "./useBatchPickerController";
 
 export interface UseLibraryViewTransitionsParams {
   tracks: Track[];
@@ -52,6 +40,11 @@ export interface UseLibraryViewTransitionsParams {
   addTracksToPlaylist: (playlistId: number, trackIds: number[]) => Promise<number>;
 }
 
+/**
+ * 音乐馆视图切换总编排 Hook：
+ * 组合 Framer Motion 两段式过渡原语（useCollectionSwapMotion）与批量挑选器控制器（useBatchPickerController），
+ * 统一处理分类切换、播放模式队列刷新与表头排序过渡。
+ */
 export function useLibraryViewTransitions({
   tracks,
   playlists,
@@ -78,145 +71,27 @@ export function useLibraryViewTransitions({
 }: UseLibraryViewTransitionsParams) {
   const { t } = useTranslation();
 
-  const [isBatchPickerOpen, setIsBatchPickerOpen] = useState(false);
-  const [renderedCandidateView, setRenderedCandidateView] = useState(false);
-  const [pickerHasDrawer, setPickerHasDrawer] = useState(false);
-  const [frozenPickerCandidates, setFrozenPickerCandidates] = useState<Track[] | null>(null);
-  const [batchSelectedIds, setBatchSelectedIds] = useState<Set<number>>(new Set());
-  const [pickerSearch, setPickerSearch] = useState("");
-  const [pickerFilterType, setPickerFilterType] = useState<PickerFilterType>("all");
-  const [visualPickerFilterType, setVisualPickerFilterType] = useState<PickerFilterType>("all");
-
   const [visualCategory, setVisualCategory] = useState<string>(activeCategory);
   const [transitionState, setTransitionState] = useState<{
     x: number;
     y: number;
     instant: boolean;
-  }>({
-    x: 0,
-    y: 0,
-    instant: false,
-  });
-
-  // 列表/空态两段式清场与 Win11 刚体上浮入场 MotionValue 控制器
-  const listBodyOpacityMv = useMotionValue(1);
-  const listBodyYMv = useMotionValue(0);
-  const tableHeaderOpacityMv = useMotionValue(1);
+  }>({ x: 0, y: 0, instant: false });
 
   const [frozenSortState, setFrozenSortState] = useState<LibraryViewSortState | null>(null);
   const frozenSortStateRef = useRef<LibraryViewSortState | null>(null);
   frozenSortStateRef.current = frozenSortState;
   const [frozenQueueTracks, setFrozenQueueTracks] = useState<Track[] | null>(null);
+  const expectedCommitCategoryRef = useRef<string | null>(null);
 
-  const collectionPhaseRef = useRef<"idle" | "exiting" | "entering">("idle");
-  const pendingSwapActionRef = useRef<PendingSwapAction | null>(null);
-  const expectedTimerCommitRef = useRef<string | null>(null);
-  const collectionSwapTimerRef = useRef<number | null>(null);
-  const collectionEnterTokenRef = useRef<number>(0);
-  const handledEnterTokenRef = useRef<number>(0);
-  const enterDelaySecRef = useRef<number>(0);
-  const [collectionEnterSeq, setCollectionEnterSeq] = useState<number>(0);
-  const animateTableHeaderOnEnterRef = useRef<boolean>(false);
-  const prevExitHadTableHeaderRef = useRef<boolean>(false);
-  const collectionMotionCtrlsRef = useRef<Array<{ stop: () => void }>>([]);
-
-  const stopCollectionAnimations = useCallback(() => {
-    for (const ctrl of collectionMotionCtrlsRef.current) {
-      ctrl.stop();
-    }
-    collectionMotionCtrlsRef.current = [];
-  }, []);
-
-  const clearCollectionSwapTimer = useCallback(() => {
-    if (collectionSwapTimerRef.current !== null) {
-      window.clearTimeout(collectionSwapTimerRef.current);
-      collectionSwapTimerRef.current = null;
-    }
-  }, []);
-
-  const resetCollectionMotionImmediate = useCallback(() => {
-    clearCollectionSwapTimer();
-    stopCollectionAnimations();
-    collectionPhaseRef.current = "idle";
-    pendingSwapActionRef.current = null;
-    animateTableHeaderOnEnterRef.current = false;
-    enterDelaySecRef.current = 0;
-    setFrozenSortState(null);
-    setFrozenQueueTracks(null);
-    setFrozenPickerCandidates(null);
-    listBodyOpacityMv.set(1);
-    listBodyYMv.set(0);
-    tableHeaderOpacityMv.set(1);
-  }, [
-    clearCollectionSwapTimer,
-    stopCollectionAnimations,
-    listBodyOpacityMv,
-    listBodyYMv,
-    tableHeaderOpacityMv,
-  ]);
-
-  const recoverCollectionToRest = useCallback(
-    (durationSec = 0.14) => {
-      stopCollectionAnimations();
-      collectionPhaseRef.current = "idle";
-      pendingSwapActionRef.current = null;
-      animateTableHeaderOnEnterRef.current = false;
-      enterDelaySecRef.current = 0;
-      setFrozenSortState(null);
-      setFrozenQueueTracks(null);
-      setFrozenPickerCandidates(null);
-      collectionMotionCtrlsRef.current = [
-        animate(listBodyOpacityMv, 1, { duration: durationSec, ease: COLLECTION_ENTER_EASE }),
-        animate(listBodyYMv, 0, { duration: durationSec, ease: COLLECTION_ENTER_EASE }),
-        animate(tableHeaderOpacityMv, 1, { duration: durationSec, ease: COLLECTION_ENTER_EASE }),
-      ];
-    },
-    [
-      stopCollectionAnimations,
-      listBodyOpacityMv,
-      listBodyYMv,
-      tableHeaderOpacityMv,
-    ]
-  );
-
-  // 同步外部触发的分类变更（如删除当前歌单自动回退至 "all"）
-  useEffect(() => {
-    if (expectedTimerCommitRef.current === activeCategory) {
-      expectedTimerCommitRef.current = null;
-      return;
-    }
-    resetCollectionMotionImmediate();
-    setIsBatchPickerOpen(false);
-    setRenderedCandidateView(false);
-    setPickerHasDrawer(false);
-    setBatchSelectedIds(new Set());
-    setPickerSearch("");
-    setPickerFilterType("all");
-    setVisualPickerFilterType("all");
-    setVisualCategory(activeCategory);
-  }, [activeCategory, resetCollectionMotionImmediate]);
-
-  // 组件卸载时清理计时器与动画，若尚有挂起目标分类则刷盘提交给 Store
-  useEffect(() => {
-    return () => {
-      if (collectionSwapTimerRef.current !== null) {
-        window.clearTimeout(collectionSwapTimerRef.current);
-        collectionSwapTimerRef.current = null;
-      }
-      for (const ctrl of collectionMotionCtrlsRef.current) {
-        ctrl.stop();
-      }
-      collectionMotionCtrlsRef.current = [];
-      const pending = pendingSwapActionRef.current;
-      pendingSwapActionRef.current = null;
-      if (
-        pending?.type === "category" &&
-        pending.target !== useLibraryStore.getState().activeCategory
-      ) {
-        useLibraryStore.getState().setActiveCategory(pending.target);
-      }
-    };
-  }, []);
+  const pickerResetRef = useRef<() => void>(() => {});
+  const pickerCommitApiRef = useRef<{
+    setRenderedCandidateView: (v: boolean) => void;
+    setPickerHasDrawer: (v: boolean) => void;
+    setFrozenPickerCandidates: (v: Track[] | null) => void;
+    setPickerFilterType: (v: "all" | "favorites" | `playlist-${number}`) => void;
+    setVisualPickerFilterType: (v: "all" | "favorites" | `playlist-${number}`) => void;
+  } | null>(null);
 
   const doesCategoryHaveVisibleRows = useCallback(
     (cat: string) =>
@@ -249,16 +124,186 @@ export function useLibraryViewTransitions({
     );
   }, []);
 
-  const scheduleEnterSweep = useCallback(
-    (animateHeader: boolean, delaySec = 0) => {
-      animateTableHeaderOnEnterRef.current = animateHeader;
-      enterDelaySecRef.current = delaySec;
-      collectionPhaseRef.current = "entering";
-      collectionEnterTokenRef.current += 1;
-      setCollectionEnterSeq((s) => s + 1);
+  const cleanupFrozenState = useCallback(() => {
+    setFrozenSortState(null);
+    setFrozenQueueTracks(null);
+    pickerCommitApiRef.current?.setFrozenPickerCandidates(null);
+  }, []);
+
+  // 持有 motion 返回方法引用供单一分发器调用，避免循环依赖
+  const motionControlRef = useRef<{
+    recoverCollectionToRest: (durationSec?: number) => void;
+    scheduleEnterSweep: (animateHeader: boolean, delaySec?: number) => void;
+  }>({
+    recoverCollectionToRest: () => {},
+    scheduleEnterSweep: () => {},
+  });
+
+  /**
+   * 统一挂起动作提交分发器：处理全部 6 种退场结束后的原子切换分支，
+   * 彻底杜绝跨动作打断时因定时器类型失配吞没挂起指令的问题。
+   */
+  const commitPendingSwapAction = useCallback(
+    (pending: PendingSwapAction, prevExitHadTableHeader: boolean) => {
+      switch (pending.type) {
+        case "category": {
+          setFrozenQueueTracks(null);
+          setFrozenSortState(null);
+          if (pending.target === useLibraryStore.getState().activeCategory) {
+            motionControlRef.current.recoverCollectionToRest(0.12);
+            return;
+          }
+          const targetHasHeader = doesCategoryHaveVisibleRowsFresh(pending.target);
+          expectedCommitCategoryRef.current = pending.target;
+          motionControlRef.current.scheduleEnterSweep(!prevExitHadTableHeader && targetHasHeader);
+          setActiveCategory(pending.target);
+          return;
+        }
+        case "picker-open": {
+          setFrozenQueueTracks(null);
+          setFrozenSortState(null);
+          pickerCommitApiRef.current?.setRenderedCandidateView(true);
+          motionControlRef.current.scheduleEnterSweep(
+            !prevExitHadTableHeader && pending.nextHasHeader
+          );
+          return;
+        }
+        case "picker-close": {
+          setFrozenQueueTracks(null);
+          setFrozenSortState(null);
+          pickerCommitApiRef.current?.setRenderedCandidateView(false);
+          pickerCommitApiRef.current?.setPickerHasDrawer(false);
+          pickerCommitApiRef.current?.setFrozenPickerCandidates(null);
+          pickerCommitApiRef.current?.setPickerFilterType("all");
+          pickerCommitApiRef.current?.setVisualPickerFilterType("all");
+          const targetHasHeader = doesCategoryHaveVisibleRowsFresh(
+            useLibraryStore.getState().activeCategory
+          );
+          motionControlRef.current.scheduleEnterSweep(!prevExitHadTableHeader && targetHasHeader);
+          return;
+        }
+        case "picker-filter": {
+          setFrozenQueueTracks(null);
+          setFrozenSortState(null);
+          pickerCommitApiRef.current?.setPickerFilterType(pending.target);
+          motionControlRef.current.scheduleEnterSweep(
+            !prevExitHadTableHeader && pending.nextHasHeader
+          );
+          return;
+        }
+        case "queue-refresh": {
+          clearSessionScroll();
+          if (normalListScrollRef.current) {
+            normalListScrollRef.current.scrollTop = 0;
+          }
+          setFrozenQueueTracks(null);
+          setFrozenSortState(null);
+          const targetHasHeader = doesCategoryHaveVisibleRowsFresh("queue");
+          motionControlRef.current.scheduleEnterSweep(
+            !prevExitHadTableHeader && targetHasHeader,
+            0
+          );
+          return;
+        }
+        case "sort": {
+          clearSessionScroll();
+          if (normalListScrollRef.current) {
+            normalListScrollRef.current.scrollTop = 0;
+          }
+          setFrozenQueueTracks(null);
+          setFrozenSortState(null);
+          motionControlRef.current.scheduleEnterSweep(false, 0);
+          return;
+        }
+      }
     },
-    []
+    [doesCategoryHaveVisibleRowsFresh, setActiveCategory, clearSessionScroll, normalListScrollRef]
   );
+
+  const handleUnmountPending = useCallback((pending: PendingSwapAction | null) => {
+    if (
+      pending?.type === "category" &&
+      pending.target !== useLibraryStore.getState().activeCategory
+    ) {
+      useLibraryStore.getState().setActiveCategory(pending.target);
+    }
+  }, []);
+
+  const {
+    listBodyOpacityMv,
+    listBodyYMv,
+    tableHeaderOpacityMv,
+    collectionPhaseRef,
+    pendingSwapActionRef,
+    prevExitHadTableHeaderRef,
+    stopCollectionAnimations,
+    resetCollectionMotionImmediate,
+    recoverCollectionToRest,
+    scheduleEnterSweep,
+    updatePendingExitAction,
+    beginExitAndCommit,
+  } = useCollectionSwapMotion({
+    onCommitPendingSwap: commitPendingSwapAction,
+    onCleanupFrozenState: cleanupFrozenState,
+    onUnmountPending: handleUnmountPending,
+  });
+
+  motionControlRef.current = {
+    recoverCollectionToRest,
+    scheduleEnterSweep,
+  };
+
+  const setTransitionInstant = useCallback(() => {
+    setTransitionState({ x: 0, y: 0, instant: true });
+  }, []);
+
+  const clearFrozenSortState = useCallback(() => {
+    setFrozenSortState(null);
+  }, []);
+
+  const picker = useBatchPickerController({
+    tracks,
+    playlistTracksMap,
+    activeCategory,
+    isQueueView,
+    isFavoritesView,
+    currentPlaylist,
+    existingTrackIds,
+    unaddedTracks,
+    unaddedFavorites,
+    collectionPhaseRef,
+    pendingSwapActionRef,
+    prevExitHadTableHeaderRef,
+    doesCategoryHaveVisibleRowsFresh,
+    setTransitionInstant,
+    clearFrozenSortState,
+    recoverCollectionToRest,
+    updatePendingExitAction,
+    beginExitAndCommit,
+    appendTracksToQueue,
+    batchSetFavorites,
+    addTracksToPlaylist,
+  });
+
+  pickerResetRef.current = picker.resetPickerStateImmediate;
+  pickerCommitApiRef.current = {
+    setRenderedCandidateView: picker.setRenderedCandidateView,
+    setPickerHasDrawer: picker.setPickerHasDrawer,
+    setFrozenPickerCandidates: picker.setFrozenPickerCandidates,
+    setPickerFilterType: picker.setPickerFilterType,
+    setVisualPickerFilterType: picker.setVisualPickerFilterType,
+  };
+
+  // 同步外部触发的分类变更（如删除当前歌单自动回退至 "all"）
+  useEffect(() => {
+    if (expectedCommitCategoryRef.current === activeCategory) {
+      expectedCommitCategoryRef.current = null;
+      return;
+    }
+    resetCollectionMotionImmediate();
+    pickerResetRef.current();
+    setVisualCategory(activeCategory);
+  }, [activeCategory, resetCollectionMotionImmediate]);
 
   const startCollectionTransition = useCallback(
     (nextCategory: string, immediateCommit = false) => {
@@ -267,13 +312,12 @@ export function useLibraryViewTransitions({
       setVisualCategory(nextCategory);
 
       if (immediateCommit) {
-        clearCollectionSwapTimer();
         stopCollectionAnimations();
         setFrozenQueueTracks(null);
         const prevHasHeader = doesCategoryHaveVisibleRows(activeCategory);
         const nextHasHeader = doesCategoryHaveVisibleRows(nextCategory);
         pendingSwapActionRef.current = null;
-        expectedTimerCommitRef.current = nextCategory;
+        expectedCommitCategoryRef.current = nextCategory;
         scheduleEnterSweep(!prevHasHeader && nextHasHeader);
         setActiveCategory(nextCategory);
         return;
@@ -285,185 +329,36 @@ export function useLibraryViewTransitions({
           : doesCategoryHaveVisibleRows(activeCategory);
       const nextHasHeader = doesCategoryHaveVisibleRows(nextCategory);
 
-      // 退场途中高频连点：只刷新挂起目标，不重置 80ms 倒计时
       if (collectionPhaseRef.current === "exiting") {
         if (nextCategory === activeCategory && pendingSwapActionRef.current?.type === "category") {
-          clearCollectionSwapTimer();
           recoverCollectionToRest(0.14);
           return;
         }
-        pendingSwapActionRef.current = { type: "category", target: nextCategory };
-        if (prevHasHeader && nextHasHeader) {
-          tableHeaderOpacityMv.set(1);
-        } else if (prevHasHeader && !nextHasHeader) {
-          collectionMotionCtrlsRef.current.push(
-            animate(tableHeaderOpacityMv, 0, { duration: 0.05, ease: COLLECTION_EXIT_EASE })
-          );
-        }
+        updatePendingExitAction(
+          { type: "category", target: nextCategory },
+          prevHasHeader,
+          nextHasHeader
+        );
         return;
       }
 
-      // 空闲或进场被打断：先原地快退清场，再在 opacity=0 帧提交新分类
-      stopCollectionAnimations();
       setFrozenQueueTracks(null);
-      prevExitHadTableHeaderRef.current = prevHasHeader;
-      const currentVis = Math.max(listBodyOpacityMv.get(), 0.25);
-      const exitMs =
-        collectionPhaseRef.current === "entering"
-          ? Math.max(30, Math.round(COLLECTION_EXIT_MS * Math.min(1, currentVis)))
-          : COLLECTION_EXIT_MS;
-      const exitSec = exitMs / 1000;
-
-      collectionPhaseRef.current = "exiting";
-      pendingSwapActionRef.current = { type: "category", target: nextCategory };
-
-      const ctrls: Array<{ stop: () => void }> = [
-        animate(listBodyOpacityMv, 0, {
-          duration: exitSec,
-          ease: COLLECTION_EXIT_EASE,
-        }),
-      ];
-
-      if (prevHasHeader && !nextHasHeader) {
-        ctrls.push(
-          animate(tableHeaderOpacityMv, 0, {
-            duration: exitSec,
-            ease: COLLECTION_EXIT_EASE,
-          })
-        );
-      } else if (prevHasHeader && nextHasHeader) {
-        tableHeaderOpacityMv.set(1);
-      }
-      collectionMotionCtrlsRef.current = ctrls;
-
-      clearCollectionSwapTimer();
-      collectionSwapTimerRef.current = window.setTimeout(() => {
-        collectionSwapTimerRef.current = null;
-        setFrozenQueueTracks(null);
-        const pending = pendingSwapActionRef.current;
-        pendingSwapActionRef.current = null;
-        if (
-          !pending ||
-          pending.type !== "category" ||
-          pending.target === useLibraryStore.getState().activeCategory
-        ) {
-          recoverCollectionToRest(0.12);
-          return;
-        }
-        const targetHasHeader = doesCategoryHaveVisibleRows(pending.target);
-        expectedTimerCommitRef.current = pending.target;
-        scheduleEnterSweep(!prevExitHadTableHeaderRef.current && targetHasHeader);
-        setActiveCategory(pending.target);
-      }, exitMs);
+      beginExitAndCommit({ type: "category", target: nextCategory }, prevHasHeader, nextHasHeader);
     },
     [
       activeCategory,
-      clearCollectionSwapTimer,
       stopCollectionAnimations,
       doesCategoryHaveVisibleRows,
-      recoverCollectionToRest,
+      collectionPhaseRef,
+      pendingSwapActionRef,
+      prevExitHadTableHeaderRef,
       scheduleEnterSweep,
       setActiveCategory,
-      listBodyOpacityMv,
-      tableHeaderOpacityMv,
+      recoverCollectionToRest,
+      updatePendingExitAction,
+      beginExitAndCommit,
     ]
   );
-
-  // 集合切换、排序刷新或添加态列表提交后的首帧（绘制前）：复位至下方 96px 并启动 Win11 刚体上浮入场
-  useLayoutEffect(() => {
-    if (collectionEnterTokenRef.current === handledEnterTokenRef.current) {
-      return;
-    }
-    handledEnterTokenRef.current = collectionEnterTokenRef.current;
-
-    stopCollectionAnimations();
-
-    const animateHeader = animateTableHeaderOnEnterRef.current;
-    animateTableHeaderOnEnterRef.current = false;
-    const enterDelay = enterDelaySecRef.current;
-    enterDelaySecRef.current = 0;
-    const enterToken = collectionEnterTokenRef.current;
-
-    listBodyOpacityMv.set(0);
-    listBodyYMv.set(COLLECTION_ENTER_OFFSET_Y);
-
-    const ctrls: Array<{ stop: () => void }> = [
-      animate(listBodyOpacityMv, 1, {
-        duration: COLLECTION_OPACITY_SEC,
-        delay: enterDelay,
-        ease: "easeOut",
-      }),
-      animate(listBodyYMv, 0, {
-        duration: COLLECTION_ENTER_SEC,
-        delay: enterDelay,
-        ease: COLLECTION_ENTER_EASE,
-        onComplete: () => {
-          if (collectionEnterTokenRef.current === enterToken && collectionPhaseRef.current === "entering") {
-            collectionPhaseRef.current = "idle";
-          }
-        },
-      }),
-    ];
-
-    if (animateHeader) {
-      tableHeaderOpacityMv.set(0);
-      ctrls.push(
-        animate(tableHeaderOpacityMv, 1, {
-          duration: 0.12,
-          delay: enterDelay,
-          ease: "easeOut",
-        })
-      );
-    } else {
-      tableHeaderOpacityMv.set(1);
-    }
-
-    collectionMotionCtrlsRef.current = ctrls;
-  }, [
-    collectionEnterSeq,
-    stopCollectionAnimations,
-    listBodyOpacityMv,
-    listBodyYMv,
-    tableHeaderOpacityMv,
-  ]);
-
-  const handleCreatePlaylistDirect = useCallback(async (name: string) => {
-    try {
-      const newId = await createPlaylist(name);
-      toast.success(t("library.toast.playlistCreated", { name }));
-      const nextCat = `playlist-${newId}`;
-      if (isBatchPickerOpen || renderedCandidateView) {
-        setIsBatchPickerOpen(false);
-        setRenderedCandidateView(false);
-        setPickerHasDrawer(false);
-        setFrozenPickerCandidates(null);
-        setBatchSelectedIds(new Set());
-        setPickerSearch("");
-        setPickerFilterType("all");
-        setVisualPickerFilterType("all");
-      }
-      if (isCollectionCategory(activeCategory)) {
-        startCollectionTransition(nextCat, isBatchPickerOpen || renderedCandidateView);
-        return;
-      }
-      resetCollectionMotionImmediate();
-      setTransitionState({ x: 0, y: 4, instant: false });
-      expectedTimerCommitRef.current = nextCat;
-      setVisualCategory(nextCat);
-      setActiveCategory(nextCat);
-    } catch {
-      toast.error(t("library.toast.playlistCreateFailed"));
-    }
-  }, [
-    activeCategory,
-    createPlaylist,
-    isBatchPickerOpen,
-    renderedCandidateView,
-    resetCollectionMotionImmediate,
-    setActiveCategory,
-    startCollectionTransition,
-    t,
-  ]);
 
   const commitCategorySwitch = useCallback(
     (nextCategory: string, immediateCollection = false) => {
@@ -476,7 +371,7 @@ export function useLibraryViewTransitions({
       const nextOrder = getCategoryOrder(nextCategory, playlists);
       const dir: 1 | -1 = nextOrder >= prevOrder ? 1 : -1;
       setTransitionState({ x: 0, y: dir * 6, instant: false });
-      expectedTimerCommitRef.current = nextCategory;
+      expectedCommitCategoryRef.current = nextCategory;
       setVisualCategory(nextCategory);
       setActiveCategory(nextCategory);
     },
@@ -489,241 +384,51 @@ export function useLibraryViewTransitions({
     ]
   );
 
-  const filteredCandidates = useMemo(() => {
-    let baseList = unaddedTracks;
-    if (pickerFilterType === "favorites") {
-      baseList = unaddedFavorites;
-    } else if (pickerFilterType.startsWith("playlist-")) {
-      const plId = parseInt(pickerFilterType.replace("playlist-", ""), 10);
-      const plTracks = playlistTracksMap[plId] || [];
-      baseList = plTracks.filter((track) => !existingTrackIds.has(track.id));
-    }
-
-    if (!pickerSearch.trim()) return baseList;
-
-    const q = pickerSearch.toLowerCase();
-    return baseList.filter((track) => matchesTrackSearch(track, q));
-  }, [
-    pickerFilterType,
-    unaddedTracks,
-    unaddedFavorites,
-    playlistTracksMap,
-    existingTrackIds,
-    pickerSearch,
-  ]);
-
-  const effectiveCandidates = frozenPickerCandidates ?? filteredCandidates;
-
-  const handleToggleBatchSelect = (id: number) => {
-    const next = new Set(batchSelectedIds);
-    if (next.has(id)) {
-      next.delete(id);
-    } else {
-      next.add(id);
-    }
-    setBatchSelectedIds(next);
-  };
-
-  const isAllSelectableChecked =
-    effectiveCandidates.length > 0 &&
-    effectiveCandidates.every((t) => batchSelectedIds.has(t.id));
-
-  const handleToggleSelectAll = () => {
-    if (effectiveCandidates.length === 0) return;
-    const next = new Set(batchSelectedIds);
-    if (isAllSelectableChecked) {
-      effectiveCandidates.forEach((t) => next.delete(t.id));
-    } else {
-      effectiveCandidates.forEach((t) => next.add(t.id));
-    }
-    setBatchSelectedIds(next);
-  };
-
-  const hasCandidatesForFilter = useCallback(
-    (filter: PickerFilterType) => {
-      let baseList = unaddedTracks;
-      if (filter === "favorites") {
-        baseList = unaddedFavorites;
-      } else if (filter.startsWith("playlist-")) {
-        const plId = parseInt(filter.replace("playlist-", ""), 10);
-        const plTracks = playlistTracksMap[plId] || [];
-        baseList = plTracks.filter((track) => !existingTrackIds.has(track.id));
+  const handleCreatePlaylistDirect = useCallback(
+    async (name: string) => {
+      try {
+        const newId = await createPlaylist(name);
+        toast.success(t("library.toast.playlistCreated", { name }));
+        const nextCat = `playlist-${newId}`;
+        const wasPickerActive = picker.isBatchPickerOpen || picker.renderedCandidateView;
+        if (wasPickerActive) {
+          picker.resetPickerStateImmediate();
+        }
+        if (isCollectionCategory(activeCategory)) {
+          startCollectionTransition(nextCat, wasPickerActive);
+          return;
+        }
+        resetCollectionMotionImmediate();
+        setTransitionState({ x: 0, y: 4, instant: false });
+        expectedCommitCategoryRef.current = nextCat;
+        setVisualCategory(nextCat);
+        setActiveCategory(nextCat);
+      } catch {
+        toast.error(t("library.toast.playlistCreateFailed"));
       }
-      if (!pickerSearch.trim()) return baseList.length > 0;
-      const q = pickerSearch.toLowerCase();
-      return baseList.some((t) => matchesTrackSearch(t, q));
-    },
-    [unaddedTracks, unaddedFavorites, playlistTracksMap, existingTrackIds, pickerSearch]
-  );
-
-  const startPickerBodyExitAndSwap = useCallback(
-    (
-      action:
-        | { type: "picker-open" }
-        | { type: "picker-close" }
-        | { type: "picker-filter"; target: PickerFilterType },
-      prevHasHeader: boolean,
-      nextHasHeader: boolean
-    ) => {
-      stopCollectionAnimations();
-      setFrozenSortState(null);
-      prevExitHadTableHeaderRef.current = prevHasHeader;
-      const currentVis = Math.max(listBodyOpacityMv.get(), 0.25);
-      const exitMs =
-        collectionPhaseRef.current === "entering"
-          ? Math.max(30, Math.round(COLLECTION_EXIT_MS * Math.min(1, currentVis)))
-          : COLLECTION_EXIT_MS;
-      const exitSec = exitMs / 1000;
-
-      collectionPhaseRef.current = "exiting";
-      pendingSwapActionRef.current = action;
-
-      const ctrls: Array<{ stop: () => void }> = [
-        animate(listBodyOpacityMv, 0, {
-          duration: exitSec,
-          ease: COLLECTION_EXIT_EASE,
-        }),
-      ];
-      if (prevHasHeader && !nextHasHeader) {
-        ctrls.push(
-          animate(tableHeaderOpacityMv, 0, {
-            duration: exitSec,
-            ease: COLLECTION_EXIT_EASE,
-          })
-        );
-      } else if (prevHasHeader && nextHasHeader) {
-        tableHeaderOpacityMv.set(1);
-      }
-      collectionMotionCtrlsRef.current = ctrls;
-
-      clearCollectionSwapTimer();
-      collectionSwapTimerRef.current = window.setTimeout(() => {
-        collectionSwapTimerRef.current = null;
-        setFrozenQueueTracks(null);
-        const pending = pendingSwapActionRef.current;
-        pendingSwapActionRef.current = null;
-        if (
-          !pending ||
-          pending.type === "category" ||
-          pending.type === "sort" ||
-          pending.type === "queue-refresh"
-        ) {
-          recoverCollectionToRest(0.12);
-          return;
-        }
-        if (pending.type === "picker-open") {
-          setRenderedCandidateView(true);
-          scheduleEnterSweep(!prevExitHadTableHeaderRef.current && nextHasHeader);
-          return;
-        }
-        if (pending.type === "picker-close") {
-          setRenderedCandidateView(false);
-          setPickerHasDrawer(false);
-          setFrozenPickerCandidates(null);
-          setPickerFilterType("all");
-          setVisualPickerFilterType("all");
-          const targetHasHeader = doesCategoryHaveVisibleRowsFresh(
-            useLibraryStore.getState().activeCategory
-          );
-          scheduleEnterSweep(!prevExitHadTableHeaderRef.current && targetHasHeader);
-          return;
-        }
-        setPickerFilterType(pending.target);
-        scheduleEnterSweep(!prevExitHadTableHeaderRef.current && nextHasHeader);
-      }, exitMs);
     },
     [
-      clearCollectionSwapTimer,
-      stopCollectionAnimations,
-      recoverCollectionToRest,
-      scheduleEnterSweep,
-      doesCategoryHaveVisibleRowsFresh,
-      listBodyOpacityMv,
-      tableHeaderOpacityMv,
+      activeCategory,
+      createPlaylist,
+      picker,
+      resetCollectionMotionImmediate,
+      setActiveCategory,
+      startCollectionTransition,
+      t,
     ]
   );
 
-  const handleOpenBatchPicker = useCallback(() => {
-    const hasAddable = unaddedTracks.length > 0;
-    setPickerSearch("");
-    setPickerFilterType("all");
-    setVisualPickerFilterType("all");
-    setBatchSelectedIds(new Set());
-    setTransitionState({ x: 0, y: 0, instant: true });
-    setFrozenPickerCandidates(null);
-    setPickerHasDrawer(hasAddable);
-    setIsBatchPickerOpen(true);
-
-    if (
-      collectionPhaseRef.current === "exiting" &&
-      pendingSwapActionRef.current?.type === "picker-close"
-    ) {
-      clearCollectionSwapTimer();
-      recoverCollectionToRest(0.14);
-      return;
-    }
-
-    const prevHasHeader = doesCategoryHaveVisibleRowsFresh(activeCategory);
-    startPickerBodyExitAndSwap({ type: "picker-open" }, prevHasHeader, hasAddable);
-  }, [
-    unaddedTracks.length,
-    activeCategory,
-    clearCollectionSwapTimer,
-    recoverCollectionToRest,
-    doesCategoryHaveVisibleRowsFresh,
-    startPickerBodyExitAndSwap,
-  ]);
-
-  const closeBatchPicker = useCallback(() => {
-    setTransitionState({ x: 0, y: 0, instant: true });
-    setIsBatchPickerOpen(false);
-    setBatchSelectedIds(new Set());
-    setPickerSearch("");
-
-    if (
-      collectionPhaseRef.current === "exiting" &&
-      pendingSwapActionRef.current?.type === "picker-open"
-    ) {
-      clearCollectionSwapTimer();
-      setPickerHasDrawer(false);
-      setFrozenPickerCandidates(null);
-      setPickerFilterType("all");
-      setVisualPickerFilterType("all");
-      recoverCollectionToRest(0.14);
-      return;
-    }
-
-    const prevHasHeader = effectiveCandidates.length > 0;
-    const nextHasHeader = doesCategoryHaveVisibleRowsFresh(activeCategory);
-    startPickerBodyExitAndSwap({ type: "picker-close" }, prevHasHeader, nextHasHeader);
-  }, [
-    effectiveCandidates.length,
-    activeCategory,
-    clearCollectionSwapTimer,
-    recoverCollectionToRest,
-    doesCategoryHaveVisibleRowsFresh,
-    startPickerBodyExitAndSwap,
-  ]);
-
   const handleSelectCategory = useCallback(
     (nextCategory: string) => {
-      if (isBatchPickerOpen || renderedCandidateView) {
+      if (picker.isBatchPickerOpen || picker.renderedCandidateView) {
         if (nextCategory === visualCategory) {
-          closeBatchPicker();
+          picker.closeBatchPicker();
           return;
         }
 
-        clearCollectionSwapTimer();
         stopCollectionAnimations();
         pendingSwapActionRef.current = null;
-        setIsBatchPickerOpen(false);
-        setRenderedCandidateView(false);
-        setPickerHasDrawer(false);
-        setFrozenPickerCandidates(null);
-        setBatchSelectedIds(new Set());
-        setPickerSearch("");
-        setPickerFilterType("all");
-        setVisualPickerFilterType("all");
+        picker.resetPickerStateImmediate();
         commitCategorySwitch(nextCategory, true);
         return;
       }
@@ -732,109 +437,16 @@ export function useLibraryViewTransitions({
       commitCategorySwitch(nextCategory);
     },
     [
-      isBatchPickerOpen,
-      renderedCandidateView,
+      picker,
       visualCategory,
-      clearCollectionSwapTimer,
       stopCollectionAnimations,
-      closeBatchPicker,
+      pendingSwapActionRef,
       commitCategorySwitch,
     ]
   );
 
-  const handleChangePickerFilter = useCallback(
-    (nextFilter: PickerFilterType) => {
-      if (nextFilter === visualPickerFilterType) return;
-      setVisualPickerFilterType(nextFilter);
-      setTransitionState({ x: 0, y: 0, instant: true });
-
-      const prevHasHeader =
-        collectionPhaseRef.current === "exiting"
-          ? prevExitHadTableHeaderRef.current
-          : effectiveCandidates.length > 0;
-      const nextHasHeader = hasCandidatesForFilter(nextFilter);
-
-      if (
-        collectionPhaseRef.current === "exiting" &&
-        pendingSwapActionRef.current?.type === "picker-filter"
-      ) {
-        if (nextFilter === pickerFilterType) {
-          clearCollectionSwapTimer();
-          recoverCollectionToRest(0.14);
-          return;
-        }
-        pendingSwapActionRef.current = { type: "picker-filter", target: nextFilter };
-        if (prevHasHeader && nextHasHeader) {
-          tableHeaderOpacityMv.set(1);
-        } else if (prevHasHeader && !nextHasHeader) {
-          collectionMotionCtrlsRef.current.push(
-            animate(tableHeaderOpacityMv, 0, { duration: 0.05, ease: COLLECTION_EXIT_EASE })
-          );
-        }
-        return;
-      }
-
-      startPickerBodyExitAndSwap({ type: "picker-filter", target: nextFilter }, prevHasHeader, nextHasHeader);
-    },
-    [
-      visualPickerFilterType,
-      pickerFilterType,
-      effectiveCandidates.length,
-      hasCandidatesForFilter,
-      clearCollectionSwapTimer,
-      recoverCollectionToRest,
-      startPickerBodyExitAndSwap,
-      tableHeaderOpacityMv,
-    ]
-  );
-
-  const handleConfirmBatchAdd = async () => {
-    if (batchSelectedIds.size === 0) return;
-
-    // 确认添加写入 Store 前先冻结当前候选列表，防止 80ms 淡出阶段列表跳变或闪出空提示
-    setFrozenPickerCandidates(filteredCandidates);
-    try {
-      if (isQueueView) {
-        const orderedSelected = filteredCandidates.filter((t) => batchSelectedIds.has(t.id));
-        const extraSelected =
-          orderedSelected.length < batchSelectedIds.size
-            ? tracks.filter(
-                (t) =>
-                  batchSelectedIds.has(t.id) &&
-                  !orderedSelected.some((o) => o.id === t.id)
-              )
-            : [];
-        const finalTracks = [...orderedSelected, ...extraSelected];
-        const { addedCount } = appendTracksToQueue(finalTracks);
-        toast.success(t("library.toast.addedToQueueCount", { count: addedCount }));
-        closeBatchPicker();
-        return;
-      }
-
-      if (isFavoritesView) {
-        const ids = Array.from(batchSelectedIds);
-        await batchSetFavorites(ids, true);
-        toast.success(t("library.toast.addedToFavoritesCount", { count: ids.length }));
-        closeBatchPicker();
-        return;
-      }
-
-      if (!currentPlaylist) {
-        setFrozenPickerCandidates(null);
-        return;
-      }
-      const ids = Array.from(batchSelectedIds);
-      const count = await addTracksToPlaylist(currentPlaylist.id, ids);
-      toast.success(t("library.toast.addedToPlaylistCount", { count, name: currentPlaylist.name }));
-      closeBatchPicker();
-    } catch {
-      setFrozenPickerCandidates(null);
-      toast.error(t("library.toast.addTracksFailed"));
-    }
-  };
-
   const queueOrderSig = useMemo(
-    () => playbackQueue.map((t) => t.id).join(","),
+    () => playbackQueue.map((track) => track.id).join(","),
     [playbackQueue]
   );
   const prevPlayModeRef = useRef(playMode);
@@ -850,20 +462,14 @@ export function useLibraryViewTransitions({
     prevQueueOrderSigRef.current = queueOrderSig;
     prevQueueTracksRef.current = playbackQueue;
 
-    const modeChanged = prevMode !== playMode;
-    const queueChanged = prevSig !== queueOrderSig;
-
     if (
-      !modeChanged ||
-      !queueChanged ||
+      prevMode === playMode ||
+      prevSig === queueOrderSig ||
       activeCategory !== "queue" ||
-      isBatchPickerOpen ||
-      renderedCandidateView
+      picker.isBatchPickerOpen ||
+      picker.renderedCandidateView ||
+      collectionPhaseRef.current === "exiting"
     ) {
-      return;
-    }
-
-    if (collectionPhaseRef.current === "exiting") {
       return;
     }
 
@@ -892,110 +498,32 @@ export function useLibraryViewTransitions({
 
     setTransitionState({ x: 0, y: 0, instant: true });
     setFrozenQueueTracks(prevTracks);
-    stopCollectionAnimations();
-    prevExitHadTableHeaderRef.current = prevHasHeader;
-
-    const currentVis = Math.max(listBodyOpacityMv.get(), 0.25);
-    const exitMs =
-      collectionPhaseRef.current === "entering"
-        ? Math.max(30, Math.round(COLLECTION_EXIT_MS * Math.min(1, currentVis)))
-        : COLLECTION_EXIT_MS;
-    const exitSec = exitMs / 1000;
-
-    collectionPhaseRef.current = "exiting";
-    pendingSwapActionRef.current = { type: "queue-refresh" };
-
-    const ctrls: Array<{ stop: () => void }> = [
-      animate(listBodyOpacityMv, 0, {
-        duration: exitSec,
-        ease: COLLECTION_EXIT_EASE,
-      }),
-    ];
-    if (prevHasHeader && !nextHasHeader) {
-      ctrls.push(
-        animate(tableHeaderOpacityMv, 0, {
-          duration: exitSec,
-          ease: COLLECTION_EXIT_EASE,
-        })
-      );
-    } else if (prevHasHeader && nextHasHeader) {
-      tableHeaderOpacityMv.set(1);
-    }
-    collectionMotionCtrlsRef.current = ctrls;
-
-    clearCollectionSwapTimer();
-    collectionSwapTimerRef.current = window.setTimeout(() => {
-      collectionSwapTimerRef.current = null;
-      const pending = pendingSwapActionRef.current;
-      pendingSwapActionRef.current = null;
-      if (!pending || pending.type !== "queue-refresh") {
-        setFrozenQueueTracks(null);
-        recoverCollectionToRest(0.12);
-        return;
-      }
-      clearSessionScroll();
-      if (normalListScrollRef.current) {
-        normalListScrollRef.current.scrollTop = 0;
-      }
-      setFrozenQueueTracks(null);
-      const latest = useLibraryStore.getState();
-      const targetHasHeader = Boolean(
-        resolveCollectionHeaderMeta(
-          "queue",
-          latest.tracks,
-          latest.playlists,
-          latest.playbackQueue,
-          latest.recentTracks,
-          latest.playlistTracksMap,
-          latest.searchQuery
-        )?.hasVisibleRows
-      );
-      scheduleEnterSweep(!prevExitHadTableHeaderRef.current && targetHasHeader, 0);
-    }, exitMs);
+    beginExitAndCommit({ type: "queue-refresh" }, prevHasHeader, nextHasHeader);
   }, [
     playMode,
     queueOrderSig,
     playbackQueue,
     activeCategory,
-    isBatchPickerOpen,
-    renderedCandidateView,
+    picker.isBatchPickerOpen,
+    picker.renderedCandidateView,
+    collectionPhaseRef,
     tracks,
     playlists,
     recentTracks,
     playlistTracksMap,
     searchQuery,
-    stopCollectionAnimations,
-    clearCollectionSwapTimer,
-    recoverCollectionToRest,
-    scheduleEnterSweep,
-    clearSessionScroll,
-    normalListScrollRef,
-    listBodyOpacityMv,
-    tableHeaderOpacityMv,
+    beginExitAndCommit,
   ]);
 
   // 点击表头列排序或 # 基准排序时复用 Win11 切页动效：冻结旧序原地 80ms 淡出 → 归零切新序 280ms 上浮
   const runSortTransition = useCallback(
     (applySort: () => void, visibleTrackCount: number) => {
-      if (renderedCandidateView || visibleTrackCount <= 1) {
+      if (picker.renderedCandidateView || visibleTrackCount <= 1) {
         applySort();
         return;
       }
 
-      // 若正在执行分类或批量添加退场，不打断其倒计时，直接提交排序状态
-      if (
-        collectionPhaseRef.current === "exiting" &&
-        pendingSwapActionRef.current?.type !== "sort"
-      ) {
-        applySort();
-        return;
-      }
-
-      // 同一次排序退场途中连点：保持冻结旧序与既有 80ms 计时，即时刷新表头箭头与目标排序
-      if (
-        collectionPhaseRef.current === "exiting" &&
-        pendingSwapActionRef.current?.type === "sort"
-      ) {
+      if (collectionPhaseRef.current === "exiting") {
         applySort();
         return;
       }
@@ -1003,55 +531,9 @@ export function useLibraryViewTransitions({
       const snapshot = frozenSortStateRef.current ?? currentSortState;
       setFrozenSortState(snapshot);
       applySort();
-
-      stopCollectionAnimations();
-      const currentVis = Math.max(listBodyOpacityMv.get(), 0.25);
-      const exitMs =
-        collectionPhaseRef.current === "entering"
-          ? Math.max(30, Math.round(COLLECTION_EXIT_MS * Math.min(1, currentVis)))
-          : COLLECTION_EXIT_MS;
-      const exitSec = exitMs / 1000;
-
-      collectionPhaseRef.current = "exiting";
-      pendingSwapActionRef.current = { type: "sort" };
-
-      collectionMotionCtrlsRef.current = [
-        animate(listBodyOpacityMv, 0, {
-          duration: exitSec,
-          ease: COLLECTION_EXIT_EASE,
-        }),
-      ];
-
-      clearCollectionSwapTimer();
-      collectionSwapTimerRef.current = window.setTimeout(() => {
-        collectionSwapTimerRef.current = null;
-        setFrozenQueueTracks(null);
-        const pending = pendingSwapActionRef.current;
-        pendingSwapActionRef.current = null;
-        if (!pending || pending.type !== "sort") {
-          setFrozenSortState(null);
-          recoverCollectionToRest(0.12);
-          return;
-        }
-        clearSessionScroll();
-        if (normalListScrollRef.current) {
-          normalListScrollRef.current.scrollTop = 0;
-        }
-        setFrozenSortState(null);
-        scheduleEnterSweep(false, 0);
-      }, exitMs);
+      beginExitAndCommit({ type: "sort" }, true, true, false);
     },
-    [
-      renderedCandidateView,
-      currentSortState,
-      stopCollectionAnimations,
-      clearCollectionSwapTimer,
-      recoverCollectionToRest,
-      scheduleEnterSweep,
-      clearSessionScroll,
-      normalListScrollRef,
-      listBodyOpacityMv,
-    ]
+    [picker.renderedCandidateView, collectionPhaseRef, currentSortState, beginExitAndCommit]
   );
 
   return {
@@ -1063,23 +545,23 @@ export function useLibraryViewTransitions({
     collectionPhaseRef,
     frozenSortState,
     frozenQueueTracks,
-    isBatchPickerOpen,
-    renderedCandidateView,
-    pickerHasDrawer,
-    batchSelectedIds,
-    pickerSearch,
-    setPickerSearch,
-    pickerFilterType,
-    visualPickerFilterType,
-    effectiveCandidates,
-    isAllSelectableChecked,
-    handleToggleBatchSelect,
-    handleToggleSelectAll,
-    handleOpenBatchPicker,
-    closeBatchPicker,
+    isBatchPickerOpen: picker.isBatchPickerOpen,
+    renderedCandidateView: picker.renderedCandidateView,
+    pickerHasDrawer: picker.pickerHasDrawer,
+    batchSelectedIds: picker.batchSelectedIds,
+    pickerSearch: picker.pickerSearch,
+    setPickerSearch: picker.setPickerSearch,
+    pickerFilterType: picker.pickerFilterType,
+    visualPickerFilterType: picker.visualPickerFilterType,
+    effectiveCandidates: picker.effectiveCandidates,
+    isAllSelectableChecked: picker.isAllSelectableChecked,
+    handleToggleBatchSelect: picker.handleToggleBatchSelect,
+    handleToggleSelectAll: picker.handleToggleSelectAll,
+    handleOpenBatchPicker: picker.handleOpenBatchPicker,
+    closeBatchPicker: picker.closeBatchPicker,
     handleSelectCategory,
-    handleChangePickerFilter,
-    handleConfirmBatchAdd,
+    handleChangePickerFilter: picker.handleChangePickerFilter,
+    handleConfirmBatchAdd: picker.handleConfirmBatchAdd,
     handleCreatePlaylistDirect,
     runSortTransition,
   };

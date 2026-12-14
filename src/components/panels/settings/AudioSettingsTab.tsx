@@ -4,7 +4,6 @@ import { toast } from "../../../stores/useToastStore";
 import { AudioBackendType } from "../../../types/settings";
 import { QuartzSlider } from "../../common/QuartzSlider";
 import { QuartzSwitch } from "../../common/QuartzSwitch";
-import { useResolvedTheme } from "../../../utils/theme";
 import { useTranslation } from "../../../i18n";
 
 export const AudioSettingsTab: React.FC = () => {
@@ -22,7 +21,6 @@ export const AudioSettingsTab: React.FC = () => {
     setGaplessPlayback,
   } = useSettingsStore();
 
-  const isDark = useResolvedTheme() === "dark";
   const { t } = useTranslation();
   const [isSwitchingAudioOutput, setIsSwitchingAudioOutput] = useState(false);
 
@@ -311,25 +309,16 @@ export const AudioSettingsTab: React.FC = () => {
             return (
               <label
                 key={backend.id}
-                style={
-                  isSelected
-                    ? {
-                        borderColor: "var(--ambient-accent, #D97706)",
-                        boxShadow: isDark
-                          ? "0 2px 8px -1px rgba(0, 0, 0, 0.35), inset 0 0 0 1px color-mix(in srgb, var(--ambient-accent, #D97706) 24%, transparent)"
-                          : "0 2px 6px -1px rgba(15, 23, 42, 0.07), inset 0 0 0 1px color-mix(in srgb, var(--ambient-accent, #D97706) 16%, transparent)",
-                      }
-                    : undefined
-                }
-                className={`p-3 rounded-[14px] border flex items-center justify-between text-xs transition-all cursor-pointer ${
+                data-hover-disabled={isSelected ? "true" : undefined}
+                className={`quartz-hover-surface relative p-3 rounded-[14px] flex items-center justify-between text-xs select-none ${
                   isSwitchingAudioOutput ? "opacity-60 pointer-events-none" : ""
                 } ${
                   isSelected
-                    ? "bg-white dark:bg-[#162033] font-semibold text-[#0F172A] dark:text-[#F1F5F9]"
-                    : "border-slate-900/[0.12] dark:border-white/[0.10] bg-white/90 dark:bg-white/[0.04] text-[#475569] dark:text-[#94A3B8] hover:bg-white dark:hover:bg-white/[0.08] hover:border-slate-900/[0.20] dark:hover:border-white/[0.18] shadow-[0_1px_2.5px_rgba(15,23,42,0.04),inset_0_1px_0_#FFFFFF] dark:shadow-[0_1px_3px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.05)] hover:shadow-[0_2px_5px_-1px_rgba(15,23,42,0.075),inset_0_1px_0_#FFFFFF] dark:hover:shadow-[0_2px_6px_rgba(0,0,0,0.4)]"
+                    ? "quartz-active-tile font-semibold text-[#0F172A] dark:text-[#F1F5F9]"
+                    : "quartz-card text-[#475569] dark:text-[#94A3B8]"
                 }`}
               >
-                <div className="flex flex-col pr-2 min-w-0">
+                <div className="relative z-10 flex flex-col pr-2 min-w-0">
                   <span
                     className={`truncate ${
                       isSelected
@@ -355,7 +344,7 @@ export const AudioSettingsTab: React.FC = () => {
                 />
                 <div
                   style={isSelected ? { borderColor: "var(--ambient-accent, #D97706)" } : undefined}
-                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                  className={`relative z-10 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
                     isSelected
                       ? "border-[var(--ambient-accent,#D97706)]"
                       : "border-slate-900/[0.20] dark:border-white/[0.25] bg-white dark:bg-white/[0.08]"

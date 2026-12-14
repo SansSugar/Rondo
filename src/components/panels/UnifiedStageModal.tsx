@@ -1,14 +1,16 @@
-import React, { useLayoutEffect, useRef, useState, createContext, useContext } from "react";
-import { motion, AnimatePresence, PresenceContext, useMotionValue, usePresence, animate } from "framer-motion";
+import React, { useEffect, useRef, createContext, useContext } from "react";
+import { motion, AnimatePresence, PresenceContext, usePresence } from "framer-motion";
 import { isWindowJustFocused } from "../../utils/windowFocusGrace";
-import { measureQuartzTooltipWidth, getPanelTooltipText } from "../../utils/pillMeasure";
+import { getPanelTooltipText } from "../../utils/pillMeasure";
 import {
-  computeOrganicRadius,
-  evalCubicBezier,
-  MORPH_CURVES,
-  TOOLTIP_HEIGHT,
-  TOOLTIP_RADIUS,
-} from "../../utils/morphMotion";
+  ModalMorphEndpoint,
+  notifyStageModalLayoutChange,
+  resolvePanelSwitchDirection,
+} from "./modal/modalGeometry";
+import { useModalMorphAnimation } from "./modal/useModalMorphAnimation";
+import { ModalHeader } from "./modal/ModalHeader";
+
+export type { ModalMorphEndpoint };
 
 const ModalEnteredContext = createContext<boolean>(false);
 
@@ -17,11 +19,6 @@ const ModalEnteredContext = createContext<boolean>(false);
  * 子组件用于门控 `layoutId` 等 FLIP 投影动画，避免面板扩缩期间异步更新引发选中背景块错位掉落。
  */
 export const useModalEntered = () => useContext(ModalEnteredContext);
-
-export type ModalMorphEndpoint =
-  | { type: "tooltip"; id: "eq" | "library" | "settings" }
-  | { type: "popover"; id: "volume" | "more"; width: number; height: number; radius: number }
-  | { type: "cover" };
 
 export interface UnifiedStageModalProps {
   id: "eq" | "library" | "settings";
@@ -49,188 +46,6 @@ export interface UnifiedStageModalProps {
   /** 面板收缩至小型二级菜单胶囊尺寸完成时同步交接打开对应气泡 */
   onHandoffToPopoverInstant?: (id: "volume" | "more") => void;
 }
-
-interface ModalMorphGeometry {
-  tipWidth: number;
-  tipHeight: number;
-  tipRadius: number;
-  targetWidth: number;
-  targetHeight: number;
-  deltaX: number;
-  deltaY: number;
-  /** 起点胶囊底边与终态面板底边的垂直偏差（用于全程底边单调锚定，防上移） */
-  deltaBottomY: number;
-}
-
-// 计算面板相对锚点（底栏按钮悬停胶囊或小型二级菜单气泡）的展开/收缩起止几何与中心偏移
-function computeModalMorphGeometry(
-  anchorId: "eq" | "library" | "settings" | "volume" | "more",
-  targetRect?: DOMRect | null,
-  customPill?: { width: number; height: number; radius: number } | null
-): ModalMorphGeometry {
-  const tipWidth = customPill
-    ? customPill.width
-    : measureQuartzTooltipWidth(getPanelTooltipText(anchorId as "eq" | "library" | "settings"));
-  const tipHeight = customPill ? customPill.height : TOOLTIP_HEIGHT;
-  const tipRadius = customPill ? customPill.radius : TOOLTIP_RADIUS;
-
-  const fallbackW = Math.min(768, Math.max(320, window.innerWidth - 24));
-  const fallbackH = Math.min(508, Math.max(240, window.innerHeight - 174));
-  const rect = targetRect && targetRect.width > 0 && targetRect.height > 0
-    ? targetRect
-    : ({
-        left: (window.innerWidth - fallbackW) / 2,
-        top: window.innerHeight - 114 - fallbackH,
-        width: fallbackW,
-        height: fallbackH,
-        bottom: window.innerHeight - 114,
-      } as DOMRect);
-
-  const targetWidth = Math.round(rect.width);
-  const targetHeight = Math.round(rect.height);
-
-  try {
-    const slotEl =
-      document.querySelector(`[data-dock-slot="${anchorId}"]`) ??
-      document.querySelector(`[data-dock-id="${anchorId}"]`);
-
-    if (slotEl) {
-      const slotRect = slotEl.getBoundingClientRect();
-
-      // 胶囊底边需与 ControlIsland 中 bottom: calc(100% + 45px) 对齐，并换算为两者的中心坐标差
-      const anchorCenterX = slotRect.left + slotRect.width / 2;
-      const anchorBottomY = slotRect.top - 45;
-      const anchorCenterY = anchorBottomY - tipHeight / 2;
-
-      const targetCenterX = rect.left + rect.width / 2;
-      const targetCenterY = rect.top + rect.height / 2;
-      const deltaY = Math.round((anchorCenterY - targetCenterY) * 100) / 100;
-      const deltaBottomY = Math.round((deltaY + (tipHeight - targetHeight) * 0.5) * 100) / 100;
-
-      return {
-        tipWidth,
-        tipHeight,
-        tipRadius,
-        targetWidth,
-        targetHeight,
-        deltaX: Math.round((anchorCenterX - targetCenterX) * 100) / 100,
-        deltaY,
-        deltaBottomY,
-      };
-    }
-  } catch {
-    // 降级保护
-  }
-
-  return {
-    tipWidth,
-    tipHeight,
-    tipRadius,
-    targetWidth,
-    targetHeight,
-    deltaX: 0,
-    deltaY: 0,
-    deltaBottomY: Math.round((tipHeight - targetHeight) * 0.5 * 100) / 100,
-  };
-}
-
-function computeCoverCollapseDelta(targetRect?: DOMRect | null): { x: number; y: number } {
-  try {
-    const coverEl = document.querySelector(".album-frame-mount");
-    if (coverEl && targetRect && targetRect.width > 0) {
-      const coverRect = coverEl.getBoundingClientRect();
-      const coverCenterX = coverRect.left + coverRect.width / 2;
-      const coverCenterY = coverRect.top + coverRect.height / 2;
-      const modalCenterX = targetRect.left + targetRect.width / 2;
-      const modalCenterY = targetRect.top + targetRect.height / 2;
-      return {
-        x: Math.round((coverCenterX - modalCenterX) * 10) / 10,
-        y: Math.round((coverCenterY - modalCenterY) * 10) / 10,
-      };
-    }
-  } catch {
-    // 降级保护
-  }
-  return { x: 0, y: 0 };
-}
-
-const modalHeaderIconVariants = {
-  initial: (dir: 1 | -1) => ({
-    x: -dir * 10,
-    scale: 0.84,
-    rotate: -dir * 14,
-    opacity: 0,
-  }),
-  animate: {
-    x: 0,
-    scale: 1,
-    rotate: 0,
-    opacity: 1,
-    transition: {
-      delay: 0.04,
-      duration: 0.18,
-      ease: [0.22, 1, 0.36, 1] as const,
-    },
-  },
-  exit: (dir: 1 | -1) => ({
-    x: dir * 10,
-    scale: 0.84,
-    rotate: dir * 14,
-    opacity: 0,
-    transition: {
-      duration: 0.08,
-      ease: [0.4, 0, 1, 1] as const,
-    },
-  }),
-};
-
-const modalHeaderTitleVariants = {
-  initial: (dir: 1 | -1) => ({
-    x: -dir * 14,
-    opacity: 0,
-  }),
-  animate: {
-    x: 0,
-    opacity: 1,
-    transition: {
-      delay: 0.04,
-      duration: 0.18,
-      ease: [0.22, 1, 0.36, 1] as const,
-    },
-  },
-  exit: (dir: 1 | -1) => ({
-    x: dir * 14,
-    opacity: 0,
-    transition: {
-      duration: 0.08,
-      ease: [0.4, 0, 1, 1] as const,
-    },
-  }),
-};
-
-const modalHeaderExtraVariants = {
-  initial: (dir: 1 | -1) => ({
-    x: -dir * 14,
-    opacity: 0,
-  }),
-  animate: {
-    x: 0,
-    opacity: 1,
-    transition: {
-      delay: 0.04,
-      duration: 0.18,
-      ease: [0.22, 1, 0.36, 1] as const,
-    },
-  },
-  exit: (dir: 1 | -1) => ({
-    x: dir * 14,
-    opacity: 0,
-    transition: {
-      duration: 0.08,
-      ease: [0.4, 0, 1, 1] as const,
-    },
-  }),
-};
 
 const modalBodyVariants = {
   initial: (dir: 1 | -1) => ({
@@ -281,431 +96,55 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
   onHandoffToPopoverInstant,
 }) => {
   const [isPresent, safeToRemove] = usePresence();
-  const [isEntered, setIsEntered] = useState(false);
+  const targetFrameRef = useRef<HTMLDivElement>(null);
+  const contentHostRef = useRef<HTMLDivElement>(null);
 
-  const isEnteredRef = useRef(false);
-  const latestIdRef = useRef(id);
-  latestIdRef.current = id;
-
-  // 根据底栏按钮相对水平位置判定大型面板互切方向 (+1 向右切入，-1 向左切入)
   const prevPanelIdRef = useRef<"eq" | "library" | "settings">(id);
   const switchDirRef = useRef<1 | -1>(1);
   if (prevPanelIdRef.current !== id) {
-    const prevId = prevPanelIdRef.current;
+    switchDirRef.current = resolvePanelSwitchDirection(prevPanelIdRef.current, id);
     prevPanelIdRef.current = id;
-    try {
-      const prevEl =
-        document.querySelector(`[data-dock-slot="${prevId}"]`) ??
-        document.querySelector(`[data-dock-id="${prevId}"]`);
-      const nextEl =
-        document.querySelector(`[data-dock-slot="${id}"]`) ??
-        document.querySelector(`[data-dock-id="${id}"]`);
-      if (prevEl && nextEl) {
-        switchDirRef.current =
-          nextEl.getBoundingClientRect().left >= prevEl.getBoundingClientRect().left ? 1 : -1;
-      }
-    } catch {
-      switchDirRef.current = 1;
-    }
   }
   const switchDir = switchDirRef.current;
-  const openedFromPopoverRef = useRef(openedFromPopover);
-  openedFromPopoverRef.current = openedFromPopover;
-  const getCollapseTargetRef = useRef(getCollapseTarget);
-  getCollapseTargetRef.current = getCollapseTarget;
-  const getExitEndpointRef = useRef(getExitEndpoint);
-  getExitEndpointRef.current = getExitEndpoint;
-  const shouldRestoreHoverRef = useRef(shouldRestoreHoverOnDockExit);
-  shouldRestoreHoverRef.current = shouldRestoreHoverOnDockExit;
-  const onRestoreTooltipInstantRef = useRef(onRestoreTooltipInstant);
-  onRestoreTooltipInstantRef.current = onRestoreTooltipInstant;
-  const onHandoffToPopoverInstantRef = useRef(onHandoffToPopoverInstant);
-  onHandoffToPopoverInstantRef.current = onHandoffToPopoverInstant;
 
-  const targetFrameRef = useRef<HTMLDivElement>(null);
-  const contentHostRef = useRef<HTMLDivElement>(null);
-  const activeAnimsRef = useRef<Array<{ stop: () => void }>>([]);
-  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const {
+    isEntered,
+    xMv,
+    yMv,
+    widthMv,
+    heightMv,
+    radiusMv,
+    shellScaleMv,
+    transformOriginMv,
+    shellOpacityMv,
+    denseTintOpacityMv,
+    tipTextOpacityMv,
+    tipTextYMv,
+    tipTextScaleMv,
+    contentOpacityMv,
+    contentScaleMv,
+  } = useModalMorphAnimation({
+    id,
+    isPresent,
+    safeToRemove,
+    collapseTarget,
+    openedFromTooltip,
+    openedFromPopover,
+    getCollapseTarget,
+    getExitEndpoint,
+    shouldRestoreHoverOnDockExit,
+    onRestoreTooltipInstant,
+    onHandoffToPopoverInstant,
+    targetFrameRef,
+    contentHostRef,
+  });
 
-  const progressMv = useMotionValue(0);
-  const xMv = useMotionValue(0);
-  const yMv = useMotionValue(0);
-  const widthMv = useMotionValue(openedFromPopover ? openedFromPopover.width : 56);
-  const heightMv = useMotionValue(openedFromPopover ? openedFromPopover.height : TOOLTIP_HEIGHT);
-  const radiusMv = useMotionValue(openedFromPopover ? openedFromPopover.radius : TOOLTIP_RADIUS);
-  const shellScaleMv = useMotionValue(1);
-  const transformOriginMv = useMotionValue<string>("50% 50%");
-  const shellOpacityMv = useMotionValue(openedFromTooltip || openedFromPopover ? 1 : 0);
-  const denseTintOpacityMv = useMotionValue(0);
-  const tipTextOpacityMv = useMotionValue(openedFromTooltip && !openedFromPopover ? 1 : 0);
-  const tipTextYMv = useMotionValue(0);
-  const tipTextScaleMv = useMotionValue(1);
-  const contentOpacityMv = useMotionValue(0);
-  const contentScaleMv = useMotionValue<number>(MORPH_CURVES.modalContentScaleStart);
-
-  const stopActiveAnims = () => {
-    for (const ctrl of activeAnimsRef.current) {
-      ctrl.stop();
-    }
-    activeAnimsRef.current = [];
-  };
-
-  useLayoutEffect(() => {
-    let cancelled = false;
-    stopActiveAnims();
-    resizeObserverRef.current?.disconnect();
-    resizeObserverRef.current = null;
-
-    const frameEl = targetFrameRef.current;
-    const targetRect = frameEl?.getBoundingClientRect() ?? null;
-
-    const applyLockedContentSize = (w: number, h: number) => {
-      if (!contentHostRef.current) return;
-      contentHostRef.current.style.width = `${w}px`;
-      contentHostRef.current.style.height = `${h}px`;
-    };
-
-    if (isPresent) {
-      const entryPopover = openedFromPopoverRef.current;
-      const geom = entryPopover
-        ? computeModalMorphGeometry(entryPopover.id, targetRect, entryPopover)
-        : computeModalMorphGeometry(latestIdRef.current, targetRect);
-      applyLockedContentSize(geom.targetWidth, geom.targetHeight);
-
-      // 底边单调锚定：以底边基准线随尺寸曲线单调插值并反算中心 Y，消除展开前中段底边上移
-      const syncOpenGeometry = (t: number) => {
-        const pPosX = evalCubicBezier(MORPH_CURVES.modalOpenPosX, t);
-        const pSize = evalCubicBezier(MORPH_CURVES.modalOpenSize, t);
-        const w = Math.round((geom.tipWidth + (geom.targetWidth - geom.tipWidth) * pSize) * 100) / 100;
-        const h = Math.round((geom.tipHeight + (geom.targetHeight - geom.tipHeight) * pSize) * 100) / 100;
-        const bottomOffset = geom.deltaBottomY * (1 - pSize);
-        xMv.set(geom.deltaX * (1 - pPosX));
-        yMv.set(bottomOffset + (geom.targetHeight - h) * 0.5);
-        widthMv.set(w);
-        heightMv.set(h);
-        radiusMv.set(computeOrganicRadius(geom.tipRadius, 24, pSize, w, h));
-        denseTintOpacityMv.set(Math.min(1, pSize * 1.15));
-        contentScaleMv.set(
-          MORPH_CURVES.modalContentScaleStart + (1 - MORPH_CURVES.modalContentScaleStart) * pSize
-        );
-      };
-
-      // 入场首帧同步对齐起始锚点几何，避免首帧闪烁
-      progressMv.set(0);
-      syncOpenGeometry(0);
-      shellScaleMv.set(1);
-      transformOriginMv.set("50% 50%");
-      shellOpacityMv.set(entryPopover || openedFromTooltip ? 1 : 0);
-      tipTextOpacityMv.set(!entryPopover && openedFromTooltip ? 1 : 0);
-      tipTextYMv.set(0);
-      tipTextScaleMv.set(1);
-      contentOpacityMv.set(0);
-
-      const unsubProgress = progressMv.on("change", syncOpenGeometry);
-
-      const attachResizeSync = () => {
-        if (cancelled || !targetFrameRef.current) return;
-        resizeObserverRef.current?.disconnect();
-        const ro = new ResizeObserver((entries) => {
-          if (cancelled || !isEnteredRef.current) return;
-          const entry = entries[0];
-          if (!entry) return;
-          const nextW = Math.round(entry.contentRect.width);
-          const nextH = Math.round(entry.contentRect.height);
-          if (nextW > 0 && nextH > 0) {
-            widthMv.set(nextW);
-            heightMv.set(nextH);
-            applyLockedContentSize(nextW, nextH);
-          }
-        });
-        ro.observe(targetFrameRef.current);
-        resizeObserverRef.current = ro;
-      };
-
-      // 方案一（展开）：旧提示文字 0~65ms 快速溶解，65~110ms 纯玻璃膨胀间隙，110~275ms 面板内容浮现
-      activeAnimsRef.current = [
-        animate(progressMv, 1, {
-          duration: MORPH_CURVES.modalOpenDuration,
-          ease: "linear",
-          onComplete: () => {
-            if (cancelled) return;
-            syncOpenGeometry(1);
-            if (!isEnteredRef.current) {
-              isEnteredRef.current = true;
-              setIsEntered(true);
-            }
-            attachResizeSync();
-          },
-        }),
-        animate(contentOpacityMv, 1, {
-          delay: MORPH_CURVES.modalContentEnterDelay,
-          duration: MORPH_CURVES.modalContentEnterDuration,
-          ease: [0.22, 1, 0.36, 1],
-        }),
-      ];
-
-      if (!entryPopover) {
-        if (openedFromTooltip) {
-          activeAnimsRef.current.push(
-            animate(tipTextOpacityMv, 0, {
-              duration: MORPH_CURVES.modalTipExitDuration,
-              ease: [0.4, 0, 1, 1],
-            }),
-            animate(tipTextYMv, -3, {
-              duration: MORPH_CURVES.modalTipExitDuration,
-              ease: [0.4, 0, 1, 1],
-            }),
-            animate(tipTextScaleMv, 0.92, {
-              duration: MORPH_CURVES.modalTipExitDuration,
-              ease: [0.4, 0, 1, 1],
-            })
-          );
-        } else {
-          activeAnimsRef.current.push(
-            animate(shellOpacityMv, 1, {
-              duration: 0.075,
-              ease: "easeOut",
-            })
-          );
-        }
-      }
-
-      return () => {
-        cancelled = true;
-        unsubProgress();
-        stopActiveAnims();
-        resizeObserverRef.current?.disconnect();
-        resizeObserverRef.current = null;
-      };
-    }
-
-    // 退场阶段：锁定当前像素宽高后反向向中心聚拢并归位，支持展开中途打断平滑接续
-    if (targetRect && targetRect.width > 0 && targetRect.height > 0) {
-      const curW = Math.round(targetRect.width);
-      const curH = Math.round(targetRect.height);
-      applyLockedContentSize(curW, curH);
-    }
-
-    const fallbackCollapseTarget = getCollapseTargetRef.current
-      ? getCollapseTargetRef.current()
-      : collapseTarget;
-    const exitEndpoint: ModalMorphEndpoint = getExitEndpointRef.current
-      ? getExitEndpointRef.current()
-      : fallbackCollapseTarget === "cover"
-      ? { type: "cover" }
-      : { type: "tooltip", id: latestIdRef.current };
-
-    if (exitEndpoint.type === "cover") {
-      transformOriginMv.set("50% 50%");
-      tipTextOpacityMv.set(0);
-      const coverDelta = computeCoverCollapseDelta(targetRect);
-      const exitEase: [number, number, number, number] = [0.4, 0, 0.18, 1];
-
-      activeAnimsRef.current = [
-        animate(xMv, coverDelta.x, { duration: 0.24, ease: exitEase }),
-        animate(yMv, coverDelta.y, { duration: 0.24, ease: exitEase }),
-        animate(shellScaleMv, 0.12, { duration: 0.24, ease: exitEase }),
-        animate(radiusMv, 999, { duration: 0.22, ease: [0.4, 0, 0.2, 1] }),
-        animate(shellOpacityMv, 0, {
-          delay: 0.14,
-          duration: 0.1,
-          ease: [0.32, 0, 0.67, 1],
-          onComplete: () => {
-            if (!cancelled) safeToRemove();
-          },
-        }),
-      ];
-
-      return () => {
-        cancelled = true;
-        stopActiveAnims();
-      };
-    }
-
-    const startX = xMv.get();
-    const startY = yMv.get();
-    const startW = widthMv.get() > 0 ? widthMv.get() : Math.round(targetRect?.width ?? 768);
-    const startH = heightMv.get() > 0 ? heightMv.get() : Math.round(targetRect?.height ?? 508);
-    const startR = radiusMv.get() > 0 ? radiusMv.get() : 24;
-    const startTint = denseTintOpacityMv.get();
-    const startContentScale = contentScaleMv.get();
-
-    // 退场回底栏方向时将缩放锚点切到底边中点，确保叠加 shellScaleMv 缩隐时下边框零垂直位移
-    transformOriginMv.set("50% 100%");
-
-    const makeCloseSync = (
-      geom: ModalMorphGeometry,
-      opts?: {
-        targetWidth?: number;
-        targetHeight?: number;
-        targetRadius?: number;
-        targetBottomOffset?: number;
-        sizeCurve?: readonly [number, number, number, number];
-        posXCurve?: readonly [number, number, number, number];
-      }
-    ) => {
-      const startBottomOffset = startY + (startH - geom.targetHeight) * 0.5;
-      const endW = opts?.targetWidth ?? geom.tipWidth;
-      const endH = opts?.targetHeight ?? geom.tipHeight;
-      const endR = opts?.targetRadius ?? geom.tipRadius;
-      const targetBottomOffset = opts?.targetBottomOffset ?? geom.deltaBottomY;
-      const sizeCurve = opts?.sizeCurve ?? MORPH_CURVES.modalCloseSize;
-      const posXCurve = opts?.posXCurve ?? MORPH_CURVES.modalClosePosX;
-      return (u: number) => {
-        const uSize = evalCubicBezier(sizeCurve, u);
-        const uPosX = evalCubicBezier(posXCurve, u);
-        const w = Math.round((startW + (endW - startW) * uSize) * 100) / 100;
-        const h = Math.round((startH + (endH - startH) * uSize) * 100) / 100;
-        const bottomOffset = startBottomOffset + (targetBottomOffset - startBottomOffset) * uSize;
-        xMv.set(startX + (geom.deltaX - startX) * uPosX);
-        yMv.set(bottomOffset + (geom.targetHeight - h) * 0.5);
-        widthMv.set(w);
-        heightMv.set(h);
-        radiusMv.set(computeOrganicRadius(endR, startR, 1 - uSize, w, h));
-        denseTintOpacityMv.set(startTint * (1 - Math.min(1, uSize * 1.15)));
-        contentScaleMv.set(
-          startContentScale + (MORPH_CURVES.modalContentScaleStart - startContentScale) * uSize
-        );
-      };
-    };
-
-    const closeDur = MORPH_CURVES.modalCloseDuration;
-    const contentExitDur = MORPH_CURVES.modalContentExitDuration;
-
-    if (exitEndpoint.type === "popover") {
-      const geom = computeModalMorphGeometry(exitEndpoint.id, targetRect, {
-        width: exitEndpoint.width,
-        height: exitEndpoint.height,
-        radius: exitEndpoint.radius,
-      });
-
-      const syncExitGeometry = makeCloseSync(geom);
-      progressMv.set(0);
-      const unsubExitProgress = progressMv.on("change", syncExitGeometry);
-      shellOpacityMv.set(1);
-      tipTextOpacityMv.set(0);
-
-      activeAnimsRef.current = [
-        animate(contentOpacityMv, 0, {
-          duration: contentExitDur,
-          ease: [0.4, 0, 1, 1],
-        }),
-        animate(progressMv, 1, {
-          duration: closeDur,
-          ease: "linear",
-          onComplete: () => {
-            if (cancelled) return;
-            syncExitGeometry(1);
-            onHandoffToPopoverInstantRef.current?.(exitEndpoint.id);
-            safeToRemove();
-          },
-        }),
-      ];
-
-      return () => {
-        cancelled = true;
-        unsubExitProgress();
-        stopActiveAnims();
-      };
-    }
-
-    // 悬停还原胶囊时执行 0~60ms 内容快消 + 60~160ms 容器收缩 + 160~240ms 胶囊文字落锁；直接关闭则锁定底边原位缩隐
-    const exitAnchorId = exitEndpoint.id;
-    const geom = computeModalMorphGeometry(exitAnchorId, targetRect);
-
-    const allowRestore = shouldRestoreHoverRef.current ? shouldRestoreHoverRef.current() : true;
-    const isHoveringSource = Boolean(document.querySelector(`[data-dock-slot="${exitAnchorId}"]:hover`));
-    const willRestoreTooltip = allowRestore && isHoveringSource;
-
-    const startBottomOffset = startY + (startH - geom.targetHeight) * 0.5;
-    const dismissW = Math.max(20, Math.round(geom.tipWidth * 0.45));
-    const dismissH = Math.max(14, Math.round(geom.tipHeight * 0.52));
-    const dismissR = Math.round(dismissH * 0.5 * 100) / 100;
-    const activeCloseDur = willRestoreTooltip ? closeDur : MORPH_CURVES.modalDismissDuration;
-
-    const syncExitGeometry = willRestoreTooltip
-      ? makeCloseSync(geom)
-      : makeCloseSync(geom, {
-          targetWidth: dismissW,
-          targetHeight: dismissH,
-          targetRadius: dismissR,
-          targetBottomOffset: startBottomOffset,
-          sizeCurve: MORPH_CURVES.modalDismissSize,
-          posXCurve: MORPH_CURVES.modalDismissPosX,
-        });
-    progressMv.set(0);
-    const unsubExitProgress = progressMv.on("change", syncExitGeometry);
-
-    let finishedParts = 0;
-    const handleExitPartDone = () => {
-      if (cancelled) return;
-      finishedParts += 1;
-      if (finishedParts >= 2) {
-        syncExitGeometry(1);
-        if (willRestoreTooltip) {
-          onRestoreTooltipInstantRef.current?.(exitAnchorId, getPanelTooltipText(exitAnchorId));
-        }
-        safeToRemove();
-      }
-    };
-
-    activeAnimsRef.current = [
-      animate(contentOpacityMv, 0, {
-        duration: contentExitDur,
-        ease: [0.4, 0, 1, 1],
-      }),
-      animate(progressMv, 1, {
-        duration: activeCloseDur,
-        ease: "linear",
-        onComplete: handleExitPartDone,
-      }),
-    ];
-
-    if (willRestoreTooltip) {
-      shellOpacityMv.set(1);
-      tipTextOpacityMv.set(0);
-      tipTextYMv.set(3);
-      tipTextScaleMv.set(0.92);
-      activeAnimsRef.current.push(
-        animate(tipTextOpacityMv, 1, {
-          delay: MORPH_CURVES.modalTipEnterDelay,
-          duration: MORPH_CURVES.modalTipEnterDuration,
-          ease: [0.33, 1, 0.68, 1],
-          onComplete: handleExitPartDone,
-        }),
-        animate(tipTextYMv, 0, {
-          delay: MORPH_CURVES.modalTipEnterDelay,
-          duration: MORPH_CURVES.modalTipEnterDuration,
-          ease: [0.33, 1, 0.68, 1],
-        }),
-        animate(tipTextScaleMv, 1, {
-          delay: MORPH_CURVES.modalTipEnterDelay,
-          duration: MORPH_CURVES.modalTipEnterDuration,
-          ease: [0.33, 1, 0.68, 1],
-        })
-      );
-    } else {
-      tipTextOpacityMv.set(0);
-      activeAnimsRef.current.push(
-        animate(shellScaleMv, 0.78, {
-          duration: activeCloseDur,
-          ease: [...MORPH_CURVES.modalDismissSize],
-        }),
-        animate(shellOpacityMv, 0, {
-          delay: 0.025,
-          duration: activeCloseDur - 0.025,
-          ease: [0.32, 0, 0.67, 1],
-          onComplete: handleExitPartDone,
-        })
-      );
-    }
-
+  // 面板彻底卸载后通知 ToastContainer 立即重算并归位至主窗口顶栏下方
+  useEffect(() => {
     return () => {
-      cancelled = true;
-      unsubExitProgress();
-      stopActiveAnims();
+      notifyStageModalLayoutChange();
     };
-  }, [isPresent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div
@@ -738,6 +177,9 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
             transformOrigin: transformOriginMv,
           }}
           data-stage-modal="true"
+          data-modal-entered={isEntered ? "true" : "false"}
+          data-modal-exiting={isPresent ? "false" : "true"}
+          data-modal-max-height={maxHeightPx}
           className="border border-white/85 dark:border-white/[0.13] shadow-[0_0_0_1px_rgba(15,23,42,0.08),0_24px_60px_-12px_rgba(15,23,42,0.16),0_6px_20px_-4px_rgba(15,23,42,0.07),inset_0_1px_0.5px_rgba(255,255,255,0.92)] dark:shadow-[0_0_0_1px_rgba(255,255,255,0.06),0_24px_60px_-12px_rgba(0,0,0,0.65),0_6px_20px_-4px_rgba(0,0,0,0.38),inset_0_1px_0.5px_rgba(255,255,255,0.12)] overflow-hidden text-[#0F172A] dark:text-slate-100 relative isolate pointer-events-auto shrink-0"
         >
           {/* 独立 z-0 毛玻璃背景层：保持恒定模糊半径以规避逐帧重采样，通过叠加层透明度过渡底色浓度 */}
@@ -777,74 +219,15 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
               }}
               className="flex-1 min-h-0 flex flex-col overflow-hidden"
             >
-              <div
-                data-modal-header="true"
-                style={{ background: "var(--quartz-modal-header-bg)" }}
-                className="h-[52px] px-6 border-b border-slate-900/[0.085] dark:border-white/[0.085] flex items-center justify-between shrink-0"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="relative w-5 h-5 shrink-0">
-                    <AnimatePresence initial={false} custom={switchDir}>
-                      <motion.div
-                        key={id}
-                        custom={switchDir}
-                        variants={modalHeaderIconVariants}
-                        initial="initial"
-                        animate="animate"
-                        exit="exit"
-                        className="absolute inset-0 flex items-center justify-center text-[#1E293B] dark:text-slate-200 transform-gpu"
-                      >
-                        {icon}
-                      </motion.div>
-                    </AnimatePresence>
-                  </div>
-                  <div className="relative h-[22px] min-w-[140px] flex items-center">
-                    <AnimatePresence initial={false} custom={switchDir}>
-                      <motion.span
-                        key={id}
-                        custom={switchDir}
-                        variants={modalHeaderTitleVariants}
-                        initial="initial"
-                        animate="animate"
-                        exit="exit"
-                        className="absolute left-0 top-0 bottom-0 flex items-center text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-slate-100 whitespace-nowrap transform-gpu"
-                      >
-                        {title}
-                      </motion.span>
-                    </AnimatePresence>
-                  </div>
-                  {subtitle && <div className="shrink-0">{subtitle}</div>}
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  <AnimatePresence initial={false} custom={switchDir}>
-                    {headerRightExtra && (
-                      <motion.div
-                        key={id}
-                        custom={switchDir}
-                        variants={modalHeaderExtraVariants}
-                        initial="initial"
-                        animate="animate"
-                        exit="exit"
-                        className="flex items-center transform-gpu"
-                      >
-                        {headerRightExtra}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                  <motion.button
-                    whileHover={{ rotate: 90 }}
-                    whileTap={{ scale: 0.92 }}
-                    onClick={() => onClose("dock")}
-                    className="quartz-hover-surface quartz-hover-subtle w-7 h-7 rounded-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white transition-colors"
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round" className="relative z-10">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </motion.button>
-                </div>
-              </div>
+              <ModalHeader
+                id={id}
+                title={title}
+                subtitle={subtitle}
+                icon={icon}
+                headerRightExtra={headerRightExtra}
+                switchDir={switchDir}
+                onClose={() => onClose("dock")}
+              />
 
               <ModalEnteredContext.Provider value={isEntered}>
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative bg-white/45 dark:bg-[#0B101B]/45">
@@ -860,16 +243,15 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
                       className="absolute inset-0 flex flex-col overflow-hidden transform-gpu"
                     >
                       {/* 隔离外层 AnimatePresence initial={false}，避免阻断子面板内部挂载动画 */}
-                      <PresenceContext.Provider value={null}>
-                        {children}
-                      </PresenceContext.Provider>
+                      <PresenceContext.Provider value={null}>{children}</PresenceContext.Provider>
                     </motion.div>
                   </AnimatePresence>
                 </div>
               </ModalEnteredContext.Provider>
             </motion.div>
           </div>
-          {/* 方案一交接悬停文本层：置入形变外壳内居中，采用错峰快消与晚现，与 MeasuredTooltipBubble 逐字排版同构 */}
+
+          {/* 交接悬停文本层：置入形变外壳内居中，与 MeasuredTooltipBubble 逐字排版同构 */}
           <motion.div
             aria-hidden="true"
             style={{ opacity: tipTextOpacityMv }}

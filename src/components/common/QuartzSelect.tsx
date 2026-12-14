@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
+import { isWindowJustFocused } from "../../utils/windowFocusGrace";
 
 export interface QuartzSelectOption {
   value: string;
@@ -32,7 +33,7 @@ const SELECT_MAX_WIDTH = 216;
 
 /**
  * 通用 Quartz 石英风格下拉选择器。
- * 弹出菜单通过 Portal 挂载至 document.body 并采用独立 z-0 毛玻璃层隔离，避免被卡片 overflow-hidden 裁切或引发悬停闪烁。
+ * 弹出菜单通过 Portal 挂载至 document.body 并采用独立 z-0 毛玻璃层隔离，支持键盘方向键导航与失焦唤醒保护。
  */
 export const QuartzSelect: React.FC<QuartzSelectProps> = ({
   value,
@@ -43,9 +44,11 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
   menuMinWidth = 0,
 }) => {
   const [open, setOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const anchorRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const optionBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [coords, setCoords] = useState<PopupCoords>({
     right: 0,
     top: 0,
@@ -54,18 +57,21 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
     openUpward: false,
   });
 
-  const selectedOption = options.find((opt) => opt.value === value) ?? options[0];
+  const selectedIndex = options.findIndex((opt) => opt.value === value);
+  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : options[0];
 
   const updatePosition = useCallback(() => {
     const anchor = anchorRef.current;
     if (!anchor) return;
-    // 通过静态外包容器测量位置与宽高，确保菜单边缘始终严格对齐触发按钮
     const rect = anchor.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const maxWidth = Math.min(SELECT_MAX_WIDTH, Math.max(120, vw - VIEWPORT_MARGIN * 2));
     const minWidth = Math.min(maxWidth, Math.max(menuMinWidth, rect.width));
-    const estimatedMenuWidth = Math.min(maxWidth, Math.max(minWidth, menuRef.current?.offsetWidth ?? minWidth));
+    const estimatedMenuWidth = Math.min(
+      maxWidth,
+      Math.max(minWidth, menuRef.current?.offsetWidth ?? minWidth)
+    );
     const estimatedHeight = Math.min(260, options.length * 35 + 16);
 
     const canAlignRight =
@@ -104,13 +110,20 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
 
   useLayoutEffect(() => {
     if (!open) return;
+    setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : options.length > 0 ? 0 : -1);
     updatePosition();
-  }, [open, updatePosition]);
+  }, [open, selectedIndex, options.length, updatePosition]);
+
+  useEffect(() => {
+    if (!open || highlightedIndex < 0) return;
+    optionBtnRefs.current[highlightedIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, highlightedIndex]);
 
   useEffect(() => {
     if (!open) return;
 
     const handlePointerDown = (e: PointerEvent) => {
+      if (isWindowJustFocused()) return;
       const target = e.target as Node | null;
       if (
         (triggerRef.current && triggerRef.current.contains(target)) ||
@@ -123,7 +136,37 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (options.length === 0) return;
+
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex((prev) => (prev + 1) % options.length);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex((prev) => (prev <= 0 ? options.length - 1 : prev - 1));
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex(options.length - 1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = highlightedIndex >= 0 ? highlightedIndex : selectedIndex;
+        if (idx >= 0 && idx < options.length) {
+          onChange(options[idx].value);
+        }
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -141,7 +184,7 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
       window.removeEventListener("resize", handleReposition);
       window.removeEventListener("scroll", handleReposition, { capture: true });
     };
-  }, [open, updatePosition]);
+  }, [open, options, highlightedIndex, selectedIndex, onChange, updatePosition]);
 
   return (
     <>
@@ -153,6 +196,12 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
           aria-haspopup="listbox"
           aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
+          onKeyDown={(e) => {
+            if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              setOpen(true);
+            }
+          }}
           className={`group quartz-btn quartz-btn-secondary quartz-select-trigger h-8 w-auto max-w-[216px] justify-between px-3 gap-1.5 ${className}`}
         >
           <span className="truncate text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9]">
@@ -233,8 +282,9 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
               >
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-xl bg-white/[0.98] dark:bg-[#192132]/[0.97] backdrop-blur-[24px] border border-slate-900/[0.16] dark:border-white/[0.16] shadow-[inset_0_1px_0_#FFFFFF,0_16px_38px_-6px_rgba(15,23,42,0.22),0_6px_16px_-3px_rgba(15,23,42,0.10),0_0_0_1px_rgba(15,23,42,0.04)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_20px_42px_-6px_rgba(0,0,0,0.65),0_6px_16px_-3px_rgba(0,0,0,0.36)]"
+                  className="pointer-events-none absolute inset-0 rounded-xl backdrop-blur-[24px] backdrop-saturate-[180%] border border-slate-900/[0.12] dark:border-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_16px_38px_-6px_rgba(15,23,42,0.22),0_6px_16px_-3px_rgba(15,23,42,0.10)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_20px_42px_-6px_rgba(0,0,0,0.65),0_6px_16px_-3px_rgba(0,0,0,0.36)]"
                   style={{
+                    background: "var(--quartz-menu-bg)",
                     transform: "translateZ(0)",
                   }}
                 />
@@ -243,15 +293,21 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
                   className="relative z-10 flex flex-col gap-0.5 max-h-[248px] overflow-y-auto rounded-lg custom-scrollbar"
                   style={{ scrollbarGutter: "auto" }}
                 >
-                  {options.map((option) => {
+                  {options.map((option, idx) => {
                     const isSelected = option.value === value;
+                    const isHighlighted = idx === highlightedIndex && !isSelected;
                     return (
                       <React.Fragment key={option.value}>
                         <button
+                          ref={(node) => {
+                            optionBtnRefs.current[idx] = node;
+                          }}
                           type="button"
                           role="option"
                           aria-selected={isSelected}
                           data-hover-disabled={isSelected ? "true" : undefined}
+                          data-context-active={isHighlighted ? "true" : undefined}
+                          onMouseEnter={() => setHighlightedIndex(idx)}
                           onClick={() => {
                             onChange(option.value);
                             setOpen(false);
@@ -286,7 +342,10 @@ export const QuartzSelect: React.FC<QuartzSelectProps> = ({
                               <polyline points="18.5 7.5 10 16 5.5 11.5" />
                             </svg>
                           ) : (
-                            <span aria-hidden="true" className="relative z-10 w-[13px] h-[13px] shrink-0" />
+                            <span
+                              aria-hidden="true"
+                              className="relative z-10 w-[13px] h-[13px] shrink-0"
+                            />
                           )}
                         </button>
                         {option.dividerAfter && (

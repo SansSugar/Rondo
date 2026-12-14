@@ -1,28 +1,38 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence, useMotionValue, animate } from "framer-motion";
 import { useToastStore, ToastType } from "../../stores/useToastStore";
+import { STAGE_MODAL_LAYOUT_EVENT } from "../panels/modal/modalGeometry";
 import { FeatheredSweepText } from "./FeatheredSweepText";
 
-// 优先对齐已挂载的二级面板顶栏中心，否则回退静态几何公式或主窗口标题栏下方
+/**
+ * 计算全局通知中心纵坐标：
+ * - 面板已完成入场且未处于退场态时，精确对齐已挂载的顶栏中心；
+ * - 面板处于展开途中时，直接采用静态终态公式一步到位，避免采样动画瞬态坐标导致通知掉底；
+ * - 面板进入退场态或已卸载时，立即回落至主窗口标题栏下方（rootTop + 54）。
+ */
 function computeToastCenterY(): number {
   const rootEl = document.getElementById("main-window-root");
   const rootTop = rootEl ? rootEl.getBoundingClientRect().top : 0;
 
   const containerEl = document.querySelector<HTMLElement>('[data-modal-container="true"]');
   const modalEl = document.querySelector<HTMLElement>('[data-stage-modal="true"]');
-  const headerEl = document.querySelector<HTMLElement>('[data-modal-header="true"]');
 
-  if (containerEl && modalEl) {
-    if (headerEl) {
-      const headerRect = headerEl.getBoundingClientRect();
-      if (headerRect.height > 0) {
-        return Math.round(headerRect.top + headerRect.height / 2);
+  if (containerEl && modalEl && modalEl.getAttribute("data-modal-exiting") !== "true") {
+    const isEntered = modalEl.getAttribute("data-modal-entered") === "true";
+    if (isEntered) {
+      const headerEl = modalEl.querySelector<HTMLElement>('[data-modal-header="true"]');
+      if (headerEl) {
+        const headerRect = headerEl.getBoundingClientRect();
+        if (headerRect.height > 0) {
+          return Math.round(headerRect.top + headerRect.height / 2);
+        }
       }
     }
 
     const containerRect = containerEl.getBoundingClientRect();
+    const maxModalHeight = Number(modalEl.getAttribute("data-modal-max-height")) || 508;
     const availableHeight = containerRect.height - 16 - 115;
-    const modalHeight = Math.min(508, availableHeight);
+    const modalHeight = Math.min(maxModalHeight, Math.max(0, availableHeight));
     const stableModalBottom = containerRect.bottom - 115;
     const stableModalTop = stableModalBottom - modalHeight;
 
@@ -30,6 +40,11 @@ function computeToastCenterY(): number {
   }
 
   return Math.round(rootTop + 54);
+}
+
+function clampToastWidth(measuredWidth: number): number {
+  const maxAllowed = Math.max(160, window.innerWidth - 32);
+  return Math.min(Math.ceil(measuredWidth), maxAllowed);
 }
 
 function renderToastIcon(type: ToastType): React.ReactNode {
@@ -114,35 +129,43 @@ export const ToastContainer: React.FC = () => {
   const sizerRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
 
-  const scheduleCenterUpdate = useCallback(() => {
+  const scheduleLayoutSync = useCallback(() => {
     if (rafRef.current !== null) return;
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = null;
       const nextY = computeToastCenterY();
       setCenterY((prev) => (prev === nextY ? prev : nextY));
+      if (sizerRef.current && hasMeasuredRef.current) {
+        const rect = sizerRef.current.getBoundingClientRect();
+        if (rect.width > 0) {
+          widthMv.set(clampToastWidth(rect.width));
+        }
+      }
     });
-  }, []);
+  }, [widthMv]);
 
-  // 仅在存在可见通知时计算纵坐标并监听 resize，避免常驻 MutationObserver 开销
   useLayoutEffect(() => {
     if (!activeToast) return;
     const nextY = computeToastCenterY();
     setCenterY((prev) => (prev === nextY ? prev : nextY));
   }, [activeToast?.id, activeToast?.pulseSeq]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 仅在通知存活期间监听窗口 resize 与模态面板显隐布局事件，同步刷新纵坐标与宽度上限
   useEffect(() => {
     if (!activeToast) return;
-    window.addEventListener("resize", scheduleCenterUpdate);
+    window.addEventListener("resize", scheduleLayoutSync);
+    window.addEventListener(STAGE_MODAL_LAYOUT_EVENT, scheduleLayoutSync);
     return () => {
-      window.removeEventListener("resize", scheduleCenterUpdate);
+      window.removeEventListener("resize", scheduleLayoutSync);
+      window.removeEventListener(STAGE_MODAL_LAYOUT_EVENT, scheduleLayoutSync);
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
     };
-  }, [activeToast !== null, scheduleCenterUpdate]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeToast !== null, scheduleLayoutSync]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 通过同构离屏标尺同步测量内容宽度，驱动胶囊宽度平顺形变
+  // 通过同构离屏标尺同步测量内容宽度并钳制在视口安全宽度内，驱动胶囊宽度平顺形变
   useLayoutEffect(() => {
     if (!activeToast) {
       hasMeasuredRef.current = false;
@@ -155,7 +178,7 @@ export const ToastContainer: React.FC = () => {
       return;
     }
     const rect = sizerRef.current.getBoundingClientRect();
-    const targetW = Math.ceil(rect.width);
+    const targetW = clampToastWidth(rect.width);
     if (targetW > 0) {
       if (!hasMeasuredRef.current) {
         hasMeasuredRef.current = true;
@@ -222,7 +245,7 @@ export const ToastContainer: React.FC = () => {
           top: `${centerY}px`,
           transform: "translate(-50%, -50%)",
         }}
-        className="fixed left-1/2 z-[9999] pointer-events-none select-none flex items-center justify-center"
+        className="fixed left-1/2 z-[9999] pointer-events-none select-none flex items-center justify-center transition-[top] duration-200 ease-out"
       >
         <AnimatePresence>
           {activeToast && (
@@ -247,16 +270,23 @@ export const ToastContainer: React.FC = () => {
               }}
               style={{
                 width: widthMv,
-                background: "var(--quartz-toast-bg)",
-                backdropFilter: "blur(24px) saturate(180%)",
-                WebkitBackdropFilter: "blur(24px) saturate(180%)",
                 transformOrigin: "50% 50%",
               }}
-              className="pointer-events-auto h-9 rounded-full border border-white/[0.88] dark:border-white/[0.14] shadow-[0_10px_28px_-4px_rgba(15,23,42,0.12),0_2px_8px_-1px_rgba(15,23,42,0.05),0_0_0_0.5px_rgba(15,23,42,0.06),inset_0_1px_0.5px_rgba(255,255,255,0.92)] dark:shadow-[0_12px_32px_-4px_rgba(0,0,0,0.52),0_2px_8px_-1px_rgba(0,0,0,0.34),inset_0_1px_0.5px_rgba(255,255,255,0.12)] text-slate-800 dark:text-slate-100 select-none overflow-hidden cursor-default transform-gpu"
+              className="relative isolate pointer-events-auto h-9 rounded-full border border-white/[0.88] dark:border-white/[0.14] shadow-[0_10px_28px_-4px_rgba(15,23,42,0.12),0_2px_8px_-1px_rgba(15,23,42,0.05),0_0_0_0.5px_rgba(15,23,42,0.06),inset_0_1px_0.5px_rgba(255,255,255,0.92)] dark:shadow-[0_12px_32px_-4px_rgba(0,0,0,0.52),0_2px_8px_-1px_rgba(0,0,0,0.34),inset_0_1px_0.5px_rgba(255,255,255,0.12)] text-slate-800 dark:text-slate-100 select-none overflow-hidden cursor-default transform-gpu"
             >
+              {/* 独立 z-0 毛玻璃背景层，与形变内容层物理隔离 */}
+              <div
+                aria-hidden="true"
+                style={{
+                  background: "var(--quartz-toast-bg)",
+                  transform: "translateZ(0)",
+                }}
+                className="absolute inset-0 rounded-[inherit] pointer-events-none z-0 backdrop-blur-[24px] backdrop-saturate-[180%]"
+              />
+
               <motion.div
                 style={{ scale: pulseScaleMv }}
-                className="w-full h-full px-4 flex items-center justify-start gap-2.5 whitespace-nowrap transform-gpu"
+                className="relative z-10 w-full h-full px-4 flex items-center justify-start gap-2.5 whitespace-nowrap transform-gpu"
               >
                 <div className="relative w-[15px] h-[15px] shrink-0 flex items-center justify-center">
                   <AnimatePresence initial={false}>
@@ -280,7 +310,8 @@ export const ToastContainer: React.FC = () => {
                     exitDuration={0.085}
                     enterDuration={0.21}
                     featherPx={26}
-                    className="text-xs font-semibold tracking-wide text-[#0F172A]/90 dark:text-slate-100/95"
+                    constrainMaxWidth
+                    className="truncate text-xs font-semibold tracking-wide text-[#0F172A]/90 dark:text-slate-100/95"
                   />
                 </div>
 

@@ -10,22 +10,17 @@ import { useTranslation } from "../../../i18n";
 
 const ALL_ASSOC_EXTENSIONS = ["flac", "wav", "mp3", "ogg", "cue"] as const;
 
-// 模块级首帧预热缓存：打开面板或切页前即持有一份已知快照，避免异步回填引起页面高度跳变
+// 模块级运行期快照缓存：首次进入设置页后复用，避免切回本页时出现异步高度跳变
 let cachedMonitoredFolders: MonitoredFolder[] = [];
 let cachedFileAssocStatus: FileAssociationStatus | null = null;
-try {
-  invoke<MonitoredFolder[]>("get_monitored_folders")
-    .then((list) => {
-      cachedMonitoredFolders = list;
-    })
-    .catch(() => {});
-  invoke<FileAssociationStatus>("get_file_association_status")
-    .then((status) => {
-      cachedFileAssocStatus = status;
-    })
-    .catch(() => {});
-} catch {
-  // 非 Tauri 环境静默忽略
+
+function normalizePathSlashesLower(raw: string): string {
+  return raw.replace(/\\/g, "/").toLowerCase();
+}
+
+function normalizeFolderPrefix(raw: string): string {
+  const unified = normalizePathSlashesLower(raw).replace(/\/+$/, "");
+  return unified ? `${unified}/` : "";
 }
 
 export const LibrarySettingsTab: React.FC = () => {
@@ -37,6 +32,8 @@ export const LibrarySettingsTab: React.FC = () => {
 
   const [folders, setFolders] = useState<MonitoredFolder[]>(cachedMonitoredFolders);
   const [rescanningFolder, setRescanningFolder] = useState<string | null>(null);
+  const [removingFolderId, setRemovingFolderId] = useState<number | null>(null);
+  const [isCleaning, setIsCleaning] = useState(false);
   const [fileAssocStatus, setFileAssocStatus] = useState<FileAssociationStatus | null>(
     cachedFileAssocStatus
   );
@@ -95,12 +92,16 @@ export const LibrarySettingsTab: React.FC = () => {
   const folderTrackCountMap = useMemo(() => {
     const map = new Map<number, number>();
     if (folders.length === 0) return map;
-    const lowerPaths = tracks.map((tr) => tr.file_path.toLowerCase());
+    const normalizedPaths = tracks.map((tr) => normalizePathSlashesLower(tr.file_path));
     for (const f of folders) {
-      const prefix = f.path.toLowerCase();
+      const prefix = normalizeFolderPrefix(f.path);
+      if (!prefix) {
+        map.set(f.id, 0);
+        continue;
+      }
       let count = 0;
-      for (let i = 0; i < lowerPaths.length; i++) {
-        if (lowerPaths[i].startsWith(prefix)) count += 1;
+      for (let i = 0; i < normalizedPaths.length; i++) {
+        if (normalizedPaths[i].startsWith(prefix)) count += 1;
       }
       map.set(f.id, count);
     }
@@ -124,6 +125,8 @@ export const LibrarySettingsTab: React.FC = () => {
 
   // 后端会级联删除该目录下全部曲目索引，移除后需同步刷新曲库状态
   const handleRemoveFolder = async (id: number) => {
+    if (removingFolderId !== null) return;
+    setRemovingFolderId(id);
     try {
       await invoke("remove_monitored_folder", { id });
       await fetchFolders();
@@ -132,10 +135,14 @@ export const LibrarySettingsTab: React.FC = () => {
     } catch (err) {
       console.error("移除目录失败:", err);
       toast.error(t("settings.library.toastRemoveFailed"));
+    } finally {
+      setRemovingFolderId(null);
     }
   };
 
   const handleCleanInvalid = async () => {
+    if (isCleaning) return;
+    setIsCleaning(true);
     const toastId = toast.loading(t("settings.library.toastCleaning"));
     try {
       const count = await invoke<number>("clean_missing_tracks");
@@ -144,6 +151,8 @@ export const LibrarySettingsTab: React.FC = () => {
     } catch (err) {
       console.error(err);
       toast.update(toastId, t("settings.library.toastCleanFailed"), "error");
+    } finally {
+      setIsCleaning(false);
     }
   };
 
@@ -176,6 +185,8 @@ export const LibrarySettingsTab: React.FC = () => {
               const folderTrackCount = folderTrackCountMap.get(f.id) ?? 0;
 
               const isCurrentRescanning = rescanningFolder === f.path;
+              const isCurrentRemoving = removingFolderId === f.id;
+              const isFolderBusy = isCurrentRescanning || isCurrentRemoving || removingFolderId !== null;
 
               return (
                 <div
@@ -202,7 +213,7 @@ export const LibrarySettingsTab: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleRescanFolder(f.path)}
-                      disabled={isCurrentRescanning}
+                      disabled={isFolderBusy}
                       className="group quartz-btn quartz-btn-sm quartz-btn-secondary min-w-[62px] px-2.5 whitespace-nowrap"
                     >
                       <svg
@@ -231,6 +242,7 @@ export const LibrarySettingsTab: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleRemoveFolder(f.id)}
+                      disabled={isFolderBusy}
                       className="group quartz-btn quartz-btn-sm quartz-btn-danger-subtle min-w-[62px] px-2.5 whitespace-nowrap"
                     >
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 dark:text-[#94A3B8] group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors shrink-0">
@@ -306,6 +318,7 @@ export const LibrarySettingsTab: React.FC = () => {
           <button
             type="button"
             onClick={handleCleanInvalid}
+            disabled={isCleaning}
             className="group quartz-btn quartz-btn-secondary min-w-[133px] max-w-[196px] px-3.5 shrink-0"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" strokeLinejoin="round" className="text-slate-500 dark:text-[#94A3B8] group-hover:text-slate-800 dark:group-hover:text-[#F1F5F9] shrink-0 transition-colors">

@@ -5,7 +5,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { LyricLine, Track } from "../../types/library";
 import { usePlayerStore } from "../usePlayerStore";
 import { useSettingsStore } from "../useSettingsStore";
-import { setCachedTrackCover, toThumbCoverUrl } from "../../utils/coverCache";
+import {
+  invalidateTrackCoverCache,
+  setCachedTrackCover,
+  toThumbCoverUrl,
+} from "../../utils/coverCache";
 import {
   getLatestPlayRequestId,
   getTrackMediaCache,
@@ -143,6 +147,7 @@ export function registerLibraryStoreListeners(store: StoreApi<LibraryState>): vo
       const trackId = event.payload;
       if (typeof trackId !== "number") return;
       invalidateTrackMediaCache(trackId);
+      invalidateTrackCoverCache(trackId);
       const { currentTrack } = store.getState();
       if (currentTrack?.id === trackId) {
         const cover = await store.getState().fetchCover(trackId);
