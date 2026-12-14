@@ -3,24 +3,12 @@ import { AnimatePresence, animate, motion, useMotionValue, usePresence } from "f
 import { measureQuartzTooltipWidth } from "../../../utils/pillMeasure";
 import {
   evalCubicBezier,
+  interpolateSmallMenuSize,
   MORPH_CURVES,
   SMALL_MENU_DEFAULT_WIDTH,
   SMALL_MENU_HEIGHT,
   TOOLTIP_HEIGHT,
 } from "../../../utils/morphMotion";
-
-/** 胶囊宽高形变连续浮点插值：消除 2px/1px 阶梯量化引起的边框与内层图标跳动。 */
-function interpolateSmallMenuSize(
-  fromW: number,
-  toW: number,
-  fromH: number,
-  toH: number,
-  p: number
-): { width: number; height: number } {
-  const width = Math.round((fromW + (toW - fromW) * p) * 100) / 100;
-  const height = Math.round((fromH + (toH - fromH) * p) * 100) / 100;
-  return { width, height };
-}
 
 // volume / more 共用的小型二级菜单胶囊容器：
 // - 初次开闭：由 progressMv (0 <-> 1) 同步插值宽高，避免超调
@@ -181,18 +169,10 @@ export const MorphableSmallMenuBubble: React.FC<{
 
       const syncOpenGeometry = (t: number) => {
         const p = evalCubicBezier(MORPH_CURVES.smallMenuOpen, t);
-        const { width, height } = interpolateSmallMenuSize(
-          tipW,
-          menuW,
-          TOOLTIP_HEIGHT,
-          SMALL_MENU_HEIGHT,
-          p
-        );
+        const { width, height } = interpolateSmallMenuSize(tipW, menuW, TOOLTIP_HEIGHT, SMALL_MENU_HEIGHT, p);
         widthMv.set(width);
         heightMv.set(height);
-        contentScaleMv.set(
-          MORPH_CURVES.smallContentScaleStart + (1 - MORPH_CURVES.smallContentScaleStart) * p
-        );
+        contentScaleMv.set(MORPH_CURVES.smallContentScaleStart + (1 - MORPH_CURVES.smallContentScaleStart) * p);
       };
       unsubProgressRef.current = progressMv.on("change", syncOpenGeometry);
 
@@ -235,27 +215,15 @@ export const MorphableSmallMenuBubble: React.FC<{
       ];
 
       if (openedFromTooltip) {
+        const tipEase = [0.4, 0, 1, 1] as const;
+        const tipDur = MORPH_CURVES.smallTipExitDuration;
         activeAnimsRef.current.push(
-          animate(tipTextOpacityMv, 0, {
-            duration: MORPH_CURVES.smallTipExitDuration,
-            ease: [0.4, 0, 1, 1],
-          }),
-          animate(tipTextYMv, -3, {
-            duration: MORPH_CURVES.smallTipExitDuration,
-            ease: [0.4, 0, 1, 1],
-          }),
-          animate(tipTextScaleMv, 0.92, {
-            duration: MORPH_CURVES.smallTipExitDuration,
-            ease: [0.4, 0, 1, 1],
-          })
+          animate(tipTextOpacityMv, 0, { duration: tipDur, ease: tipEase }),
+          animate(tipTextYMv, -3, { duration: tipDur, ease: tipEase }),
+          animate(tipTextScaleMv, 0.92, { duration: tipDur, ease: tipEase })
         );
       } else {
-        activeAnimsRef.current.push(
-          animate(shellOpacityMv, 1, {
-            duration: 0.065,
-            ease: "easeOut",
-          })
-        );
+        activeAnimsRef.current.push(animate(shellOpacityMv, 1, { duration: 0.065, ease: "easeOut" }));
       }
 
       return () => {
@@ -311,18 +279,10 @@ export const MorphableSmallMenuBubble: React.FC<{
 
     const syncExitGeometry = (u: number) => {
       const pClose = evalCubicBezier(closeCurve, u);
-      const { width, height } = interpolateSmallMenuSize(
-        startW,
-        endW,
-        startH,
-        endH,
-        pClose
-      );
+      const { width, height } = interpolateSmallMenuSize(startW, endW, startH, endH, pClose);
       widthMv.set(width);
       heightMv.set(height);
-      contentScaleMv.set(
-        startContentScale + (MORPH_CURVES.smallContentScaleStart - startContentScale) * pClose
-      );
+      contentScaleMv.set(startContentScale + (MORPH_CURVES.smallContentScaleStart - startContentScale) * pClose);
     };
     const unsubExit = progressMv.on("change", syncExitGeometry);
 
@@ -357,26 +317,18 @@ export const MorphableSmallMenuBubble: React.FC<{
     ];
 
     if (willRestoreTooltip) {
+      const tipEnterOpts = {
+        delay: MORPH_CURVES.smallTipEnterDelay,
+        duration: MORPH_CURVES.smallTipEnterDuration,
+        ease: [0.33, 1, 0.68, 1] as const,
+      };
       tipTextOpacityMv.set(0);
       tipTextYMv.set(3);
       tipTextScaleMv.set(0.92);
       activeAnimsRef.current.push(
-        animate(tipTextOpacityMv, 1, {
-          delay: MORPH_CURVES.smallTipEnterDelay,
-          duration: MORPH_CURVES.smallTipEnterDuration,
-          ease: [0.33, 1, 0.68, 1],
-          onComplete: onExitPartDone,
-        }),
-        animate(tipTextYMv, 0, {
-          delay: MORPH_CURVES.smallTipEnterDelay,
-          duration: MORPH_CURVES.smallTipEnterDuration,
-          ease: [0.33, 1, 0.68, 1],
-        }),
-        animate(tipTextScaleMv, 1, {
-          delay: MORPH_CURVES.smallTipEnterDelay,
-          duration: MORPH_CURVES.smallTipEnterDuration,
-          ease: [0.33, 1, 0.68, 1],
-        })
+        animate(tipTextOpacityMv, 1, { ...tipEnterOpts, onComplete: onExitPartDone }),
+        animate(tipTextYMv, 0, tipEnterOpts),
+        animate(tipTextScaleMv, 1, tipEnterOpts)
       );
     } else {
       tipTextOpacityMv.set(0);

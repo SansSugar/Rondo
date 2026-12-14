@@ -127,6 +127,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       durationMs: expectedDurationMs,
       isPlaying: true,
       clearSpectrum: true,
+      trackId: expectedTrackId ?? null,
     });
     set({
       positionMs: 0,
@@ -216,7 +217,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           frame.duration_ms,
           frame.spectrum,
           effectiveIsPlaying,
-          true
+          true,
+          frame.track_id ?? null
         );
 
         const prevSec = Math.floor(prev.positionMs / 1000);
@@ -327,6 +329,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     lastSeekTargetMs = positionMs;
     trackSessionSeq += 1;
     lastEndedSessionKey = null;
+    realtimeBus.markUserSeek();
     // 乐观更新进度，消除 IPC 往返导致的 UI 滞后
     realtimeBus.syncDiscrete({ positionMs });
     set({ positionMs });

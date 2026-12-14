@@ -113,3 +113,16 @@ export function computeOrganicRadius(
   const maxAllowed = Math.max(0, shortSide * 0.5);
   return Math.round(Math.min(maxAllowed, linear + organicBoost) * 100) / 100;
 }
+
+/** 胶囊宽高形变连续浮点插值：消除 2px/1px 阶梯量化引起的边框与内层图标跳动。 */
+export function interpolateSmallMenuSize(
+  fromW: number,
+  toW: number,
+  fromH: number,
+  toH: number,
+  p: number
+): { width: number; height: number } {
+  const width = Math.round((fromW + (toW - fromW) * p) * 100) / 100;
+  const height = Math.round((fromH + (toH - fromH) * p) * 100) / 100;
+  return { width, height };
+}

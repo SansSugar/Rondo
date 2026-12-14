@@ -1,494 +1,58 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { invoke } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
-import { usePlayerStore } from "../stores/usePlayerStore";
-import { realtimeBus } from "../stores/realtimeBus";
-import { useLibraryStore } from "../stores/useLibraryStore";
-import { useSettingsStore } from "../stores/useSettingsStore";
-import { AppConfig } from "../types/settings";
-import {
-  DEFAULT_LYRIC_WINDOW_STATE,
-  LyricPlaybackStatePayload,
-  LyricWindowState,
-} from "../types/lyric";
-import { DEFAULT_AMBIENT_PALETTE } from "../utils/colorPaletteCore";
-import {
-  ActiveLyricDisplay,
-  applyFeatheredMaskProgress,
-  isJapaneseText,
-  resolveActiveLyricDisplay,
-  resolveTaskbarLyricSegment,
-} from "../utils/lyricUtils";
-import {
-  clearLyricMeasureCache,
-  LYRIC_SERIF_FONT_FAMILY,
-  LyricMeasureOptions,
-  measureLyricTextWidth,
-} from "../utils/lyricWrap";
-import { getStoredIdlePoeticTheme, IdlePoeticTheme } from "../utils/poetryQuotes";
+import { isJapaneseText } from "../utils/lyricUtils";
+import { LYRIC_SERIF_FONT_FAMILY, measureLyricTextWidth } from "../utils/lyricWrap";
 import { localizeTrackMetaField, useTranslation } from "../i18n";
-import { LyricLine, Track } from "../types/library";
-
-interface ResolvedRenderDisplay {
-  base: ActiveLyricDisplay;
-  segmentIndex: 0 | 1;
-  primaryText: string;
-  startMs: number;
-  endMs: number;
-}
-
-const LYRIC_SPRING = {
-  type: "spring" as const,
-  stiffness: 360,
-  damping: 32,
-  mass: 0.8,
-};
-
-const MICRO_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
-
-// 桌面与任务栏统一使用多层紧贴暗影替代 text-stroke，保留衬线细笔画的同时在浅白与复杂背景上稳固边缘
-const DESKTOP_OPTICAL_SHADOW =
-  "0 0 1.5px rgba(15, 23, 42, 0.96), 0 0 3px rgba(15, 23, 42, 0.86), 0 1px 3px rgba(15, 23, 42, 0.88), 0 2px 10px rgba(15, 23, 42, 0.48)";
-const DESKTOP_SUB_OPTICAL_SHADOW =
-  "0 0 1.8px rgba(15, 23, 42, 0.96), 0 0 3.5px rgba(15, 23, 42, 0.86), 0 1px 3px rgba(15, 23, 42, 0.86), 0 2px 9px rgba(15, 23, 42, 0.44)";
-
-function computeLineSweepProgress(d: ResolvedRenderDisplay, posMs: number): number {
-  if (d.base.isCompletedHold) return 100;
-  return Math.max(
-    0,
-    Math.min(100, ((posMs - d.startMs) / Math.max(150, d.endMs - d.startMs)) * 100)
-  );
-}
-
-function applySweepDom(
-  highlightEl: HTMLSpanElement | null,
-  trackEl: HTMLSpanElement | null,
-  prog: number,
-  overflowPx: number,
-  inTaskbar: boolean,
-  inVertical: boolean
-) {
-  applyFeatheredMaskProgress(highlightEl, prog, inVertical);
-  if (!trackEl) return;
-
-  if (overflowPx > 2) {
-    const startHold = inTaskbar ? 18 : 15;
-    const spanPct = inTaskbar ? 64 : 70;
-    const ratio = Math.max(0, Math.min(1, (prog - startHold) / spanPct));
-    const shift = (overflowPx * ratio).toFixed(1);
-    trackEl.style.transform =
-      inTaskbar && inVertical
-        ? `translate3d(0, -${shift}px, 0)`
-        : `translate3d(-${shift}px, 0, 0)`;
-  } else if (trackEl.style.transform) {
-    trackEl.style.transform = "";
-  }
-}
-
-function computeRenderDisplay(
-  lyrics: LyricLine[],
-  posMs: number,
-  durationMs: number,
-  isTaskbarMode: boolean,
-  maxTextWidth: number,
-  fontOpt: string | LyricMeasureOptions,
-  currentTrack: Track | null = null
-): ResolvedRenderDisplay {
-  const base = resolveActiveLyricDisplay(lyrics, posMs, durationMs, currentTrack);
-  if (base.mode !== "line" || !base.currentLine) {
-    return {
-      base,
-      segmentIndex: 0,
-      primaryText: base.currentLine?.text?.trim() ?? "",
-      startMs: base.startMs,
-      endMs: base.endMs,
-    };
-  }
-
-  const fullText = base.currentLine.text.trim();
-  if (!isTaskbarMode) {
-    return {
-      base,
-      segmentIndex: 0,
-      primaryText: fullText,
-      startMs: base.startMs,
-      endMs: base.endMs,
-    };
-  }
-
-  // 任务栏模式按宽度拆分超长行，并按音节时长权重分段接力显示
-  const effectivePos = base.isCompletedHold ? base.endMs : posMs;
-  const seg = resolveTaskbarLyricSegment(
-    fullText,
-    base.startMs,
-    base.endMs,
-    effectivePos,
-    maxTextWidth,
-    fontOpt
-  );
-  return {
-    base,
-    segmentIndex: seg.segmentIndex,
-    primaryText: seg.text,
-    startMs: seg.startMs,
-    endMs: seg.endMs,
-  };
-}
-
-function buildDisplayKey(d: ResolvedRenderDisplay): string {
-  const b = d.base;
-  const lineKey = b.currentLine ? `${b.currentLine.time_ms}:${b.currentLine.text}` : "";
-  return `${b.mode}|${b.lineIndex}|${lineKey}|${d.segmentIndex}|${d.primaryText}|${b.secondaryText ?? ""}|${b.secondaryIsTranslation ? 1 : 0}|${b.nextLineIndex}|${d.startMs}|${d.endMs}|${b.isCompletedHold ? 1 : 0}`;
-}
-
-interface DualLayerKaraokeLineProps {
-  text: string;
-  fontSize: number;
-  fontWeight?: number;
-  baseColor: string;
-  baseShadow: string;
-  highlightColor: string;
-  highlightShadow?: string;
-  vertical?: boolean;
-  isJa?: boolean;
-  isPrimary: boolean;
-  maxBoxWidth: number;
-  overflowPx: number;
-  secondaryFadeOverflow?: boolean;
-  fadePx?: number;
-  highlightRef?: (el: HTMLSpanElement | null) => void;
-  trackRef?: (el: HTMLSpanElement | null) => void;
-}
-
-// 双层叠加歌词行：底层渲染基色与阴影，顶层通过 60fps mask-image 遮罩推进高亮色，避免阴影污染
-const DualLayerKaraokeLine: React.FC<DualLayerKaraokeLineProps> = ({
-  text,
-  fontSize,
-  fontWeight = 700,
-  baseColor,
-  baseShadow,
-  highlightColor,
-  highlightShadow = "none",
-  vertical = false,
-  isJa = false,
-  isPrimary,
-  maxBoxWidth,
-  overflowPx,
-  secondaryFadeOverflow = false,
-  fadePx = 18,
-  highlightRef,
-  trackRef,
-}) => {
-  const hasScrollOverflow = isPrimary && overflowPx > 2;
-  const shouldApplySecondaryFade = !isPrimary && secondaryFadeOverflow;
-  const clipViewportWidth = isPrimary
-    ? maxBoxWidth
-    : Math.max(120, Math.floor(maxBoxWidth / 0.68));
-
-  const sharedFontStyle: React.CSSProperties = {
-    fontSize: `${fontSize}px`,
-    fontWeight,
-    transition: "color 300ms cubic-bezier(0.4, 0, 0.2, 1)",
-    ...(vertical
-      ? { writingMode: "vertical-rl" as const, textOrientation: "mixed" as const }
-      : {}),
-    ...(isJa ? { lineBreak: "strict" as const } : {}),
-  };
-
-  const activeFadePx = shouldApplySecondaryFade ? 24 : fadePx;
-  const maskGradient = vertical
-    ? `linear-gradient(180deg, transparent 0%, #000 ${activeFadePx}px, #000 calc(100% - ${activeFadePx}px), transparent 100%)`
-    : `linear-gradient(90deg, transparent 0%, #000 ${activeFadePx}px, #000 calc(100% - ${activeFadePx}px), transparent 100%)`;
-  const applyFadeMask = hasScrollOverflow || shouldApplySecondaryFade;
-
-  return (
-    <div
-      className={`flex items-center ${
-        applyFadeMask
-          ? vertical
-            ? "overflow-hidden px-2 -mx-2"
-            : "overflow-hidden py-2 -my-2"
-          : "overflow-visible"
-      } ${vertical ? "flex-col h-full" : "flex-row"} ${
-        hasScrollOverflow ? "justify-start" : "justify-center"
-      }`}
-      style={
-        vertical
-          ? {
-              height: hasScrollOverflow ? `${clipViewportWidth}px` : undefined,
-              maxHeight: `${clipViewportWidth}px`,
-              ...(applyFadeMask
-                ? { maskImage: maskGradient, WebkitMaskImage: maskGradient }
-                : {}),
-            }
-          : {
-              width: hasScrollOverflow ? `${clipViewportWidth}px` : undefined,
-              maxWidth: `${clipViewportWidth}px`,
-              ...(applyFadeMask
-                ? { maskImage: maskGradient, WebkitMaskImage: maskGradient }
-                : {}),
-            }
-      }
-    >
-      <span
-        ref={trackRef}
-        className="relative inline-block font-serif tracking-wide whitespace-nowrap leading-tight will-change-transform"
-      >
-        <span
-          lang={isJa ? "ja" : "zh-CN"}
-          className="block font-serif tracking-wide whitespace-nowrap leading-tight"
-          style={{
-            ...sharedFontStyle,
-            color: baseColor,
-            textShadow: baseShadow,
-          }}
-        >
-          {text}
-        </span>
-        <span
-          ref={highlightRef}
-          aria-hidden="true"
-          lang={isJa ? "ja" : "zh-CN"}
-          className={`absolute inset-0 block font-serif tracking-wide whitespace-nowrap leading-tight pointer-events-none select-none ${
-            isPrimary ? "" : "opacity-0"
-          }`}
-          style={{
-            ...sharedFontStyle,
-            color: highlightColor,
-            textShadow: highlightShadow,
-          }}
-        >
-          {text}
-        </span>
-      </span>
-    </div>
-  );
-};
+import {
+  DESKTOP_OPTICAL_SHADOW,
+  DESKTOP_SUB_OPTICAL_SHADOW,
+  DualLayerKaraokeLine,
+  LYRIC_SPRING,
+  MICRO_EASE,
+} from "./desktopLyric/DualLayerKaraokeLine";
+import { useLyricWindowSync } from "./desktopLyric/useLyricWindowSync";
+import { useLyricDragGesture } from "./desktopLyric/useLyricDragGesture";
 
 /**
  * 桌面/任务栏双栖歌词窗口 (`desktop-lyric`)。
- * 负责 60fps 进度直写、任务栏超长行分段接力及拖拽磁吸交互。
+ * 组合窗口同步/时间区间门控 60fps 遮罩 Hook、双栖拖拽手势 Hook 与双层卡拉 OK 行组件。
  */
 export const DesktopLyricWindow: React.FC = () => {
-  const durationMs = usePlayerStore((s) => s.durationMs);
-  const initStream = usePlayerStore((s) => s.initStream);
-
-  const currentTrack = useLibraryStore((s) => s.currentTrack);
-  const currentLyrics = useLibraryStore((s) => s.currentLyrics);
-  const syncFromSnapshot = useLibraryStore((s) => s.syncFromSnapshot);
-
-  const taskbarLyricFontSize = useSettingsStore((s) => s.taskbarLyricFontSize);
-  const desktopLyricFontSize = useSettingsStore((s) => s.desktopLyricFontSize);
-  const applyBackendLyricState = useSettingsStore((s) => s.applyBackendLyricState);
   const { locale } = useTranslation();
-
-  const [winState, setWinState] = useState<LyricWindowState>(DEFAULT_LYRIC_WINDOW_STATE);
-  const [isWindowStateReady, setIsWindowStateReady] = useState<boolean>(false);
-  // 伴随功能栏显示触发关闭时，歌词错峰 40ms 退场，避免实体功能栏视觉上慢于歌词
-  const [exitWithToolbarDelay, setExitWithToolbarDelay] = useState<number>(0);
-  const latestWinStateRef = useRef<LyricWindowState>(DEFAULT_LYRIC_WINDOW_STATE);
-  const lastToolbarActiveAtRef = useRef<number>(0);
-  const [idleTheme, setIdleTheme] = useState<IdlePoeticTheme>(() =>
-    getStoredIdlePoeticTheme(locale)
-  );
-  useEffect(() => {
-    setIdleTheme(getStoredIdlePoeticTheme(locale));
-  }, [locale]);
-  const [ambientHue, setAmbientHue] = useState<number>(DEFAULT_AMBIENT_PALETTE.primaryHue);
-  const [ambientSat, setAmbientSat] = useState<number>(DEFAULT_AMBIENT_PALETTE.saturationScale);
-  const [desktopLyricColor, setDesktopLyricColor] = useState<string>(
-    DEFAULT_AMBIENT_PALETTE.desktopLyricColor
-  );
-  const [desktopLyricGlowRgb, setDesktopLyricGlowRgb] = useState<string>(
-    DEFAULT_AMBIENT_PALETTE.desktopLyricGlowRgb
-  );
-
-  const isTaskbar = winState.effectiveMode === "taskbar";
-  const isVerticalTaskbar =
-    isTaskbar && (winState.taskbarEdge === "left" || winState.taskbarEdge === "right");
-
-  // 4K@150% (1440dp 短边 / 48dp 任务栏) 基准下的显示器分辨率与缩放自适应变换
-  const desktopDisplayScale =
-    typeof winState.desktopDisplayScale === "number" && winState.desktopDisplayScale > 0
-      ? winState.desktopDisplayScale
-      : typeof window !== "undefined" &&
-        window.screen?.width > 0 &&
-        window.screen?.height > 0
-      ? Math.min(1.65, Math.max(0.68, Math.min(window.screen.width, window.screen.height) / 1440))
-      : 1;
-  const effectiveDesktopFontSize = Math.max(
-    14,
-    Math.round(desktopLyricFontSize * desktopDisplayScale)
-  );
-
-  const taskbarThicknessScale =
-    winState.taskbarHeightLogical > 0
-      ? Math.min(1.25, Math.max(0.72, winState.taskbarHeightLogical / 48))
-      : 1;
-  const scaledTaskbarFontSize = Math.max(
-    12,
-    Math.round(taskbarLyricFontSize * taskbarThicknessScale)
-  );
-  const effectiveTaskbarFontSize = isVerticalTaskbar
-    ? Math.min(
-        scaledTaskbarFontSize,
-        Math.max(12, Math.floor((winState.slotWidthLogical || 48) - 12))
-      )
-    : scaledTaskbarFontSize;
-
-  const taskbarMeasureFont = useMemo<LyricMeasureOptions>(
-    () => ({
-      fontFamily: LYRIC_SERIF_FONT_FAMILY,
-      fontSize: effectiveTaskbarFontSize,
-      fontWeight: "bold",
-      letterSpacingEm: 0.025,
-      scale: 1,
-      maxLines: 2,
-    }),
-    [effectiveTaskbarFontSize]
-  );
-
-  const initialMaxTextSpan = Math.max(
-    80,
-    (isVerticalTaskbar ? winState.slotHeightLogical : winState.slotWidthLogical) - 20
-  );
-
-  const [display, setDisplay] = useState<ResolvedRenderDisplay>(() =>
-    computeRenderDisplay(
-      currentLyrics,
-      realtimeBus.positionMs,
-      durationMs,
-      isTaskbar,
-      initialMaxTextSpan,
-      taskbarMeasureFont,
-      currentTrack
-    )
-  );
-  const [overflowPx, setOverflowPx] = useState<number>(0);
-  const [fontVersion, setFontVersion] = useState(0);
-
-  useEffect(() => {
-    if (typeof document === "undefined" || !("fonts" in document)) return;
-    let disposed = false;
-    const handleFontsReady = () => {
-      if (disposed) return;
-      clearLyricMeasureCache();
-      setFontVersion((v) => v + 1);
-    };
-    document.fonts.ready.then(handleFontsReady).catch(() => {});
-    document.fonts.addEventListener("loadingdone", handleFontsReady);
-    return () => {
-      disposed = true;
-      document.fonts.removeEventListener("loadingdone", handleFontsReady);
-    };
-  }, []);
-
-  // 按 itemKey 隔离 DOM 引用，防止 AnimatePresence 退场旧句卸载时清空新句 ref
-  const highlightRefsMap = useRef<Map<string, HTMLSpanElement>>(new Map());
-  const trackRefsMap = useRef<Map<string, HTMLSpanElement>>(new Map());
-  const highlightRefCallbacks = useRef<Map<string, (el: HTMLSpanElement | null) => void>>(
-    new Map()
-  );
-  const trackRefCallbacks = useRef<Map<string, (el: HTMLSpanElement | null) => void>>(
-    new Map()
-  );
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
-  const overflowPxRef = useRef<number>(0);
-  const syncDomAtCurrentStateRef = useRef<() => void>(() => {});
 
-  const getHighlightRef = (key: string) => {
-    let cb = highlightRefCallbacks.current.get(key);
-    if (!cb) {
-      cb = (el: HTMLSpanElement | null) => {
-        if (el) {
-          highlightRefsMap.current.set(key, el);
-          if (key === latestRenderRef.current.activePrimaryKey) {
-            syncDomAtCurrentStateRef.current();
-          }
-        } else {
-          highlightRefsMap.current.delete(key);
-          highlightRefCallbacks.current.delete(key);
-        }
-      };
-      highlightRefCallbacks.current.set(key, cb);
-    }
-    return cb;
-  };
-
-  const getTrackRef = (key: string) => {
-    let cb = trackRefCallbacks.current.get(key);
-    if (!cb) {
-      cb = (el: HTMLSpanElement | null) => {
-        if (el) {
-          trackRefsMap.current.set(key, el);
-          if (key === latestRenderRef.current.activePrimaryKey) {
-            syncDomAtCurrentStateRef.current();
-          }
-        } else {
-          trackRefsMap.current.delete(key);
-          trackRefCallbacks.current.delete(key);
-        }
-      };
-      trackRefCallbacks.current.set(key, cb);
-    }
-    return cb;
-  };
-
-  const dragOriginRef = useRef<{
-    active: boolean;
-    pulledOut: boolean;
-    startScreenX: number;
-    startScreenY: number;
-  }>({
-    active: false,
-    pulledOut: false,
-    startScreenX: 0,
-    startScreenY: 0,
-  });
-  const desktopDragStartRef = useRef<{ active: boolean; x: number; y: number }>({
-    active: false,
-    x: 0,
-    y: 0,
-  });
-  const dragHoldTimerRef = useRef<number | null>(null);
-  const [dragFrameReady, setDragFrameReady] = useState<boolean>(false);
-
-  // 任务栏与桌面共用同一套字体外观（冷银白基色 + 紧贴光学暗影 + 封面提取高亮色与微光晕）
-  const highlightTextColor = desktopLyricColor;
-  const baseTextColor = "rgba(226, 233, 243, 0.94)";
-  const baseTextShadow = DESKTOP_OPTICAL_SHADOW;
-  const highlightTextShadow = `0 0 10px rgba(${desktopLyricGlowRgb}, 0.16)`;
-
-  const secondaryTextColor = "rgba(232, 238, 246, 0.92)";
-  const mutedEmptyColor = "rgba(234, 240, 248, 0.92)";
-
-  const getDesktopBoxWidth = () => {
-    const stageW = stageContainerRef.current?.clientWidth;
-    const baseW =
-      stageW && stageW > 120
-        ? stageW
-        : winState.slotWidthLogical || Math.round(760 * desktopDisplayScale);
-    return Math.max(200, baseW - Math.round(56 * desktopDisplayScale));
-  };
-
-  const getTaskbarTextBoxLength = () => {
-    if (isVerticalTaskbar) {
-      const stageH = stageContainerRef.current?.clientHeight;
-      const baseH =
-        stageH && stageH > 40 ? stageH : winState.slotHeightLogical || winState.slotWidthLogical;
-      return Math.max(80, baseH - 20);
-    }
-    const stageW = stageContainerRef.current?.clientWidth;
-    const baseW = stageW && stageW > 40 ? stageW : winState.slotWidthLogical;
-    return Math.max(80, baseW - 20);
-  };
+  const {
+    winState,
+    isWindowStateReady,
+    exitWithToolbarDelay,
+    currentTrack,
+    idleTheme,
+    ambientHue,
+    ambientSat,
+    desktopLyricColor,
+    desktopLyricGlowRgb,
+    isTaskbar,
+    isVerticalTaskbar,
+    desktopDisplayScale,
+    effectiveDesktopFontSize,
+    effectiveTaskbarFontSize,
+    desktopBoxWidth,
+    taskbarTextBoxLength,
+    display,
+    overflowPx,
+    fontVersion,
+    cascadeEpoch,
+    activePrimaryKey,
+    getHighlightRef,
+    getTrackRef,
+  } = useLyricWindowSync(stageContainerRef, locale);
 
   const currentText = display.primaryText;
   const isJaPrimary = isJapaneseText(currentText);
   const secondaryText = display.base.secondaryText?.trim() ?? "";
   const isJaSecondary = isJapaneseText(secondaryText);
   const isTranslationMode = display.base.secondaryIsTranslation;
+  const trackId = currentTrack?.id ?? null;
 
   const fallbackIdleLabel = currentTrack
     ? `${localizeTrackMetaField(currentTrack.title, "title", locale)}${
@@ -499,504 +63,18 @@ export const DesktopLyricWindow: React.FC = () => {
     : idleTheme.title;
   const fallbackIdleSub = currentTrack ? "" : idleTheme.subtitle;
 
-  // 追踪桌面无译文提档 epoch：仅当新主行匹配上一帧预告行时复用同一 epoch 以保持同 key 升格动画
-  const trackId = currentTrack?.id ?? null;
-  const cascadeTrackerRef = useRef<{
-    sig: string;
-    epoch: number;
-    lineIndex: number;
-    nextLineIndex: number;
-    trackId: string | number | null;
-    mode: string;
-    hasTrans: boolean;
-    isTaskbar: boolean;
-  }>({
-    sig: "",
-    epoch: 0,
-    lineIndex: -1,
-    nextLineIndex: -1,
-    trackId: null,
-    mode: "empty",
-    hasTrans: false,
-    isTaskbar: false,
-  });
-
-  const currentSig = `${trackId ?? "idle"}|${display.base.mode}|${display.base.lineIndex}|${display.base.nextLineIndex}|${isTranslationMode ? 1 : 0}|${isTaskbar ? 1 : 0}`;
-  if (currentSig !== cascadeTrackerRef.current.sig) {
-    const prev = cascadeTrackerRef.current;
-    const isSeamlessPromote =
-      !isTaskbar &&
-      display.base.mode === "line" &&
-      !prev.isTaskbar &&
-      prev.mode === "line" &&
-      !prev.hasTrans &&
-      !isTranslationMode &&
-      prev.trackId === trackId &&
-      display.base.lineIndex >= 0 &&
-      display.base.lineIndex === prev.nextLineIndex;
-
-    const isSameLineUpdate =
-      !isTaskbar &&
-      display.base.mode === prev.mode &&
-      !prev.isTaskbar &&
-      prev.hasTrans === isTranslationMode &&
-      prev.trackId === trackId &&
-      display.base.lineIndex === prev.lineIndex &&
-      display.base.nextLineIndex === prev.nextLineIndex;
-
-    const nextEpoch =
-      isSeamlessPromote || isSameLineUpdate ? prev.epoch : prev.epoch + 1;
-
-    cascadeTrackerRef.current = {
-      sig: currentSig,
-      epoch: nextEpoch,
-      lineIndex: display.base.lineIndex,
-      nextLineIndex: display.base.nextLineIndex,
-      trackId,
-      mode: display.base.mode,
-      hasTrans: isTranslationMode,
-      isTaskbar,
-    };
-  }
-  const cascadeEpoch = cascadeTrackerRef.current.epoch;
-
-  const activePrimaryKey =
-    display.base.mode !== "line"
-      ? ""
-      : isTaskbar
-      ? `tb-line-${trackId ?? "idle"}-${display.base.lineIndex}-${display.segmentIndex}`
-      : `desk-cascade-${cascadeEpoch}-${display.base.lineIndex}`;
-
-  const latestRenderRef = useRef({
-    display,
+  const {
+    dragFrameReady,
+    dragBoxWidth,
+    dragBoxHeight,
+    handleStagePointerDown,
+    handleStagePointerMove,
+    handleStagePointerUp,
+    handleStagePointerCancel,
+  } = useLyricDragGesture({
+    winState,
     isTaskbar,
-    isVerticalTaskbar,
-    activePrimaryKey,
-  });
-  latestRenderRef.current = {
-    display,
-    isTaskbar,
-    isVerticalTaskbar,
-    activePrimaryKey,
-  };
-
-  useEffect(() => {
-    let unlistenWinState: (() => void) | undefined;
-    let unlistenIdleTheme: (() => void) | undefined;
-    let unlistenPlayback: (() => void) | undefined;
-    let active = true;
-
-    initStream();
-    syncFromSnapshot({ skipCover: true });
-    emit("lyric://request-idle-theme").catch(() => {});
-    emit("lyric://request-playback-state").catch(() => {});
-
-    invoke<AppConfig>("get_app_config")
-      .then((cfg) => {
-        if (!active || !cfg) return;
-        useSettingsStore.getState().hydrateFromAppConfig(cfg);
-      })
-      .catch(() => {});
-
-    const syncIncomingWinState = (next: LyricWindowState) => {
-      const prev = latestWinStateRef.current;
-      const now = performance.now();
-      if (next.hoverActive) {
-        lastToolbarActiveAtRef.current = now;
-      }
-      if (next.visibilityExiting && !prev.visibilityExiting) {
-        const hadToolbar =
-          prev.hoverActive || now - lastToolbarActiveAtRef.current < 160;
-        setExitWithToolbarDelay(hadToolbar ? 0.04 : 0);
-      } else if (!next.visibilityExiting && prev.visibilityExiting) {
-        setExitWithToolbarDelay(0);
-      }
-      latestWinStateRef.current = next;
-      setWinState(next);
-      setIsWindowStateReady(true);
-      applyBackendLyricState(next);
-    };
-
-    invoke<LyricWindowState>("get_lyric_window_state")
-      .then((initial) => {
-        if (!active) return;
-        syncIncomingWinState(initial);
-      })
-      .catch(() => {
-        if (active) setIsWindowStateReady(true);
-      });
-
-    listen<LyricWindowState>("lyric://window-state", (event) => {
-      if (!active || !event.payload) return;
-      syncIncomingWinState(event.payload);
-    }).then((fn) => {
-      if (active) unlistenWinState = fn;
-      else fn();
-    });
-
-    listen<IdlePoeticTheme>("lyric://idle-theme", (event) => {
-      if (!active || !event.payload?.title) return;
-      setIdleTheme(event.payload);
-    }).then((fn) => {
-      if (active) unlistenIdleTheme = fn;
-      else fn();
-    });
-
-    listen<LyricPlaybackStatePayload>("lyric://playback-state", (event) => {
-      if (!active || !event.payload) return;
-      if (event.payload.desktopLyricColor) {
-        setDesktopLyricColor(event.payload.desktopLyricColor);
-      }
-      if (event.payload.desktopLyricGlowRgb) {
-        setDesktopLyricGlowRgb(event.payload.desktopLyricGlowRgb);
-      }
-      if (typeof event.payload.ambientHue === "number") {
-        setAmbientHue(event.payload.ambientHue);
-      }
-      if (typeof event.payload.saturationScale === "number") {
-        setAmbientSat(event.payload.saturationScale);
-      }
-    }).then((fn) => {
-      if (active) unlistenPlayback = fn;
-      else fn();
-    });
-
-    return () => {
-      active = false;
-      unlistenWinState?.();
-      unlistenIdleTheme?.();
-      unlistenPlayback?.();
-    };
-  }, [initStream, syncFromSnapshot, applyBackendLyricState]);
-
-  // 窗口重新可见时同步一次快照与主窗口动态配色，避免隐藏期间漏掉曲目、歌词或调色板变化
-  useEffect(() => {
-    if (winState.effectiveVisible) {
-      syncFromSnapshot({ skipCover: true });
-      emit("lyric://request-playback-state").catch(() => {});
-    }
-  }, [winState.effectiveVisible, syncFromSnapshot]);
-
-  // 使用 useLayoutEffect 在布局阶段同步重算展示条目，避免模式或尺寸切换首帧错位
-  const displayKeyRef = useRef<string>(buildDisplayKey(display));
-  useLayoutEffect(() => {
-    const dur = realtimeBus.durationMs || usePlayerStore.getState().durationMs;
-    const next = computeRenderDisplay(
-      currentLyrics,
-      realtimeBus.positionMs,
-      dur,
-      isTaskbar,
-      getTaskbarTextBoxLength(),
-      taskbarMeasureFont,
-      currentTrack
-    );
-    const nextKey = buildDisplayKey(next);
-    if (nextKey !== displayKeyRef.current) {
-      displayKeyRef.current = nextKey;
-      setDisplay(next);
-    }
-  }, [
-    currentLyrics,
-    currentTrack,
-    isTaskbar,
-    isVerticalTaskbar,
-    winState.slotWidthLogical,
-    winState.slotHeightLogical,
-    effectiveTaskbarFontSize,
-    fontVersion,
-  ]);
-
-  // 同步主行遮罩进度、溢出宽度与平移量，供 useLayoutEffect 与 ref 异步挂载回调共用
-  syncDomAtCurrentStateRef.current = () => {
-    const {
-      display: d,
-      isTaskbar: inTaskbar,
-      isVerticalTaskbar: inVertical,
-      activePrimaryKey: keyNow,
-    } = latestRenderRef.current;
-
-    const trackEl = keyNow ? trackRefsMap.current.get(keyNow) ?? null : null;
-    const highlightEl = keyNow ? highlightRefsMap.current.get(keyNow) ?? null : null;
-
-    if (d.base.mode !== "line" || !keyNow) {
-      if (overflowPxRef.current !== 0) {
-        overflowPxRef.current = 0;
-        setOverflowPx(0);
-      }
-      return;
-    }
-
-    const posMs = realtimeBus.positionMs;
-    const prog = computeLineSweepProgress(d, posMs);
-
-    if (!trackEl) {
-      applyFeatheredMaskProgress(highlightEl, prog, inVertical);
-      if (overflowPxRef.current !== 0) {
-        overflowPxRef.current = 0;
-        setOverflowPx(0);
-      }
-      return;
-    }
-
-    let over = 0;
-    if (inTaskbar) {
-      const textSpan = inVertical ? trackEl.scrollHeight : trackEl.scrollWidth;
-      const boxSpan = getTaskbarTextBoxLength();
-      over = Math.max(0, Math.ceil(textSpan - boxSpan));
-    } else {
-      const textSpan = trackEl.scrollWidth;
-      const boxSpan = getDesktopBoxWidth();
-      over = Math.max(0, Math.ceil(textSpan - boxSpan));
-    }
-
-    if (over !== overflowPxRef.current) {
-      overflowPxRef.current = over;
-      setOverflowPx(over);
-    }
-
-    applySweepDom(highlightEl, trackEl, prog, over, inTaskbar, inVertical);
-  };
-
-  // 60fps 进度订阅：直接操作遮罩与位移 DOM 样式，绕过 React 重渲染
-  useEffect(() => {
-    const applySweepAt = (posMs: number) => {
-      const {
-        display: d,
-        isTaskbar: inTaskbar,
-        isVerticalTaskbar: inVertical,
-        activePrimaryKey: keyNow,
-      } = latestRenderRef.current;
-      if (d.base.mode !== "line" || !keyNow) return;
-
-      const prog = computeLineSweepProgress(d, posMs);
-      applySweepDom(
-        highlightRefsMap.current.get(keyNow) ?? null,
-        trackRefsMap.current.get(keyNow) ?? null,
-        prog,
-        overflowPxRef.current,
-        inTaskbar,
-        inVertical
-      );
-    };
-
-    let lastTickPos = realtimeBus.positionMs;
-    let lastTickDur = realtimeBus.durationMs || usePlayerStore.getState().durationMs;
-
-    applySweepAt(lastTickPos);
-
-    const unsub = realtimeBus.subscribe((state) => {
-      if (state.positionMs === lastTickPos && state.durationMs === lastTickDur) {
-        return;
-      }
-      lastTickPos = state.positionMs;
-      lastTickDur = state.durationMs;
-
-      const next = computeRenderDisplay(
-        currentLyrics,
-        state.positionMs,
-        state.durationMs,
-        isTaskbar,
-        getTaskbarTextBoxLength(),
-        taskbarMeasureFont,
-        currentTrack
-      );
-      const nextKey = buildDisplayKey(next);
-      if (nextKey !== displayKeyRef.current) {
-        displayKeyRef.current = nextKey;
-        setDisplay(next);
-        latestRenderRef.current.display = next;
-      }
-      applySweepAt(state.positionMs);
-    });
-
-    return () => unsub();
-  }, [
-    currentLyrics,
-    currentTrack,
-    isTaskbar,
-    isVerticalTaskbar,
-    winState.slotWidthLogical,
-    winState.slotHeightLogical,
-    effectiveTaskbarFontSize,
-    fontVersion,
-  ]);
-
-  useLayoutEffect(() => {
-    syncDomAtCurrentStateRef.current();
-  }, [
-    display,
-    activePrimaryKey,
-    isTaskbar,
-    isVerticalTaskbar,
-    winState.effectiveVisible,
-    winState.slotWidthLogical,
-    winState.slotHeightLogical,
-    effectiveTaskbarFontSize,
-    effectiveDesktopFontSize,
-    desktopDisplayScale,
-    fontVersion,
-  ]);
-
-  const clearDragHoldTimer = () => {
-    if (dragHoldTimerRef.current !== null) {
-      window.clearTimeout(dragHoldTimerRef.current);
-      dragHoldTimerRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    if (!winState.isDragging) {
-      clearDragHoldTimer();
-      desktopDragStartRef.current.active = false;
-      setDragFrameReady(false);
-    } else if (!dragFrameReady && dragHoldTimerRef.current === null) {
-      dragHoldTimerRef.current = window.setTimeout(() => {
-        dragHoldTimerRef.current = null;
-        setDragFrameReady(true);
-      }, 100);
-    }
-    return () => clearDragHoldTimer();
-  }, [winState.isDragging, dragFrameReady]);
-
-  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || winState.locked) return;
-    if ((e.target as HTMLElement).closest("button")) return;
-
-    if (!isTaskbar) {
-      clearDragHoldTimer();
-      desktopDragStartRef.current = { active: true, x: e.screenX, y: e.screenY };
-      setDragFrameReady(false);
-      dragHoldTimerRef.current = window.setTimeout(() => {
-        dragHoldTimerRef.current = null;
-        if (desktopDragStartRef.current.active) {
-          setDragFrameReady(true);
-        }
-      }, 100);
-      invoke("start_lyric_window_drag", {
-        dragBoxWidth,
-        dragBoxHeight,
-      }).catch(() => {});
-      return;
-    }
-
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragOriginRef.current = {
-      active: true,
-      pulledOut: false,
-      startScreenX: e.screenX,
-      startScreenY: e.screenY,
-    };
-  };
-
-  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isTaskbar) {
-      const ds = desktopDragStartRef.current;
-      if (ds.active && !dragFrameReady && Math.hypot(e.screenX - ds.x, e.screenY - ds.y) >= 3) {
-        clearDragHoldTimer();
-        setDragFrameReady(true);
-      }
-      return;
-    }
-    const drag = dragOriginRef.current;
-    if (!drag.active || drag.pulledOut || winState.locked) return;
-
-    const dx = e.screenX - drag.startScreenX;
-    const dy = e.screenY - drag.startScreenY;
-    if (Math.hypot(dx, dy) > 36) {
-      drag.pulledOut = true;
-      drag.active = false;
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // 忽略释放捕获异常
-      }
-      invoke("pull_out_to_desktop_lyric", {
-        cursorScreenX: e.screenX,
-        cursorScreenY: e.screenY,
-      }).catch(() => {});
-    }
-  };
-
-  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isTaskbar) {
-      clearDragHoldTimer();
-      desktopDragStartRef.current.active = false;
-      setDragFrameReady(false);
-      invoke("finish_lyric_window_drag", { fromCancel: false }).catch(() => {});
-      return;
-    }
-    dragOriginRef.current.active = false;
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // 忽略释放捕获异常
-    }
-  };
-
-  const handleStagePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isTaskbar) {
-      // 失焦或窗口切换时 WebView2 可能误发 pointercancel；透传 fromCancel=true，由后端按物理左键状态兜底判定
-      invoke("finish_lyric_window_drag", { fromCancel: true }).catch(() => {});
-      return;
-    }
-    dragOriginRef.current.active = false;
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // 忽略释放捕获异常
-    }
-  };
-
-  const dragBoxWidth = useMemo(() => {
-    if (isTaskbar) return 264;
-    let primaryW = 0;
-    let secondaryW = 0;
-    if (display.base.mode === "line") {
-      primaryW = measureLyricTextWidth(currentText, {
-        fontFamily: LYRIC_SERIF_FONT_FAMILY,
-        fontSize: effectiveDesktopFontSize,
-        fontWeight: "bold",
-        letterSpacingEm: 0.025,
-      });
-      if (secondaryText) {
-        secondaryW = measureLyricTextWidth(secondaryText, {
-          fontFamily: LYRIC_SERIF_FONT_FAMILY,
-          fontSize: Math.max(12, Math.round(effectiveDesktopFontSize * 0.68)),
-          fontWeight: "600",
-          letterSpacingEm: 0.025,
-        });
-      }
-    } else {
-      primaryW = measureLyricTextWidth(fallbackIdleLabel, {
-        fontFamily: LYRIC_SERIF_FONT_FAMILY,
-        fontSize: Math.max(15, effectiveDesktopFontSize - 2),
-        fontWeight: "600",
-        letterSpacingEm: 0.025,
-      });
-      if (fallbackIdleSub) {
-        secondaryW = measureLyricTextWidth(fallbackIdleSub, {
-          fontFamily: LYRIC_SERIF_FONT_FAMILY,
-          fontSize: Math.max(12, Math.round(effectiveDesktopFontSize * 0.62)),
-          fontWeight: "500",
-          letterSpacingEm: 0.025,
-        });
-      }
-    }
-    const maxContentW = Math.max(primaryW, secondaryW);
-    return Math.min(
-      Math.round(720 * desktopDisplayScale),
-      Math.max(
-        Math.round(240 * desktopDisplayScale),
-        Math.ceil(maxContentW) + Math.round(64 * desktopDisplayScale)
-      )
-    );
-  }, [
-    isTaskbar,
-    display.base.mode,
+    displayMode: display.base.mode,
     currentText,
     secondaryText,
     fallbackIdleLabel,
@@ -1004,27 +82,22 @@ export const DesktopLyricWindow: React.FC = () => {
     effectiveDesktopFontSize,
     desktopDisplayScale,
     fontVersion,
-  ]);
-
-  const dragBoxHeight = Math.min(
-    Math.round(108 * desktopDisplayScale),
-    Math.max(
-      Math.round(66 * desktopDisplayScale),
-      Math.round(effectiveDesktopFontSize * 2.25 + 24 * desktopDisplayScale)
-    )
-  );
+  });
 
   if (!isWindowStateReady) {
     return <div className="w-screen h-screen bg-transparent pointer-events-none" />;
   }
 
+  const highlightTextColor = desktopLyricColor;
+  const baseTextColor = "rgba(226, 233, 243, 0.94)";
+  const baseTextShadow = DESKTOP_OPTICAL_SHADOW;
+  const highlightTextShadow = `0 0 10px rgba(${desktopLyricGlowRgb}, 0.16)`;
+  const secondaryTextColor = "rgba(232, 238, 246, 0.92)";
+  const mutedEmptyColor = "rgba(234, 240, 248, 0.92)";
+
   const isSnapReady = winState.isDragging && winState.dragSnapStage === "ready";
   const showDragBox = !isTaskbar && !winState.locked && winState.isDragging && dragFrameReady;
-  const desktopBoxWidth = getDesktopBoxWidth();
-  const desktopSecondaryFontSize = Math.max(
-    12,
-    Math.round(effectiveDesktopFontSize * 0.68)
-  );
+  const desktopSecondaryFontSize = Math.max(12, Math.round(effectiveDesktopFontSize * 0.68));
   const isSecondaryOverflow =
     !isTaskbar &&
     Boolean(secondaryText) &&
@@ -1122,9 +195,7 @@ export const DesktopLyricWindow: React.FC = () => {
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerCancel}
         className={`w-full h-full relative flex flex-col items-center justify-center ${
-          winState.locked
-            ? "pointer-events-none"
-            : "pointer-events-auto cursor-grab active:cursor-grabbing"
+          winState.locked ? "pointer-events-none" : "pointer-events-auto"
         }`}
       >
         {/* 桌面未锁定时铺设 0.004 Alpha 命中层，防止透明区域点击穿透到底层窗口 */}
@@ -1132,22 +203,21 @@ export const DesktopLyricWindow: React.FC = () => {
           !winState.locked &&
           winState.effectiveVisible &&
           !winState.visibilityExiting && (
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 flex items-center justify-center pointer-events-none z-0"
-          >
             <div
-              className="pointer-events-auto rounded-2xl"
-              style={{
-                width: `${Math.max(216, dragBoxWidth)}px`,
-                height: `${dragBoxHeight}px`,
-                backgroundColor: "rgba(0, 0, 0, 0.004)",
-              }}
-            />
-          </div>
-        )}
+              aria-hidden="true"
+              className="absolute inset-0 flex items-center justify-center pointer-events-none z-0"
+            >
+              <div
+                className="pointer-events-auto rounded-2xl"
+                style={{
+                  width: `${Math.max(216, dragBoxWidth)}px`,
+                  height: `${dragBoxHeight}px`,
+                  backgroundColor: "rgba(0, 0, 0, 0.004)",
+                }}
+              />
+            </div>
+          )}
 
-        {/* 外层静态居中容器，避免居中 transform 被内层 Framer Motion 动画覆写 */}
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
           <AnimatePresence>
             {showDragBox && (
@@ -1159,7 +229,7 @@ export const DesktopLyricWindow: React.FC = () => {
                     winState.snapDocking || winState.modeSwitching || winState.visibilityExiting
                       ? 0
                       : 1,
-                  scale: winState.snapDocking ? 0.78 : isSnapReady ? 0.90 : 1,
+                  scale: winState.snapDocking ? 0.78 : isSnapReady ? 0.9 : 1,
                   width: dragBoxWidth,
                 }}
                 exit={{
@@ -1175,9 +245,7 @@ export const DesktopLyricWindow: React.FC = () => {
                 className="relative rounded-2xl pointer-events-none overflow-hidden transform-gpu"
                 style={{
                   height: `${dragBoxHeight}px`,
-                  background: isSnapReady
-                    ? "rgba(15, 23, 42, 0.34)"
-                    : "rgba(15, 23, 42, 0.24)",
+                  background: isSnapReady ? "rgba(15, 23, 42, 0.34)" : "rgba(15, 23, 42, 0.24)",
                   border: isSnapReady
                     ? `1px solid rgba(${desktopLyricGlowRgb}, 0.58)`
                     : "1px solid rgba(255, 255, 255, 0.24)",
@@ -1234,20 +302,10 @@ export const DesktopLyricWindow: React.FC = () => {
             isTaskbar ? (
               <motion.div
                 key="lyric-stage-taskbar"
-                initial={{
-                  opacity: 0,
-                  x: edgeOffset.x,
-                  y: edgeOffset.y,
-                  scale: 0.92,
-                }}
+                initial={{ opacity: 0, x: edgeOffset.x, y: edgeOffset.y, scale: 0.92 }}
                 animate={
                   winState.visibilityExiting
-                    ? {
-                        opacity: 0,
-                        x: edgeOffset.x,
-                        y: edgeOffset.y,
-                        scale: 0.92,
-                      }
+                    ? { opacity: 0, x: edgeOffset.x, y: edgeOffset.y, scale: 0.92 }
                     : winState.slotTransitioning || winState.modeSwitching
                     ? {
                         opacity: 0,
@@ -1257,10 +315,7 @@ export const DesktopLyricWindow: React.FC = () => {
                       }
                     : { opacity: 1, x: 0, y: 0, scale: 1 }
                 }
-                exit={{
-                  opacity: 0,
-                  transition: { duration: 0.01 },
-                }}
+                exit={{ opacity: 0, transition: { duration: 0.01 } }}
                 transition={
                   winState.visibilityExiting
                     ? { duration: 0.14, delay: exitWithToolbarDelay, ease: MICRO_EASE }
@@ -1305,7 +360,7 @@ export const DesktopLyricWindow: React.FC = () => {
                           vertical={isVerticalTaskbar}
                           isJa={isJaPrimary}
                           isPrimary={true}
-                          maxBoxWidth={getTaskbarTextBoxLength()}
+                          maxBoxWidth={taskbarTextBoxLength}
                           overflowPx={overflowPx}
                           fadePx={12}
                           highlightRef={getHighlightRef(activePrimaryKey)}
@@ -1361,27 +416,14 @@ export const DesktopLyricWindow: React.FC = () => {
                 initial={{ opacity: 0, y: 16, scale: 0.88 }}
                 animate={
                   winState.visibilityExiting
-                    ? {
-                        opacity: 0,
-                        x: 0,
-                        y: 14,
-                        scale: 0.88,
-                      }
+                    ? { opacity: 0, x: 0, y: 14, scale: 0.88 }
                     : winState.snapDocking || winState.modeSwitching
-                    ? {
-                        opacity: 0,
-                        x: edgeOffset.x,
-                        y: edgeOffset.y,
-                        scale: 0.82,
-                      }
+                    ? { opacity: 0, x: edgeOffset.x, y: edgeOffset.y, scale: 0.82 }
                     : isSnapReady
                     ? { opacity: 1, x: 0, y: 0, scale: 0.92 }
                     : { opacity: 1, x: 0, y: 0, scale: 1 }
                 }
-                exit={{
-                  opacity: 0,
-                  transition: { duration: 0.01 },
-                }}
+                exit={{ opacity: 0, transition: { duration: 0.01 } }}
                 transition={
                   winState.visibilityExiting
                     ? { duration: 0.14, delay: exitWithToolbarDelay, ease: MICRO_EASE }
@@ -1398,7 +440,6 @@ export const DesktopLyricWindow: React.FC = () => {
                 <div className="relative w-full h-full">
                   <AnimatePresence initial={false}>
                     {display.base.mode === "line" ? (
-                      /* 主行与预告行共享同一 AnimatePresence，保证提档复用 key 时执行位移升格 */
                       <motion.div
                         key="desk-cascade-stage"
                         initial={{ opacity: 0 }}

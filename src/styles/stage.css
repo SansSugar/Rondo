@@ -1,51 +1,68 @@
-/* 封面高斯散景背景（三光斑受 --bass-energy 驱动缩放） */
+/* 封面散景背景：三枚光斑采用多段径向渐变预羽化，运行时仅执行纯 GPU transform: scale，消除整屏 filter: blur 逐帧重光栅化 */
 .window-dynamic-bokeh-bg {
   position: absolute;
   inset: 0;
   z-index: 1;
   pointer-events: none;
   background: var(--bg-base);
-  filter: blur(58px) saturate(140%);
   opacity: 0.96;
   overflow: hidden;
 }
 
 .bokeh-light-blob-1 {
   position: absolute;
-  width: 480px;
-  height: 480px;
-  top: -60px;
-  left: -40px;
+  width: 720px;
+  height: 720px;
+  top: -180px;
+  left: -160px;
   border-radius: 50%;
-  background: var(--ambient-blob1, hsla(38, 52%, 88%, 0.92));
-  transform: scale(calc(1 + var(--bass-energy, 0) * 0.16));
-  transition: background 0.8s ease, transform 0.18s ease-out;
+  background: radial-gradient(
+    closest-side,
+    var(--ambient-blob1, hsla(38, 52%, 88%, 0.92)) 0%,
+    var(--ambient-blob1, hsla(38, 52%, 88%, 0.92)) 40%,
+    color-mix(in srgb, var(--ambient-blob1, hsla(38, 52%, 88%, 0.92)) 58%, transparent) 64%,
+    color-mix(in srgb, var(--ambient-blob1, hsla(38, 52%, 88%, 0.92)) 18%, transparent) 84%,
+    transparent 100%
+  );
+  transform: scale(calc(1 + var(--bass-energy, 0) * 0.16)) translateZ(0);
   will-change: transform;
 }
 
 .bokeh-light-blob-2 {
   position: absolute;
-  width: 520px;
-  height: 520px;
-  bottom: -80px;
-  right: -60px;
+  width: 760px;
+  height: 760px;
+  bottom: -200px;
+  right: -180px;
   border-radius: 50%;
-  background: var(--ambient-blob2, hsla(215, 46%, 90%, 0.88));
-  transform: scale(calc(1 + var(--bass-energy, 0) * 0.14));
-  transition: background 0.8s ease, transform 0.20s ease-out;
+  background: radial-gradient(
+    closest-side,
+    var(--ambient-blob2, hsla(215, 46%, 90%, 0.88)) 0%,
+    var(--ambient-blob2, hsla(215, 46%, 90%, 0.88)) 40%,
+    color-mix(in srgb, var(--ambient-blob2, hsla(215, 46%, 90%, 0.88)) 58%, transparent) 64%,
+    color-mix(in srgb, var(--ambient-blob2, hsla(215, 46%, 90%, 0.88)) 18%, transparent) 84%,
+    transparent 100%
+  );
+  transform: scale(calc(1 + var(--bass-energy, 0) * 0.14)) translateZ(0);
   will-change: transform;
 }
 
 .bokeh-light-blob-3 {
   position: absolute;
-  width: 380px;
-  height: 380px;
-  top: 30%;
-  left: 35%;
+  width: 620px;
+  height: 620px;
+  top: calc(30% - 120px);
+  left: calc(35% - 120px);
   border-radius: 50%;
-  background: var(--ambient-blob3, hsla(218, 35%, 92%, 0.78));
-  transform: scale(calc(1 + var(--bass-energy, 0) * 0.12));
-  transition: background 0.8s ease, transform 0.22s ease-out;
+  background: radial-gradient(
+    closest-side,
+    var(--ambient-blob3, hsla(218, 35%, 92%, 0.78)) 0%,
+    var(--ambient-blob3, hsla(218, 35%, 92%, 0.78)) 40%,
+    color-mix(in srgb, var(--ambient-blob3, hsla(218, 35%, 92%, 0.78)) 56%, transparent) 64%,
+    color-mix(in srgb, var(--ambient-blob3, hsla(218, 35%, 92%, 0.78)) 16%, transparent) 84%,
+    transparent 100%
+  );
+  transform: scale(calc(1 + var(--bass-energy, 0) * 0.12)) translateZ(0);
   will-change: transform;
 }
 

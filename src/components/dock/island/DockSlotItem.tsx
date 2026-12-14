@@ -1,5 +1,5 @@
-import React from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import React, { useEffect, useRef } from "react";
+import { AnimatePresence, motion, MotionValue, useSpring } from "framer-motion";
 import {
   ActivePopoverState,
   computeSlotHoverOffset,
@@ -13,6 +13,15 @@ import {
 import { renderDockSlotSvg } from "./IslandIcons";
 import { MeasuredTooltipBubble } from "./IslandToastBubbles";
 
+export type DockHoverCursor = { contentX: number; mouseY: number } | null;
+
+const HOVER_SPRING_CONFIG = {
+  stiffness: 380,
+  damping: 26,
+  restDelta: 0.0005,
+  restSpeed: 0.005,
+};
+
 export interface DockSlotItemProps {
   itemId: DockItemId;
   itemCenter: number;
@@ -22,7 +31,7 @@ export interface DockSlotItemProps {
   landScale: number;
   slotMagnetOffset: { x: number; y: number };
   waveState: DockWaveState | null;
-  hoverMetrics: { contentX: number; mouseY: number } | null;
+  hoverCursorMv: MotionValue<DockHoverCursor>;
   activePanel: "library" | "eq" | "settings" | null;
   activePopover: ActivePopoverState;
   hoverTooltip: { id: DockItemId; text: string; instant?: boolean } | null;
@@ -36,7 +45,7 @@ export interface DockSlotItemProps {
   buttonContent: React.ReactNode;
 }
 
-export const DockSlotItem: React.FC<DockSlotItemProps> = ({
+const DockSlotItemInner: React.FC<DockSlotItemProps> = ({
   itemId,
   itemCenter,
   isDark,
@@ -45,7 +54,7 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
   landScale,
   slotMagnetOffset,
   waveState,
-  hoverMetrics,
+  hoverCursorMv,
   activePanel,
   activePopover,
   hoverTooltip,
@@ -65,6 +74,77 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
   const isVolumeOpen = activePopover?.id === "volume";
   const isPodOpen = activePopover?.id === "more";
   const isModePopoverOpen = activePopover?.id === "mode";
+
+  // 订阅高频光标 MotionValue 直驱本槽位弹簧偏移与缩放，彻底消除滑过底栏时的 React 重渲染
+  const hoverX = useSpring(0, HOVER_SPRING_CONFIG);
+  const hoverY = useSpring(0, HOVER_SPRING_CONFIG);
+  const hoverScale = useSpring(1, HOVER_SPRING_CONFIG);
+
+  const hoverContextRef = useRef({
+    itemCenter,
+    targetWidth,
+    isPlayback,
+    draggingId,
+    isFlying,
+    isDraggedItem,
+    landScale,
+    slotMagnetOffset,
+  });
+  hoverContextRef.current = {
+    itemCenter,
+    targetWidth,
+    isPlayback,
+    draggingId,
+    isFlying,
+    isDraggedItem,
+    landScale,
+    slotMagnetOffset,
+  };
+
+  useEffect(() => {
+    const syncHoverSprings = (cursor: DockHoverCursor) => {
+      const ctx = hoverContextRef.current;
+      if (ctx.isDraggedItem && ctx.isFlying) {
+        hoverX.jump(ctx.slotMagnetOffset.x);
+        hoverY.jump(ctx.slotMagnetOffset.y);
+        hoverScale.jump(ctx.landScale);
+        return;
+      }
+      const canApply = cursor && ((!ctx.draggingId && !ctx.isFlying) || ctx.isDraggedItem);
+      if (!canApply) {
+        hoverX.set(0);
+        hoverY.set(0);
+        hoverScale.set(1);
+        return;
+      }
+      const res = computeSlotHoverOffset(
+        cursor.contentX,
+        cursor.mouseY,
+        ctx.itemCenter,
+        ctx.targetWidth,
+        ctx.isPlayback
+      );
+      hoverX.set(res.magPullX);
+      hoverY.set(res.waveLiftY + res.magPullY);
+      hoverScale.set(res.waveScale);
+    };
+
+    syncHoverSprings(hoverCursorMv.get());
+    return hoverCursorMv.on("change", syncHoverSprings);
+  }, [
+    hoverCursorMv,
+    hoverX,
+    hoverY,
+    hoverScale,
+    itemCenter,
+    targetWidth,
+    isPlayback,
+    draggingId,
+    isFlying,
+    isDraggedItem,
+    landScale,
+    slotMagnetOffset,
+  ]);
 
   let waveOpacity = 1;
   let waveFilter = "none";
@@ -93,7 +173,6 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
       waveOpacity = 1;
       waveFilter = "grayscale(0%)";
       waveEase = [0.16, 1, 0.3, 1];
-      // 落地恢复时按距落点距离施加衰减的水平微推位移（最大 ±3.2px）
       if (absDist > 2 && absDist < 420) {
         const pushMagnitude = Math.max(0.8, 3.2 * (1 - absDist / 460));
         wavePushPx = signedDist > 0 ? pushMagnitude : -pushMagnitude;
@@ -101,7 +180,6 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
     }
   }
 
-  // 气泡或提示激活时提升当前插槽 z-index，避免浮层阴影被相邻插槽遮挡
   const isSlotElevated =
     (itemId === "volume" && isVolumeOpen) ||
     (itemId === "more" && isPodOpen) ||
@@ -114,28 +192,7 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
     (itemId === "volume" && isVolumeOpen) ||
     (itemId === "more" && isPodOpen);
   const isItemHovered = !draggingId && hoveredDockId === itemId;
-  const showIndicator =
-    !isDraggedItem && hasSubMenu && (isItemActive || isItemHovered);
-
-  const shouldApplyHover =
-    hoverMetrics && ((!draggingId && !isFlying) || isDraggedItem);
-  const hoverOffset = shouldApplyHover
-    ? computeSlotHoverOffset(
-        hoverMetrics.contentX,
-        hoverMetrics.mouseY,
-        itemCenter,
-        targetWidth,
-        isPlayback
-      )
-    : {
-        waveLiftY: 0,
-        waveScale: 1,
-        magPullX: 0,
-        magPullY: 0,
-        totalX: 0,
-        totalY: 0,
-      };
-  const { waveLiftY, waveScale, magPullX, magPullY } = hoverOffset;
+  const showIndicator = !isDraggedItem && hasSubMenu && (isItemActive || isItemHovered);
 
   const waveOpacityTarget = isDraggedItem ? 0 : waveOpacity;
   const waveStyleTransition = {
@@ -167,7 +224,6 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
         overflow: "visible",
       }}
     >
-      {/* 悬浮提示层：按打开目标（面板/气泡/普通）传递退场模式以匹配交接时序 */}
       <AnimatePresence
         custom={
           activePanel === itemId
@@ -191,7 +247,6 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
         )}
       </AnimatePresence>
 
-      {/* 底部状态指示条（仅存在二级菜单的按钮）：悬停显示短条，激活后从中心向两侧生长，关闭则向中心收缩 */}
       <AnimatePresence initial={false}>
         {showIndicator && (
           <div
@@ -228,7 +283,6 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
         )}
       </AnimatePresence>
 
-      {/* 落地双层扩散波纹：由外环 440ms onAnimationComplete 清理状态 */}
       {ripplingSlot?.id === itemId && (
         <div
           className="pointer-events-none absolute inset-0 flex items-center justify-center"
@@ -316,7 +370,6 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
                 x: { type: "spring", stiffness: 420, damping: 34, restDelta: 0.1, restSpeed: 0.5 },
                 y: { type: "spring", stiffness: 420, damping: 34, restDelta: 0.1, restSpeed: 0.5 },
               }}
-              // 始终保留 translateZ(0) 防止终态退化为 transform: none，并绕开 WAAPI 变换降级/收尾时的 SVG 重光栅化跳变
               transformTemplate={(_, generated) =>
                 generated ? `${generated} translateZ(0)` : "translateZ(0)"
               }
@@ -331,54 +384,8 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
         </div>
       )}
 
+      {/* 外层承载高频悬停 MotionValue 弹簧（零重渲染），内层承载低频拖拽退暗/唤醒波次 */}
       <motion.div
-        initial={false}
-        animate={
-          isDraggedItem && isFlying
-            ? {
-                scale: landScale,
-                x: slotMagnetOffset.x,
-                y: slotMagnetOffset.y,
-                opacity: 0,
-                filter: "none",
-              }
-            : wavePushPx !== 0
-            ? {
-                x: [magPullX, magPullX + wavePushPx, magPullX],
-                scale: [waveScale, waveScale * 0.97, waveScale * 1.02, waveScale],
-                y: waveLiftY + magPullY,
-                opacity: waveOpacityTarget,
-                filter: waveFilter,
-              }
-            : {
-                scale: waveScale,
-                x: magPullX,
-                y: waveLiftY + magPullY,
-                opacity: waveOpacityTarget,
-                filter: waveFilter,
-              }
-        }
-        transition={
-          isDraggedItem && isFlying
-            ? { duration: 0 }
-            : wavePushPx !== 0
-            ? {
-                duration: (MOTION_CONFIG.awakeDuration || 260) / 1000,
-                delay: waveDelaySec,
-                ease: [0.16, 1, 0.3, 1],
-                opacity: isDraggedItem ? { duration: 0 } : waveStyleTransition,
-                filter: isDraggedItem ? { duration: 0 } : waveStyleTransition,
-              }
-            : {
-                type: "spring",
-                stiffness: 380,
-                damping: 26,
-                restDelta: 0.0005,
-                restSpeed: 0.005,
-                opacity: isDraggedItem ? { duration: 0 } : waveStyleTransition,
-                filter: isDraggedItem ? { duration: 0 } : waveStyleTransition,
-              }
-        }
         style={{
           position: "relative",
           zIndex: isSlotElevated ? 60 : 1,
@@ -387,13 +394,63 @@ export const DockSlotItem: React.FC<DockSlotItemProps> = ({
           justifyContent: "center",
           width: "100%",
           height: "100%",
+          x: hoverX,
+          y: hoverY,
+          scale: hoverScale,
           willChange: "transform",
           backfaceVisibility: "hidden",
           pointerEvents: isDraggedItem ? "none" : "auto",
         }}
       >
-        {buttonContent}
+        <motion.div
+          initial={false}
+          animate={
+            isDraggedItem && isFlying
+              ? {
+                  x: 0,
+                  scale: 1,
+                  opacity: 0,
+                  filter: "none",
+                }
+              : wavePushPx !== 0
+              ? {
+                  x: [0, wavePushPx, 0],
+                  scale: [1, 0.97, 1.02, 1],
+                  opacity: waveOpacityTarget,
+                  filter: waveFilter,
+                }
+              : {
+                  x: 0,
+                  scale: 1,
+                  opacity: waveOpacityTarget,
+                  filter: waveFilter,
+                }
+          }
+          transition={
+            isDraggedItem && isFlying
+              ? { duration: 0 }
+              : wavePushPx !== 0
+              ? {
+                  duration: (MOTION_CONFIG.awakeDuration || 260) / 1000,
+                  delay: waveDelaySec,
+                  ease: [0.16, 1, 0.3, 1],
+                  opacity: isDraggedItem ? { duration: 0 } : waveStyleTransition,
+                  filter: isDraggedItem ? { duration: 0 } : waveStyleTransition,
+                }
+              : {
+                  duration: 0.18,
+                  ease: [0.22, 1, 0.36, 1],
+                  opacity: isDraggedItem ? { duration: 0 } : waveStyleTransition,
+                  filter: isDraggedItem ? { duration: 0 } : waveStyleTransition,
+                }
+          }
+          className="flex items-center justify-center w-full h-full"
+        >
+          {buttonContent}
+        </motion.div>
       </motion.div>
     </motion.div>
   );
 };
+
+export const DockSlotItem = React.memo(DockSlotItemInner);

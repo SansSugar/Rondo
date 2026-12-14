@@ -9,6 +9,7 @@ export interface RealtimeTelemetry {
   readonly isPlaying: boolean;
   readonly spectrum: Float32Array;
   readonly spectrumLength: number;
+  readonly trackId: number | null;
 }
 
 type TelemetryListener = (data: RealtimeTelemetry) => void;
@@ -24,7 +25,9 @@ const telemetryState = {
   isPlaying: false,
   spectrum: spectrumBuf,
   spectrumLength: 0,
+  trackId: null as number | null,
 };
+let lastUserSeekTimestamp = 0;
 
 function emitTelemetry(): void {
   listeners.forEach((fn) => fn(telemetryState));
@@ -46,6 +49,17 @@ export const realtimeBus = {
   get spectrumLength(): number {
     return telemetryState.spectrumLength;
   },
+  get trackId(): number | null {
+    return telemetryState.trackId;
+  },
+  get lastUserSeekAt(): number {
+    return lastUserSeekTimestamp;
+  },
+
+  /** 标记用户刚刚触发了主动 Seek，供唱臂循迹等订阅者区分主动跳转与单曲循环自动归位。 */
+  markUserSeek(): void {
+    lastUserSeekTimestamp = performance.now();
+  },
 
   /** 推送一帧来自后端 Channel 的实时进度与频谱数据。 */
   push(
@@ -53,11 +67,15 @@ export const realtimeBus = {
     durationMs: number,
     rawSpectrum: ArrayLike<number>,
     isPlaying: boolean,
-    isQuantizedU8 = true
+    isQuantizedU8 = true,
+    trackId?: number | null
   ): void {
     telemetryState.positionMs = positionMs;
     telemetryState.durationMs = durationMs;
     telemetryState.isPlaying = isPlaying;
+    if (trackId !== undefined) {
+      telemetryState.trackId = trackId;
+    }
 
     const rawLen = rawSpectrum.length;
     if (rawLen > 0) {
@@ -81,6 +99,7 @@ export const realtimeBus = {
     durationMs?: number;
     isPlaying?: boolean;
     clearSpectrum?: boolean;
+    trackId?: number | null;
   }): void {
     let changed = false;
     if (patch.positionMs !== undefined && patch.positionMs !== telemetryState.positionMs) {
@@ -93,6 +112,10 @@ export const realtimeBus = {
     }
     if (patch.isPlaying !== undefined && patch.isPlaying !== telemetryState.isPlaying) {
       telemetryState.isPlaying = patch.isPlaying;
+      changed = true;
+    }
+    if (patch.trackId !== undefined && patch.trackId !== telemetryState.trackId) {
+      telemetryState.trackId = patch.trackId;
       changed = true;
     }
     if (patch.clearSpectrum) {

@@ -34,6 +34,8 @@ export interface WrappedLyricResult {
   width1: number;
   /** 次行实际渲染像素宽度 */
   width2: number;
+  /** 全行最大实际渲染像素宽度（覆盖 3 行及以上折行） */
+  maxLineWidth: number;
 }
 
 export interface ResolvedMeasureSpec {

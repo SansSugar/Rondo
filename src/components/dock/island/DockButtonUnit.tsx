@@ -17,7 +17,6 @@ import {
 
 export interface DockButtonUnitProps {
   id: DockItemId;
-  isDragSource: boolean;
   isPlaying: boolean;
   playMode: PlayMode;
   isLiked: boolean;
@@ -35,9 +34,8 @@ export interface DockButtonUnitProps {
   onNextClick: () => void;
 }
 
-export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
+const DockButtonUnitInner: React.FC<DockButtonUnitProps> = ({
   id,
-  isDragSource,
   isPlaying,
   playMode,
   isLiked,
@@ -54,14 +52,13 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
   onPlayClick,
   onNextClick,
 }) => {
-  const dragSourceClass = isDragSource ? " is-drag-source" : "";
   switch (id) {
     case "playback":
       return (
         <div
           data-dock-id="playback"
           onPointerDown={(e) => onPointerDown("playback", e)}
-          className={`quartz-drag-unit${dragSourceClass}`}
+          className="quartz-drag-unit"
         >
           <div className="quartz-playback-group relative">
             <motion.button
@@ -77,7 +74,6 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
             </motion.button>
 
             <div className="relative flex items-center justify-center">
-              {/* 点击波纹环：挂载时不播放，单次动画结束后清零 key */}
               <AnimatePresence initial={false}>
                 {playShockwaveKey > 0 && (
                   <motion.span
@@ -93,7 +89,6 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
               </AnimatePresence>
 
               <motion.button
-                whileHover={{ scale: 1.04 }}
                 whileTap={{ scale: 0.92 }}
                 className="quartz-play-btn relative z-10"
                 onClick={(e) => {
@@ -137,13 +132,10 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="mode"
           onPointerDown={(e) => onPointerDown("mode", e)}
-          className={`quartz-drag-unit${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
-          <motion.button
-            whileTap={{ scale: 0.88 }}
-            className="quartz-icon-btn"
-          >
+          <motion.button whileTap={{ scale: 0.88 }} className="quartz-icon-btn">
             <div className="relative w-[17px] h-[17px]">
               <AnimatePresence initial={false}>
                 <motion.span
@@ -167,13 +159,10 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="favorite"
           onPointerDown={(e) => onPointerDown("favorite", e)}
-          className={`quartz-drag-unit${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
-          <motion.button
-            whileTap={{ scale: 0.85 }}
-            className="quartz-icon-btn"
-          >
+          <motion.button whileTap={{ scale: 0.85 }} className="quartz-icon-btn">
             <motion.svg
               initial={false}
               animate={{ scale: isLiked ? [0.78, 1.12, 1] : [1.08, 0.9, 1] }}
@@ -199,7 +188,7 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="volume"
           onPointerDown={(e) => onPointerDown("volume", e)}
-          className={`quartz-drag-unit ${isVolumeOpen ? "has-popover" : ""}${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
           <motion.button
@@ -216,7 +205,7 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="eq"
           onPointerDown={(e) => onPointerDown("eq", e)}
-          className={`quartz-drag-unit${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
           <motion.button
@@ -233,7 +222,7 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="library"
           onPointerDown={(e) => onPointerDown("library", e)}
-          className={`quartz-drag-unit${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
           <motion.button
@@ -250,7 +239,7 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="desktop-lyric"
           onPointerDown={(e) => onPointerDown("desktop-lyric", e)}
-          className={`quartz-drag-unit${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
           <motion.button
@@ -268,7 +257,7 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="more"
           onPointerDown={(e) => onPointerDown("more", e)}
-          className={`quartz-drag-unit ${isPodOpen ? "has-popover" : ""}${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
           <motion.button
@@ -285,7 +274,7 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
         <div
           data-dock-id="settings"
           onPointerDown={(e) => onPointerDown("settings", e)}
-          className={`quartz-drag-unit${dragSourceClass}`}
+          className="quartz-drag-unit"
           style={{ position: "relative" }}
         >
           <motion.button
@@ -298,3 +287,5 @@ export const DockButtonUnit: React.FC<DockButtonUnitProps> = ({
       );
   }
 };
+
+export const DockButtonUnit = React.memo(DockButtonUnitInner);

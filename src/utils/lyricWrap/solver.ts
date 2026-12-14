@@ -354,6 +354,7 @@ function wrapSingleParagraph(
       ratio: 1,
       width1: totalWidth,
       width2: 0,
+      maxLineWidth: totalWidth,
     };
   }
 
@@ -367,6 +368,7 @@ function wrapSingleParagraph(
       ratio: 1,
       width1: totalWidth,
       width2: 0,
+      maxLineWidth: totalWidth,
     };
   }
 
@@ -379,14 +381,16 @@ function wrapSingleParagraph(
   ) {
     const dpLines = solveMultiLinesDP(metrics, totalWidth, maxWidth, spec.maxLines, spec);
     if (dpLines.length >= 2) {
-      const w1 = measureWithSpec(dpLines[0], spec);
-      const w2 = measureWithSpec(dpLines[1], spec);
+      const widths = dpLines.map((l) => measureWithSpec(l, spec));
+      const w1 = widths[0] ?? 0;
+      const w2 = widths[1] ?? 0;
       return {
         lines: dpLines,
         isWrapped: true,
         ratio: w2 > 0 ? Math.round((w1 / w2) * 100) / 100 : 1,
         width1: w1,
         width2: w2,
+        maxLineWidth: widths.reduce((m, w) => (w > m ? w : m), 0),
       };
     }
   }
@@ -398,6 +402,7 @@ function wrapSingleParagraph(
       ratio: twoLine.w2 > 0 ? Math.round((twoLine.w1 / twoLine.w2) * 100) / 100 : 1.5,
       width1: twoLine.w1,
       width2: twoLine.w2,
+      maxLineWidth: Math.max(twoLine.w1, twoLine.w2),
     };
   }
 
@@ -407,6 +412,7 @@ function wrapSingleParagraph(
     ratio: 1,
     width1: totalWidth,
     width2: 0,
+    maxLineWidth: totalWidth,
   };
 }
 
@@ -423,7 +429,7 @@ export function wrapLyricText(
 ): WrappedLyricResult {
   const trimmed = (text || "").trim();
   if (!trimmed) {
-    return { lines: [""], isWrapped: false, ratio: 1, width1: 0, width2: 0 };
+    return { lines: [""], isWrapped: false, ratio: 1, width1: 0, width2: 0, maxLineWidth: 0 };
   }
 
   const safeWidth = Math.max(80, Math.floor(maxWidth));
@@ -458,14 +464,16 @@ export function wrapLyricText(
         resultLines.push(...subRes.lines);
       }
 
-      const w1 = measureWithSpec(resultLines[0] || "", spec);
-      const w2 = measureWithSpec(resultLines[1] || "", spec);
+      const widths = resultLines.map((l) => measureWithSpec(l || "", spec));
+      const w1 = widths[0] ?? 0;
+      const w2 = widths[1] ?? 0;
       const out: WrappedLyricResult = {
         lines: resultLines,
         isWrapped: resultLines.length > 1,
         ratio: w2 > 0 ? Math.round((w1 / w2) * 100) / 100 : 1,
         width1: w1,
         width2: w2,
+        maxLineWidth: widths.reduce((m, w) => (w > m ? w : m), 0),
       };
       wrapCache.set(wrapKey, out);
       return out;
@@ -482,6 +490,7 @@ export function wrapLyricText(
       ratio: 1,
       width1: 0,
       width2: 0,
+      maxLineWidth: 0,
     };
   }
 }

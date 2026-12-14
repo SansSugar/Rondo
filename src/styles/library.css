@@ -1,16 +1,3 @@
-:root[data-theme="dark"] .quartz-playing-row {
-  background-color: hsla(var(--ambient-hue, 38), calc(38% * var(--ambient-sat, 1)), 22%, 0.52);
-}
-
-:root[data-theme="dark"] .quartz-playing-row:hover {
-  background-color: hsla(var(--ambient-hue, 38), calc(42% * var(--ambient-sat, 1)), 26%, 0.62);
-}
-
-:root[data-theme="dark"] .quartz-playing-row[data-context-active="true"] {
-  background-color: hsla(var(--ambient-hue, 38), calc(46% * var(--ambient-sat, 1)), 28%, 0.78) !important;
-  box-shadow: inset 0 0 0 1px hsla(var(--ambient-hue, 38), calc(50% * var(--ambient-sat, 1)), 52%, 0.42) !important;
-}
-
 /* 正在播放曲目行：脱离通用灰色 ::before，改由 --ambient-hue 同色系驱动常态、悬停与右键激活态 */
 .quartz-playing-row {
   background-color: hsla(var(--ambient-hue, 38), calc(38% * var(--ambient-sat, 1)), 93.5%, 0.65);
@@ -26,6 +13,19 @@
 .quartz-playing-row[data-context-active="true"] {
   background-color: hsla(var(--ambient-hue, 38), calc(45% * var(--ambient-sat, 1)), 89%, 0.82) !important;
   box-shadow: inset 0 0 0 1px hsla(var(--ambient-hue, 38), calc(48% * var(--ambient-sat, 1)), 80%, 0.5) !important;
+}
+
+:root[data-theme="dark"] .quartz-playing-row {
+  background-color: hsla(var(--ambient-hue, 38), calc(38% * var(--ambient-sat, 1)), 22%, 0.52);
+}
+
+:root[data-theme="dark"] .quartz-playing-row:hover {
+  background-color: hsla(var(--ambient-hue, 38), calc(42% * var(--ambient-sat, 1)), 26%, 0.62);
+}
+
+:root[data-theme="dark"] .quartz-playing-row[data-context-active="true"] {
+  background-color: hsla(var(--ambient-hue, 38), calc(46% * var(--ambient-sat, 1)), 28%, 0.78) !important;
+  box-shadow: inset 0 0 0 1px hsla(var(--ambient-hue, 38), calc(50% * var(--ambient-sat, 1)), 52%, 0.42) !important;
 }
 
 /* 歌曲列表最左侧 4 态图标（序号 / 播放三角 / 声波三竖线 / 暂停双竖线）：

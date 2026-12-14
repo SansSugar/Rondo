@@ -90,9 +90,7 @@ export const FloatingDragOverlay: React.FC<FloatingDragOverlayProps> = ({
   return createPortal(
     <motion.div
       key="floating-drag-layer"
-      className={`quartz-floating-drag-layer ${
-        isFlying ? `is-flying is-landing-${landingMode}` : ""
-      }`}
+      className={`quartz-floating-drag-layer ${isFlying ? "is-flying" : ""}`}
       style={{
         position: "fixed",
         transformOrigin: "center center",
