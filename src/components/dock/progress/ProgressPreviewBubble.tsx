@@ -127,7 +127,7 @@ export const ProgressPreviewBubble: React.FC<ProgressPreviewBubbleProps> = ({
       <div
         ref={measureRef}
         aria-hidden="true"
-        className="fixed pointer-events-none invisible flex items-center h-[32px] px-3 border border-transparent box-border text-[11px] whitespace-nowrap max-w-[280px]"
+        className="fixed pointer-events-none invisible flex items-center h-[32px] px-3 border border-transparent box-border text-[11px] tracking-[0.01em] whitespace-nowrap max-w-[280px]"
         style={{ left: -9999, top: -9999 }}
       >
         <span className="font-sans font-semibold tabular-nums shrink-0">
@@ -177,29 +177,45 @@ export const ProgressPreviewBubble: React.FC<ProgressPreviewBubbleProps> = ({
                 transform: "none",
                 width: bubbleWidthMv,
                 pointerEvents: "none",
+                background: "transparent",
+                backdropFilter: "none",
+                WebkitBackdropFilter: "none",
               }}
-              className="quartz-popover-bubble quartz-preview-pill-opaque h-[32px] px-3 rounded-full text-[11px] flex items-center justify-center whitespace-nowrap overflow-hidden max-w-[280px]"
+              className="quartz-popover-bubble isolate h-[32px] px-3 rounded-full text-[11px] tracking-[0.01em] flex items-center justify-center whitespace-nowrap overflow-hidden max-w-[280px]"
             >
-              <span
-                style={{ color: "var(--ambient-accent, #D97706)" }}
-                className="font-sans font-semibold tabular-nums shrink-0"
-              >
-                {formatProgressTime(previewState.previewMs)}
-              </span>
-              <AnimatePresence mode="wait" initial={false}>
-                {previewState.previewLyric && (
-                  <motion.span
-                    key={previewState.previewLyric}
-                    initial={{ opacity: 0, y: 3 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -3 }}
-                    transition={{ duration: 0.12 }}
-                    className="text-slate-700/90 dark:text-slate-200/90 font-medium ml-1.5 min-w-0 truncate"
-                  >
-                    {previewState.previewLyric}
-                  </motion.span>
-                )}
-              </AnimatePresence>
+              {/* 独立 z-0 毛玻璃背景层：与动态测宽及文案切换物理隔离，保持与底栏其它浮层一致的石英材质 */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-[inherit] z-0 overflow-hidden"
+                style={{
+                  background: "var(--quartz-popover-bg)",
+                  backdropFilter: "blur(24px) saturate(180%)",
+                  WebkitBackdropFilter: "blur(24px) saturate(180%)",
+                  transform: "translateZ(0)",
+                }}
+              />
+              <div className="relative z-10 flex items-center justify-center min-w-0 w-full">
+                <span
+                  style={{ color: "var(--ambient-accent, #D97706)" }}
+                  className="font-sans font-semibold tabular-nums shrink-0"
+                >
+                  {formatProgressTime(previewState.previewMs)}
+                </span>
+                <AnimatePresence mode="wait" initial={false}>
+                  {previewState.previewLyric && (
+                    <motion.span
+                      key={previewState.previewLyric}
+                      initial={{ opacity: 0, y: 3 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -3 }}
+                      transition={{ duration: 0.12 }}
+                      className="text-[rgba(15,23,42,0.84)] dark:text-[rgba(241,245,249,0.90)] font-medium ml-1.5 min-w-0 truncate"
+                    >
+                      {previewState.previewLyric}
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+              </div>
             </motion.div>
           </div>
         )}

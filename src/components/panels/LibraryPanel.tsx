@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useMotionValue } from "framer-motion";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import { usePlayerStore } from "../../stores/usePlayerStore";
@@ -26,9 +26,8 @@ import {
 interface LibraryPanelProps {
   isOpen?: boolean;
   headless?: boolean;
-  onClose: (collapseTarget?: "dock" | "cover") => void;
+  onClose: () => void;
   openedFromTooltip?: boolean;
-  getCollapseTarget?: () => "dock" | "cover";
   shouldRestoreHoverOnDockExit?: () => boolean;
   onRestoreTooltipInstant?: (id: "eq" | "library" | "settings", text: string) => void;
 }
@@ -40,7 +39,6 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
   headless = false,
   onClose,
   openedFromTooltip,
-  getCollapseTarget,
   shouldRestoreHoverOnDockExit,
   onRestoreTooltipInstant,
 }) => {
@@ -94,7 +92,6 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
 
   const normalListScrollRef = useRef<HTMLDivElement>(null);
   const pickerDrawerWidthMv = useMotionValue(0);
-  const [collapseTarget, setCollapseTarget] = useState<"dock" | "cover">("dock");
 
   const catCtx = useLibraryCategoryContext({
     activeCategory,
@@ -249,7 +246,6 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     togglePlay,
     handleToggleTrackSelection: batchSel.handleToggleTrackSelection,
     handleContextMenuTrack: menus.handleContextMenuTrack,
-    setCollapseTarget,
     onClose,
   });
 
@@ -438,9 +434,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           onClose={onClose}
           maxWidthClass="max-w-3xl"
           maxHeightPx={508}
-          collapseTarget={collapseTarget}
           openedFromTooltip={openedFromTooltip}
-          getCollapseTarget={getCollapseTarget}
           shouldRestoreHoverOnDockExit={shouldRestoreHoverOnDockExit}
           onRestoreTooltipInstant={onRestoreTooltipInstant}
         >

@@ -27,8 +27,7 @@ export interface UseLibraryRowActionsParams {
   togglePlay: () => void;
   handleToggleTrackSelection: (trackId: number, shiftKey?: boolean) => void;
   handleContextMenuTrack: (e: React.MouseEvent, track: Track) => void;
-  setCollapseTarget: (target: "dock" | "cover") => void;
-  onClose: (collapseTarget?: "dock" | "cover") => void;
+  onClose: () => void;
 }
 
 /**
@@ -52,7 +51,6 @@ export function useLibraryRowActions({
   togglePlay,
   handleToggleTrackSelection,
   handleContextMenuTrack,
-  setCollapseTarget,
   onClose,
 }: UseLibraryRowActionsParams) {
   const { t } = useTranslation();
@@ -137,11 +135,10 @@ export function useLibraryRowActions({
 
   const handleDoubleClickTrack = useCallback(
     (track: Track) => {
-      setCollapseTarget("cover");
       playFromCurrentView(track);
-      onClose("cover");
+      onClose();
     },
-    [setCollapseTarget, playFromCurrentView, onClose]
+    [playFromCurrentView, onClose]
   );
 
   const handleSingleClickPlay = useCallback(
@@ -190,8 +187,7 @@ export function useLibraryRowActions({
           if (!usePlayerStore.getState().isPlaying) {
             togglePlay();
           }
-          setCollapseTarget("cover");
-          onClose("cover");
+          onClose();
         } else {
           handleDoubleClickTrack(track);
         }

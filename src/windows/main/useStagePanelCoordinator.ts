@@ -67,22 +67,16 @@ export function useStagePanelCoordinator() {
     };
   }, [activePanel]);
 
-  const handleClosePanel = useCallback(
-    (collapseTarget: "dock" | "cover" = "dock") => {
-      if (activePanel) {
-        setSettingsLaunchIntent(null);
-        closingExitEndpointRef.current =
-          collapseTarget === "cover"
-            ? { type: "cover" }
-            : { type: "tooltip", id: activePanel };
-        closingPanelRef.current = activePanel;
-        cancelledPopoverHandoffRef.current = null;
-        setIsPanelExiting(true);
-        setActivePanel(null);
-      }
-    },
-    [activePanel]
-  );
+  const handleClosePanel = useCallback(() => {
+    if (activePanel) {
+      setSettingsLaunchIntent(null);
+      closingExitEndpointRef.current = { type: "tooltip", id: activePanel };
+      closingPanelRef.current = activePanel;
+      cancelledPopoverHandoffRef.current = null;
+      setIsPanelExiting(true);
+      setActivePanel(null);
+    }
+  }, [activePanel]);
 
   const shouldRestoreHoverOnDockExit = useCallback(() => {
     return pendingActionRef.current === null;

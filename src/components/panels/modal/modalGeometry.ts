@@ -3,8 +3,7 @@ import { TOOLTIP_HEIGHT, TOOLTIP_RADIUS } from "../../../utils/morphMotion";
 
 export type ModalMorphEndpoint =
   | { type: "tooltip"; id: "eq" | "library" | "settings" }
-  | { type: "popover"; id: "volume" | "more"; width: number; height: number; radius: number }
-  | { type: "cover" };
+  | { type: "popover"; id: "volume" | "more"; width: number; height: number; radius: number };
 
 export interface ModalMorphGeometry {
   tipWidth: number;
@@ -97,26 +96,6 @@ export function computeModalMorphGeometry(
     deltaY: 0,
     deltaBottomY: Math.round((tipHeight - targetHeight) * 0.5 * 100) / 100,
   };
-}
-
-export function computeCoverCollapseDelta(targetRect?: DOMRect | null): { x: number; y: number } {
-  try {
-    const coverEl = document.querySelector(".album-frame-mount");
-    if (coverEl && targetRect && targetRect.width > 0) {
-      const coverRect = coverEl.getBoundingClientRect();
-      const coverCenterX = coverRect.left + coverRect.width / 2;
-      const coverCenterY = coverRect.top + coverRect.height / 2;
-      const modalCenterX = targetRect.left + targetRect.width / 2;
-      const modalCenterY = targetRect.top + targetRect.height / 2;
-      return {
-        x: Math.round((coverCenterX - modalCenterX) * 10) / 10,
-        y: Math.round((coverCenterY - modalCenterY) * 10) / 10,
-      };
-    }
-  } catch {
-    // 降级保护
-  }
-  return { x: 0, y: 0 };
 }
 
 /**

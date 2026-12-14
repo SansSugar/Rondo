@@ -11,7 +11,6 @@ import {
 import {
   ModalMorphEndpoint,
   ModalMorphGeometry,
-  computeCoverCollapseDelta,
   computeModalMorphGeometry,
   notifyStageModalLayoutChange,
 } from "./modalGeometry";
@@ -20,10 +19,8 @@ export interface UseModalMorphAnimationParams {
   id: "eq" | "library" | "settings";
   isPresent: boolean;
   safeToRemove: (() => void) | null | undefined;
-  collapseTarget: "dock" | "cover";
   openedFromTooltip: boolean;
   openedFromPopover: { id: "volume" | "more"; width: number; height: number; radius: number } | null;
-  getCollapseTarget?: () => "dock" | "cover";
   getExitEndpoint?: () => ModalMorphEndpoint;
   shouldRestoreHoverOnDockExit?: () => boolean;
   onRestoreTooltipInstant?: (id: "eq" | "library" | "settings", text: string) => void;
@@ -34,16 +31,14 @@ export interface UseModalMorphAnimationParams {
 
 /**
  * 主舞台二级弹出面板形变动力学 Hook：
- * 管理展开、底边单调锚定、悬停胶囊还原、气泡双向接力与黑胶封面坍缩的全周期 MotionValue。
+ * 管理展开、底边单调锚定、悬停胶囊还原与气泡双向接力的全周期 MotionValue。
  */
 export function useModalMorphAnimation({
   id,
   isPresent,
   safeToRemove,
-  collapseTarget,
   openedFromTooltip,
   openedFromPopover,
-  getCollapseTarget,
   getExitEndpoint,
   shouldRestoreHoverOnDockExit,
   onRestoreTooltipInstant,
@@ -59,8 +54,6 @@ export function useModalMorphAnimation({
 
   const openedFromPopoverRef = useRef(openedFromPopover);
   openedFromPopoverRef.current = openedFromPopover;
-  const getCollapseTargetRef = useRef(getCollapseTarget);
-  getCollapseTargetRef.current = getCollapseTarget;
   const getExitEndpointRef = useRef(getExitEndpoint);
   getExitEndpointRef.current = getExitEndpoint;
   const shouldRestoreHoverRef = useRef(shouldRestoreHoverOnDockExit);
@@ -231,44 +224,9 @@ export function useModalMorphAnimation({
       applyLockedContentSize(Math.round(targetRect.width), Math.round(targetRect.height));
     }
 
-    const fallbackCollapseTarget = getCollapseTargetRef.current
-      ? getCollapseTargetRef.current()
-      : collapseTarget;
     const exitEndpoint: ModalMorphEndpoint = getExitEndpointRef.current
       ? getExitEndpointRef.current()
-      : fallbackCollapseTarget === "cover"
-      ? { type: "cover" }
       : { type: "tooltip", id: latestIdRef.current };
-
-    if (exitEndpoint.type === "cover") {
-      transformOriginMv.set("50% 50%");
-      tipTextOpacityMv.set(0);
-      const coverDelta = computeCoverCollapseDelta(targetRect);
-      const exitEase: [number, number, number, number] = [0.4, 0, 0.18, 1];
-
-      activeAnimsRef.current = [
-        animate(xMv, coverDelta.x, { duration: 0.24, ease: exitEase }),
-        animate(yMv, coverDelta.y, { duration: 0.24, ease: exitEase }),
-        animate(shellScaleMv, 0.12, { duration: 0.24, ease: exitEase }),
-        animate(radiusMv, 999, { duration: 0.22, ease: [0.4, 0, 0.2, 1] }),
-        animate(shellOpacityMv, 0, {
-          delay: 0.14,
-          duration: 0.1,
-          ease: [0.32, 0, 0.67, 1],
-          onComplete: () => {
-            if (!cancelled) {
-              safeToRemove?.();
-              notifyStageModalLayoutChange();
-            }
-          },
-        }),
-      ];
-
-      return () => {
-        cancelled = true;
-        stopActiveAnims();
-      };
-    }
 
     const startX = xMv.get();
     const startY = yMv.get();

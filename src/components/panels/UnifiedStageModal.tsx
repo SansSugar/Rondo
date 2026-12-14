@@ -26,17 +26,14 @@ export interface UnifiedStageModalProps {
   subtitle?: React.ReactNode;
   icon: React.ReactNode;
   headerRightExtra?: React.ReactNode;
-  onClose: (collapseTarget?: "dock" | "cover") => void;
+  onClose: () => void;
   children: React.ReactNode;
   maxWidthClass?: string;
   maxHeightPx?: number;
-  collapseTarget?: "dock" | "cover";
   /** 是否从对应按钮已显现的悬停文本胶囊直接扩展而来 */
   openedFromTooltip?: boolean;
   /** 若从底栏小型二级菜单（volume/more）气泡接力展开，传入其起始几何尺寸与圆角 */
   openedFromPopover?: { id: "volume" | "more"; width: number; height: number; radius: number } | null;
-  /** 同步获取当前实际退场目标（避免双击切歌批处理导致旧 prop 冻结） */
-  getCollapseTarget?: () => "dock" | "cover";
   /** 同步获取完整退场锚点（支持向小型二级菜单胶囊收缩交接） */
   getExitEndpoint?: () => ModalMorphEndpoint;
   /** 判定退场回按钮时是否允许恢复显示悬停胶囊（例如非面板切换时允许） */
@@ -73,7 +70,7 @@ const modalBodyVariants = {
 
 /**
  * 主舞台二级弹出面板外壳组件。
- * 以触发按钮的 27px 悬停胶囊或底栏气泡为基底固定底边展开；关闭时反向收缩回原锚点或向黑胶封面坍缩。
+ * 以触发按钮的 27px 悬停胶囊或底栏气泡为基底固定底边展开；关闭时反向收缩回原锚点或交接至目标气泡。
  * 内容层锁定终态像素宽高并由外框裁切，保证扩缩期间内部列表与 Canvas 不触发布局重排。
  */
 export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
@@ -86,10 +83,8 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
   children,
   maxWidthClass = "max-w-3xl",
   maxHeightPx = 508,
-  collapseTarget = "dock",
   openedFromTooltip = false,
   openedFromPopover = null,
-  getCollapseTarget,
   getExitEndpoint,
   shouldRestoreHoverOnDockExit,
   onRestoreTooltipInstant,
@@ -127,10 +122,8 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
     id,
     isPresent,
     safeToRemove,
-    collapseTarget,
     openedFromTooltip,
     openedFromPopover,
-    getCollapseTarget,
     getExitEndpoint,
     shouldRestoreHoverOnDockExit,
     onRestoreTooltipInstant,
@@ -155,7 +148,7 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
         if (isWindowJustFocused()) {
           return;
         }
-        onClose("dock");
+        onClose();
       }}
     >
       {/* 静态终态尺寸参照框：居中对齐保证扩缩由几何中心向四周发散且子面板不重排 */}
@@ -226,7 +219,7 @@ export const UnifiedStageModal: React.FC<UnifiedStageModalProps> = ({
                 icon={icon}
                 headerRightExtra={headerRightExtra}
                 switchDir={switchDir}
-                onClose={() => onClose("dock")}
+                onClose={onClose}
               />
 
               <ModalEnteredContext.Provider value={isEntered}>

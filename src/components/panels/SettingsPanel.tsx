@@ -23,7 +23,7 @@ interface SettingsPanelProps {
   isOpen?: boolean;
   headless?: boolean;
   launchIntent?: SettingsLaunchIntent | null;
-  onClose: (collapseTarget?: "dock" | "cover") => void;
+  onClose: () => void;
   openedFromTooltip?: boolean;
   shouldRestoreHoverOnDockExit?: () => boolean;
   onRestoreTooltipInstant?: (id: "eq" | "library" | "settings", text: string) => void;
