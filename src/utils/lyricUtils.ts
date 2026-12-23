@@ -43,3 +43,12 @@ export {
   resolveActiveLyricDisplay,
   resolveTaskbarLyricSegment,
 } from "./lyric/activeDisplay";
+
+export {
+  buildLyricModelKey,
+  getCachedLyricModelRoles,
+  requestLyricModelRoles,
+  subscribeLyricModelRoles,
+  warmupLyricMetadataModel,
+} from "./lyric/metadataModelClient";
+export { useLyricStructure } from "./lyric/useLyricStructure";

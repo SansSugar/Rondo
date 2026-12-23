@@ -12,7 +12,10 @@ import {
   LyricWindowState,
 } from "../../types/lyric";
 import { DEFAULT_AMBIENT_PALETTE } from "../../utils/colorPaletteCore";
-import { applyFeatheredMaskProgress } from "../../utils/lyricUtils";
+import {
+  applyFeatheredMaskProgress,
+  subscribeLyricModelRoles,
+} from "../../utils/lyricUtils";
 import {
   clearLyricMeasureCache,
   LYRIC_SERIF_FONT_FAMILY,
@@ -180,6 +183,13 @@ export function useLyricWindowSync(
   );
   const [overflowPx, setOverflowPx] = useState<number>(0);
   const [fontVersion, setFontVersion] = useState(0);
+  const [modelRolesVersion, setModelRolesVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeLyricModelRoles(() => {
+      setModelRolesVersion((v) => v + 1);
+    });
+  }, []);
 
   useEffect(() => {
     if (typeof document === "undefined" || !("fonts" in document)) return;
@@ -448,6 +458,7 @@ export function useLyricWindowSync(
     winState.effectiveVisible,
     effectiveTaskbarFontSize,
     fontVersion,
+    modelRolesVersion,
     taskbarMeasureFont,
   ]);
 

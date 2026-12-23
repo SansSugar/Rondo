@@ -13,8 +13,13 @@ import {
 import {
   analyzeLyricStructure,
   findLyricIndexAt,
+  LyricLineRole,
   LyricStructure,
 } from "./interlude";
+import {
+  getCachedLyricModelRoles,
+  requestLyricModelRoles,
+} from "./metadataModelClient";
 
 export interface ActiveLyricDisplay {
   mode: "empty" | "line";
@@ -100,10 +105,15 @@ export function resolveTaskbarLyricSegment(
   };
 }
 
-// 按 lyrics 数组引用缓存 LyricStructure，避免 60fps 帧循环重复扫描全曲演职员与语速回归
+// 按 lyrics 数组引用缓存 LyricStructure，并在模型结果就绪后自动失效旧正则缓存
 const structureCache = new WeakMap<
   LyricLine[],
-  { trackId: number | null; durationMs: number; structure: LyricStructure }
+  {
+    trackId: number | null;
+    durationMs: number;
+    modelRoles: LyricLineRole[] | null;
+    structure: LyricStructure;
+  }
 >();
 
 function getCachedStructure(
@@ -112,12 +122,26 @@ function getCachedStructure(
   durationMs: number
 ): LyricStructure {
   const trackId = currentTrack?.id ?? null;
+  const modelRoles = getCachedLyricModelRoles(lyrics, currentTrack, durationMs);
+  if (!modelRoles) {
+    requestLyricModelRoles(lyrics, currentTrack, durationMs);
+  }
   const hit = structureCache.get(lyrics);
-  if (hit && hit.trackId === trackId && hit.durationMs === durationMs) {
+  if (
+    hit &&
+    hit.trackId === trackId &&
+    hit.durationMs === durationMs &&
+    hit.modelRoles === modelRoles
+  ) {
     return hit.structure;
   }
-  const structure = analyzeLyricStructure(lyrics, currentTrack, durationMs);
-  structureCache.set(lyrics, { trackId, durationMs, structure });
+  const structure = analyzeLyricStructure(
+    lyrics,
+    currentTrack,
+    durationMs,
+    modelRoles
+  );
+  structureCache.set(lyrics, { trackId, durationMs, modelRoles, structure });
   return structure;
 }
 

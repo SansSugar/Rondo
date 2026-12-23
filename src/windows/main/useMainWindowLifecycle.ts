@@ -8,6 +8,7 @@ import { useEqStore } from "../../stores/useEqStore";
 import { AppConfig } from "../../types/settings";
 import { Track } from "../../types/library";
 import { AmbientPalette } from "../../utils/colorExtractor";
+import { warmupLyricMetadataModel } from "../../utils/lyricUtils";
 import {
   getMainWindowBootstrapPromise,
   PlaybackQueueIdsPayload,
@@ -179,6 +180,7 @@ export function useMainWindowLifecycle({
     const scheduleSecondaryHydration = () => {
       const runSecondary = () => {
         if (!active) return;
+        warmupLyricMetadataModel();
         void fetchPlaylists();
         void useLibraryStore.getState().fetchRecentTracks();
         void useSettingsStore.getState().refreshGlobalHotkeyStatus();

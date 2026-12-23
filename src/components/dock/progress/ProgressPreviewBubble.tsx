@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, animate, motion, useMotionValue } from "framer-motion";
 import { LyricLine, Track } from "../../../types/library";
-import { analyzeLyricStructure, findLyricIndexAt } from "../../../utils/lyricUtils";
+import { findLyricIndexAt, useLyricStructure } from "../../../utils/lyricUtils";
 
 export function formatProgressTime(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -33,10 +33,7 @@ export const ProgressPreviewBubble: React.FC<ProgressPreviewBubbleProps> = ({
   currentLyrics,
   grooveMetrics,
 }) => {
-  const lyricStructure = useMemo(
-    () => analyzeLyricStructure(currentLyrics, currentTrack, durationMs),
-    [currentLyrics, currentTrack, durationMs]
-  );
+  const lyricStructure = useLyricStructure(currentLyrics, currentTrack, durationMs);
 
   const previewState = useMemo(() => {
     if (!isExpanded || hoverRatio === null || durationMs <= 0) return null;

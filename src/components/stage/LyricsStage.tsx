@@ -5,12 +5,12 @@ import { PoetryQuote } from "../../utils/poetryQuotes";
 import { realtimeBus } from "../../stores/realtimeBus";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import {
-  analyzeLyricStructure,
   findLyricIndexAt,
   isInstrumentalMarkerLine,
   isJapaneseText,
   resolveInterludeStateFromStructure,
   InterludeStateInfo,
+  useLyricStructure,
 } from "../../utils/lyricUtils";
 import { InterludeCapsule } from "./InterludeCapsule";
 import { useTranslation } from "../../i18n";
@@ -116,10 +116,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
   const switchDirection = useLibraryStore((s) => s.switchDirection);
   const { t, locale } = useTranslation();
 
-  const lyricStructure = useMemo(
-    () => analyzeLyricStructure(lyrics, currentTrack, durationMs),
-    [lyrics, currentTrack, durationMs]
-  );
+  const lyricStructure = useLyricStructure(lyrics, currentTrack, durationMs);
 
   const [internalLyricIndex, setInternalLyricIndex] = useState<number>(() =>
     lyrics && lyrics.length > 0 ? findLyricIndexAt(lyrics, realtimeBus.positionMs) : -1

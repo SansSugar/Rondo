@@ -135,7 +135,8 @@ function pickQuantile(sortedAsc: number[], q: number): number {
 export function analyzeLyricStructure(
   lyrics: LyricLine[],
   currentTrack: Track | null,
-  durationMs: number
+  durationMs: number,
+  modelRolesOverride?: LyricLineRole[] | null
 ): LyricStructure {
   const n = lyrics ? lyrics.length : 0;
   if (n === 0) {
@@ -150,71 +151,80 @@ export function analyzeLyricStructure(
     };
   }
 
-  const roles: LyricLineRole[] = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const text = (lyrics[i].text || "").trim();
-    if (!text) {
-      roles[i] = "empty";
-    } else if (isInstrumentalMarkerLine(text)) {
-      roles[i] = "marker";
-    } else if (isMetadataLine(text, false)) {
-      roles[i] = "metadata";
-    } else {
-      roles[i] = "singing";
+  let roles: LyricLineRole[];
+  if (modelRolesOverride && modelRolesOverride.length === n) {
+    // 命中前端小模型结果时直接使用，仅强制保证实际空文本行归为 empty
+    roles = new Array(n);
+    for (let i = 0; i < n; i++) {
+      roles[i] = (lyrics[i].text || "").trim() ? modelRolesOverride[i] : "empty";
     }
-  }
+  } else {
+    roles = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const text = (lyrics[i].text || "").trim();
+      if (!text) {
+        roles[i] = "empty";
+      } else if (isInstrumentalMarkerLine(text)) {
+        roles[i] = "marker";
+      } else if (isMetadataLine(text, false)) {
+        roles[i] = "metadata";
+      } else {
+        roles[i] = "singing";
+      }
+    }
 
-  // 仅在连续前导块内放宽演职员与歌名识别，遇首句真正唱词即停，防止误伤正文
-  const trackTitle = normalizeTrackToken(currentTrack?.title || "");
-  const trackArtist = normalizeTrackToken(currentTrack?.artist || "");
-  for (let i = 0; i < n; i++) {
-    if (roles[i] !== "singing") continue;
-    const line = lyrics[i];
-    const text = (line.text || "").trim();
-    const lowerText = normalizeTrackToken(text);
+    // 仅在连续前导块内放宽演职员与歌名识别，遇首句真正唱词即停，防止误伤正文
+    const trackTitle = normalizeTrackToken(currentTrack?.title || "");
+    const trackArtist = normalizeTrackToken(currentTrack?.artist || "");
+    for (let i = 0; i < n; i++) {
+      if (roles[i] !== "singing") continue;
+      const line = lyrics[i];
+      const text = (line.text || "").trim();
+      const lowerText = normalizeTrackToken(text);
 
-    let isHeaderTrackInfo = false;
-    if (i < 8 && line.time_ms <= 25000) {
-      if (isLooseCreditLine(text)) {
-        isHeaderTrackInfo = true;
-      } else if (
-        trackTitle &&
-        trackArtist &&
-        lowerText.includes(trackTitle) &&
-        lowerText.includes(trackArtist)
-      ) {
-        isHeaderTrackInfo = true;
-      } else if (i < 3 && line.time_ms <= 10000) {
-        if ((trackTitle && lowerText === trackTitle) || (trackArtist && lowerText === trackArtist)) {
+      let isHeaderTrackInfo = false;
+      if (i < 8 && line.time_ms <= 25000) {
+        if (isLooseCreditLine(text)) {
+          isHeaderTrackInfo = true;
+        } else if (
+          trackTitle &&
+          trackArtist &&
+          lowerText.includes(trackTitle) &&
+          lowerText.includes(trackArtist)
+        ) {
+          isHeaderTrackInfo = true;
+        } else if (i < 3 && line.time_ms <= 10000) {
+          if ((trackTitle && lowerText === trackTitle) || (trackArtist && lowerText === trackArtist)) {
+            isHeaderTrackInfo = true;
+          }
+        }
+        if (
+          !isHeaderTrackInfo &&
+          isTrackHeaderDashLine(text, i, lyrics, trackTitle, trackArtist)
+        ) {
           isHeaderTrackInfo = true;
         }
       }
-      if (
-        !isHeaderTrackInfo &&
-        isTrackHeaderDashLine(text, i, lyrics, trackTitle, trackArtist)
-      ) {
-        isHeaderTrackInfo = true;
+
+      if (isHeaderTrackInfo) {
+        roles[i] = "metadata";
+      } else {
+        break;
       }
     }
 
-    if (isHeaderTrackInfo) {
-      roles[i] = "metadata";
-    } else {
-      break;
-    }
-  }
-
-  // 从末尾连续向前清理无冒号鸣谢/制作人行，避免尾奏被尾注文本截断
-  let tailChecked = 0;
-  for (let i = n - 1; i >= 0 && tailChecked < 6; i--) {
-    if (roles[i] === "empty" || roles[i] === "marker" || roles[i] === "metadata") {
-      continue;
-    }
-    tailChecked++;
-    if (isLooseCreditLine(lyrics[i].text || "")) {
-      roles[i] = "metadata";
-    } else {
-      break;
+    // 从末尾连续向前清理无冒号鸣谢/制作人行，避免尾奏被尾注文本截断
+    let tailChecked = 0;
+    for (let i = n - 1; i >= 0 && tailChecked < 6; i--) {
+      if (roles[i] === "empty" || roles[i] === "marker" || roles[i] === "metadata") {
+        continue;
+      }
+      tailChecked++;
+      if (isLooseCreditLine(lyrics[i].text || "")) {
+        roles[i] = "metadata";
+      } else {
+        break;
+      }
     }
   }
 
