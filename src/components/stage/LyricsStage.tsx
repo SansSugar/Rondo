@@ -6,7 +6,6 @@ import { realtimeBus } from "../../stores/realtimeBus";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import {
   findLyricIndexAt,
-  isInstrumentalMarkerLine,
   isJapaneseText,
   resolveInterludeStateFromStructure,
   InterludeStateInfo,
@@ -262,6 +261,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
   } = useLyricsStageLayout({
     stageContainerRef,
     lyrics,
+    roles: lyricStructure.roles,
     viewCenterIndex,
     isScrubbing,
     isScrubIndicatorActive,
@@ -293,7 +293,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
   const showCenterScrubReticle =
     isScrubIndicatorActive &&
     Boolean(centerLine) &&
-    !isInstrumentalMarkerLine(centerLine?.text || "");
+    lyricStructure.roles[viewCenterIndex] !== "marker";
 
   return (
     <div
@@ -397,7 +397,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
 
                     const line = lyrics[targetIdx];
                     const isFocus = offset === 0;
-                    const isMarker = isInstrumentalMarkerLine(line.text);
+                    const isMarker = lyricStructure.roles[targetIdx] === "marker";
                     const isJa = isJapaneseText(line.text);
 
                     const nextLineTime =
@@ -499,7 +499,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                             </span>
                           ) : (
                             (() => {
-                              const lineWrapped = getAuthoritativeWrap(line.text);
+                              const lineWrapped = getAuthoritativeWrap(line.text, targetIdx);
                               const isThisLineWrapped = lineWrapped.lines.length > 1;
                               const shouldMountKaraoke = isFocus && !isScrubIndicatorActive;
 

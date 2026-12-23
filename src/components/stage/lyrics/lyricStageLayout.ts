@@ -7,7 +7,7 @@ import {
   WrappedLyricResult,
   wrapLyricText,
 } from "../../../utils/lyricWrap";
-import { InterludeStateInfo, isInstrumentalMarkerLine } from "../../../utils/lyricUtils";
+import { InterludeStateInfo, LyricLineRole } from "../../../utils/lyricUtils";
 
 // 第 5 级为快滚离场缓冲槽，防止边缘行尚未淡出就被直接卸载闪消
 export const BASE_STEP = [58, 54, 46, 40, 34];
@@ -54,6 +54,7 @@ const EMPTY_WRAP: WrappedLyricResult = {
 export interface UseLyricsStageLayoutOptions {
   stageContainerRef: React.RefObject<HTMLDivElement | null>;
   lyrics: LyricLine[];
+  roles: LyricLineRole[];
   viewCenterIndex: number;
   isScrubbing: boolean;
   isScrubIndicatorActive: boolean;
@@ -69,6 +70,7 @@ export interface UseLyricsStageLayoutOptions {
 export function useLyricsStageLayout({
   stageContainerRef,
   lyrics,
+  roles,
   viewCenterIndex,
   isScrubbing,
   isScrubIndicatorActive,
@@ -127,8 +129,9 @@ export function useLyricsStageLayout({
   // 按焦点行 22px (scale 1.04) 统一折行并缓存，避免行切换为焦点时因字号变化产生重排跳变
   const getAuthoritativeWrap = useMemo(() => {
     const cache = new Map<string, WrappedLyricResult>();
-    return (text: string): WrappedLyricResult => {
-      if (!text || isInstrumentalMarkerLine(text)) {
+    return (text: string, lineIndex?: number): WrappedLyricResult => {
+      const isMarker = lineIndex !== undefined && roles[lineIndex] === "marker";
+      if (!text || isMarker) {
         return { lines: [text || ""], isWrapped: false, ratio: 1, width1: 0, width2: 0, maxLineWidth: 0 };
       }
       const cached = cache.get(text);
@@ -144,12 +147,12 @@ export function useLyricsStageLayout({
       cache.set(text, res);
       return res;
     };
-  }, [availableWidth, fontVersion]);
+  }, [availableWidth, fontVersion, roles]);
 
   const centerLine = lyrics && lyrics[viewCenterIndex] ? lyrics[viewCenterIndex] : null;
   const centerWrapped = useMemo(
-    () => (centerLine ? getAuthoritativeWrap(centerLine.text) : EMPTY_WRAP),
-    [centerLine, getAuthoritativeWrap]
+    () => (centerLine ? getAuthoritativeWrap(centerLine.text, viewCenterIndex) : EMPTY_WRAP),
+    [centerLine, viewCenterIndex, getAuthoritativeWrap]
   );
 
   const centerLineCount = Math.max(1, centerWrapped.lines.length);
@@ -177,8 +180,8 @@ export function useLyricsStageLayout({
 
   const prevLineObj = lyrics && viewCenterIndex > 0 ? lyrics[viewCenterIndex - 1] : null;
   const prevWrapped = useMemo(
-    () => (prevLineObj ? getAuthoritativeWrap(prevLineObj.text) : EMPTY_WRAP),
-    [prevLineObj, getAuthoritativeWrap]
+    () => (prevLineObj ? getAuthoritativeWrap(prevLineObj.text, viewCenterIndex - 1) : EMPTY_WRAP),
+    [prevLineObj, viewCenterIndex, getAuthoritativeWrap]
   );
   const prevLineCount = Math.max(1, prevWrapped.lines.length);
   const hPrevHalf = (prevLineCount * 26 + (prevLineObj?.translation ? 20 : 0)) / 2;
@@ -186,8 +189,8 @@ export function useLyricsStageLayout({
   const nextLineObj =
     lyrics && viewCenterIndex + 1 < lyrics.length ? lyrics[viewCenterIndex + 1] : null;
   const nextWrapped = useMemo(
-    () => (nextLineObj ? getAuthoritativeWrap(nextLineObj.text) : EMPTY_WRAP),
-    [nextLineObj, getAuthoritativeWrap]
+    () => (nextLineObj ? getAuthoritativeWrap(nextLineObj.text, viewCenterIndex + 1) : EMPTY_WRAP),
+    [nextLineObj, viewCenterIndex, getAuthoritativeWrap]
   );
   const nextLineCount = Math.max(1, nextWrapped.lines.length);
   const hNextHalf = (nextLineCount * 26 + (nextLineObj?.translation ? 20 : 0)) / 2;
@@ -216,7 +219,7 @@ export function useLyricsStageLayout({
       const idx = viewCenterIndex + off;
       if (idx < 0 || idx >= lyrics.length) return 0;
       const l = lyrics[idx];
-      const wrap = getAuthoritativeWrap(l.text);
+      const wrap = getAuthoritativeWrap(l.text, idx);
       const extraLines = Math.max(0, wrap.lines.length - 1);
       const hasTrans = Boolean(l.translation);
       const scale = SCALE_MAP[Math.abs(off)] || 0.55;
