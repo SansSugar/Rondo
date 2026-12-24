@@ -35,6 +35,7 @@ fn test_config_sanitize_invalid_values() {
     cfg.settings.audio_device_id = Some("   ".to_string());
     cfg.settings.buffer_latency_ms = 9999;
     cfg.settings.theme_mode = "sepia".to_string();
+    cfg.settings.spectrum_mode = "waveform".to_string();
     cfg.settings.lyric_preferred_mode = "unknown".to_string();
     cfg.settings.taskbar_lyric_font_size = 2;
     cfg.settings.desktop_lyric_font_size = 99;
@@ -54,6 +55,7 @@ fn test_config_sanitize_invalid_values() {
     assert_eq!(cfg.settings.audio_device_id, None);
     assert_eq!(cfg.settings.buffer_latency_ms, 500);
     assert_eq!(cfg.settings.theme_mode, "system");
+    assert_eq!(cfg.settings.spectrum_mode, "pillars");
     assert_eq!(cfg.settings.lyric_preferred_mode, "taskbar");
     assert_eq!(cfg.settings.taskbar_lyric_font_size, 14);
     assert_eq!(cfg.settings.desktop_lyric_font_size, 36);
@@ -171,6 +173,8 @@ fn test_legacy_volume_only_config_compat() {
     assert_eq!(cfg.settings.audio_backend, "WASAPI_Shared");
     assert_eq!(cfg.settings.buffer_latency_ms, 50);
     assert_eq!(cfg.settings.theme_mode, "system");
+    assert_eq!(cfg.settings.spectrum_mode, "pillars");
+    assert!(!cfg.settings.lyric_window_visible);
     assert_eq!(cfg.eq.active_preset, "Flat");
     assert_eq!(cfg.playback.play_mode, "repeat-all");
     assert_eq!(cfg.dock_button_order.len(), DEFAULT_DOCK_BUTTON_ORDER.len());
@@ -213,6 +217,8 @@ fn test_config_full_save_flush_and_reload() {
             cfg.settings.buffer_latency_ms = 120;
             cfg.settings.taskbar_lyric_font_size = 17;
             cfg.settings.desktop_lyric_font_size = 24;
+            cfg.settings.spectrum_mode = "ribbon".to_string();
+            cfg.settings.lyric_window_visible = true;
             cfg.settings.lyric_locked = true;
             cfg.eq.enabled = false;
             cfg.eq.replay_gain_enabled = true;
@@ -252,6 +258,8 @@ fn test_config_full_save_flush_and_reload() {
     assert_eq!(loaded.settings.buffer_latency_ms, 120);
     assert_eq!(loaded.settings.taskbar_lyric_font_size, 17);
     assert_eq!(loaded.settings.desktop_lyric_font_size, 24);
+    assert_eq!(loaded.settings.spectrum_mode, "ribbon");
+    assert!(loaded.settings.lyric_window_visible);
     assert!(loaded.settings.lyric_locked);
     assert!(!loaded.eq.enabled);
     assert!(loaded.eq.replay_gain_enabled);

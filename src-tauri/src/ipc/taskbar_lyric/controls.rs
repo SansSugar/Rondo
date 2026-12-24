@@ -98,6 +98,7 @@ impl LyricWindowManager {
                 }
             }
         }
+        self.persist_lyric_preferences();
         if let Some(next_state) = delayed_exit_state {
             self.emit_state_if_needed(app);
             self.request_ui_apply(app);
@@ -293,6 +294,8 @@ impl LyricWindowManager {
                 rt.state.fullscreen_hidden = false;
             }
             rt.state.always_on_top = settings.desktop_lyric_always_on_top;
+            rt.state.visible = settings.lyric_window_visible;
+            Self::recompute_visibility(&mut rt);
         }
         let next = self.sync_now(app)?;
         self.emit_state_if_needed(app);

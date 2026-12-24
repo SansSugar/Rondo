@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useCallback } from "react";
 import { usePlayerStore } from "../../stores/usePlayerStore";
+import { useSettingsStore } from "../../stores/useSettingsStore";
 import { realtimeBus } from "../../stores/realtimeBus";
 import { poolSpectrumRange, shapeOrderedSpectrum } from "../../utils/spectrumShaping";
 import { subscribeStageFrame } from "../../utils/framePacer";
+import type { SpectrumMode } from "../../types/settings";
 
-export type SpectrumMode = "pillars" | "ribbon";
+export type { SpectrumMode };
 
 const BAND_COUNT = 56;
 const HALF_BAND_COUNT = BAND_COUNT / 2;
@@ -188,7 +190,8 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  const [mode, setMode] = useState<SpectrumMode>("pillars");
+  const mode = useSettingsStore((s) => s.spectrumMode);
+  const setSpectrumMode = useSettingsStore((s) => s.setSpectrumMode);
 
   const smoothValsRef = useRef<Float32Array>(new Float32Array(BAND_COUNT));
   const peakValsRef = useRef<Float32Array>(new Float32Array(BAND_COUNT));
@@ -224,8 +227,9 @@ const SpectrumCanvasInner: React.FC<SpectrumCanvasProps> = ({
 
   const cycleMode = useCallback(() => {
     modeMorphRef.current = 0.18;
-    setMode((prev) => (prev === "pillars" ? "ribbon" : "pillars"));
-  }, []);
+    const cur = useSettingsStore.getState().spectrumMode;
+    setSpectrumMode(cur === "pillars" ? "ribbon" : "pillars");
+  }, [setSpectrumMode]);
 
   useEffect(() => {
     // 窗口最小化/隐藏时仅停止 rAF 循环并保留上一帧画布内容，避免恢复时瞬时黑屏

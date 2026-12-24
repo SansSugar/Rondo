@@ -12,6 +12,7 @@ import {
   HotkeyConfig,
   LyricMode,
   SettingsConfig,
+  SpectrumMode,
   ThemeMode,
 } from "../types/settings";
 
@@ -47,6 +48,8 @@ export const DEFAULT_SETTINGS: SettingsConfig = {
   gaussianBokehBackground: true,
   themeMode: "system",
   language: "system",
+  spectrumMode: "pillars",
+  lyricWindowVisible: false,
   lyricPreferredMode: "taskbar",
   taskbarLyricFontSize: 18,
   desktopLyricFontSize: 28,
@@ -68,7 +71,6 @@ export const DEFAULT_SETTINGS: SettingsConfig = {
 
 interface SettingsState extends SettingsConfig {
   taskbarAutoHide: boolean;
-  lyricWindowVisible: boolean;
   dockButtonOrder: string[];
   globalHotkeyStatuses: GlobalHotkeyEntryStatus[];
   audioDevices: AudioOutputDevice[];
@@ -85,6 +87,7 @@ interface SettingsState extends SettingsConfig {
   setGaussianBokehBackground: (enabled: boolean) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (language: string) => void;
+  setSpectrumMode: (mode: SpectrumMode) => void;
   setLyricPreferredMode: (mode: LyricMode) => void;
   setTaskbarLyricFontSize: (size: number) => void;
   setDesktopLyricFontSize: (size: number) => void;
@@ -127,6 +130,8 @@ function extractSettings(state: SettingsConfig): SettingsConfig {
     gaussianBokehBackground: state.gaussianBokehBackground,
     themeMode: state.themeMode,
     language: state.language,
+    spectrumMode: state.spectrumMode,
+    lyricWindowVisible: state.lyricWindowVisible,
     lyricPreferredMode: state.lyricPreferredMode,
     taskbarLyricFontSize: state.taskbarLyricFontSize,
     desktopLyricFontSize: state.desktopLyricFontSize,
@@ -172,6 +177,8 @@ function areSettingsEqual(a: SettingsConfig, b: SettingsConfig): boolean {
     a.gaussianBokehBackground === b.gaussianBokehBackground &&
     a.themeMode === b.themeMode &&
     a.language === b.language &&
+    a.spectrumMode === b.spectrumMode &&
+    a.lyricWindowVisible === b.lyricWindowVisible &&
     a.lyricPreferredMode === b.lyricPreferredMode &&
     a.taskbarLyricFontSize === b.taskbarLyricFontSize &&
     a.desktopLyricFontSize === b.desktopLyricFontSize &&
@@ -208,7 +215,6 @@ function isMainWindow(): boolean {
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   ...DEFAULT_SETTINGS,
   taskbarAutoHide: false,
-  lyricWindowVisible: false,
   dockButtonOrder: [...DEFAULT_DOCK_BUTTON_ORDER],
   globalHotkeyStatuses: [],
   audioDevices: [],
@@ -226,11 +232,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const language = rawLang && /^[A-Za-z0-9_-]{1,32}$/.test(rawLang)
       ? rawLang
       : DEFAULT_SETTINGS.language;
+    const rawSpectrumMode = cfg.settings?.spectrumMode;
+    const spectrumMode: SpectrumMode =
+      rawSpectrumMode === "ribbon" || rawSpectrumMode === "pillars"
+        ? rawSpectrumMode
+        : DEFAULT_SETTINGS.spectrumMode;
     const nextSettings: SettingsConfig = {
       ...DEFAULT_SETTINGS,
       ...cfg.settings,
       themeMode,
       language,
+      spectrumMode,
+      lyricWindowVisible: Boolean(cfg.settings?.lyricWindowVisible),
       audioDeviceId: cfg.settings?.audioDeviceId?.trim() || null,
       hotkeys: {
         ...DEFAULT_SETTINGS.hotkeys,
@@ -382,6 +395,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const normalized = language.trim() || "system";
     set({ language: normalized });
     scheduleSettingsPersist(extractSettings({ ...get(), language: normalized }), true);
+  },
+
+  setSpectrumMode: (spectrumMode) => {
+    set({ spectrumMode });
+    scheduleSettingsPersist(extractSettings({ ...get(), spectrumMode }), true);
   },
 
   setLyricPreferredMode: (lyricPreferredMode) => {

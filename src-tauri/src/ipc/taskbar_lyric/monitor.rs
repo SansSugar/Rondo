@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use super::state::*;
 #[cfg(target_os = "windows")]
@@ -25,6 +25,15 @@ impl LyricWindowManager {
                 let _com_guard = win32_impl::ComApartmentGuard::init();
                 #[cfg(target_os = "windows")]
                 let mut high_res_timer: Option<win32_impl::HighResTimerGuard> = None;
+
+                // 启动恢复为开启态时副窗尚未懒创建，在后台首拍触发 sync_now 异步拉起副窗以免阻塞主窗首屏
+                if mgr.inner.lock().state.visible
+                    && app.get_webview_window("desktop-lyric").is_none()
+                {
+                    if let Err(err) = mgr.sync_now(&app) {
+                        tracing::warn!("启动恢复歌词副窗失败: {err}");
+                    }
+                }
 
                 let mut slow_tick_counter: u32 = 0;
                 while !mgr.monitor_stop.load(Ordering::Acquire) {

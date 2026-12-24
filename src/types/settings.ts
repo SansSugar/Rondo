@@ -72,6 +72,8 @@ export type ResolvedTheme = "light" | "dark";
 
 export type LyricMode = "taskbar" | "desktop";
 
+export type SpectrumMode = "pillars" | "ribbon";
+
 export type PlayMode = "repeat-all" | "repeat-one" | "shuffle" | "sequential" | "single-stop";
 
 /** 音乐库数据层基准排序方式（点击表头 # 切换）。 */
@@ -112,6 +114,10 @@ export interface SettingsConfig {
   themeMode: ThemeMode;
   /** 界面语言配置：`"system"` 表示跟随操作系统，或对应 `src/locales/*.json` 的语言代码 */
   language: string;
+  /** 主舞台视觉频谱形态 */
+  spectrumMode: SpectrumMode;
+  /** 任务栏/桌面歌词窗口开关状态 */
+  lyricWindowVisible: boolean;
   lyricPreferredMode: LyricMode;
   /** 任务栏歌词字号（px） */
   taskbarLyricFontSize: number;

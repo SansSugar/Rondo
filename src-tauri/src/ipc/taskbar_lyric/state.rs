@@ -385,9 +385,10 @@ impl LyricWindowManager {
     }
 
     pub(super) fn persist_lyric_preferences(&self) {
-        let (preferred_mode, locked, auto_hide, always_on_top) = {
+        let (visible, preferred_mode, locked, auto_hide, always_on_top) = {
             let rt = self.inner.lock();
             (
+                rt.state.visible,
                 rt.state.preferred_mode.clone(),
                 rt.state.locked,
                 rt.state.auto_hide_fullscreen,
@@ -398,6 +399,10 @@ impl LyricWindowManager {
         if let Some(cfg_mgr) = cfg_opt {
             cfg_mgr.update_fast(|cfg| {
                 let mut changed = false;
+                if cfg.settings.lyric_window_visible != visible {
+                    cfg.settings.lyric_window_visible = visible;
+                    changed = true;
+                }
                 if cfg.settings.lyric_preferred_mode != preferred_mode {
                     cfg.settings.lyric_preferred_mode = preferred_mode.clone();
                     changed = true;
@@ -429,6 +434,7 @@ impl LyricWindowManager {
     /// 启动阶段从持久化配置注入初始歌词窗口偏好（须在 `bind_tray_handles` 与 `sync_now` 之前调用）。
     pub fn apply_initial_preferences(
         &self,
+        visible: bool,
         preferred_mode: &str,
         locked: bool,
         auto_hide_fullscreen: bool,
@@ -441,6 +447,7 @@ impl LyricWindowManager {
             "taskbar"
         };
         let mut rt = self.inner.lock();
+        rt.state.visible = visible;
         rt.state.preferred_mode = normalized_mode.to_string();
 
         if let Some([x, y]) = initial_desktop_pos {
@@ -483,6 +490,7 @@ impl LyricWindowManager {
         rt.state.locked = locked;
         rt.state.auto_hide_fullscreen = auto_hide_fullscreen;
         rt.state.always_on_top = always_on_top;
+        Self::recompute_visibility(&mut rt);
         rt.last_emitted_state = rt.state.clone();
     }
 

@@ -324,6 +324,7 @@ pub fn run() {
             lyric_mgr.bind_config_manager(config_mgr_for_lyric);
             lyric_mgr.bind_locale_state(locale_state.clone());
             lyric_mgr.apply_initial_preferences(
+                startup_cfg.settings.lyric_window_visible,
                 &startup_cfg.settings.lyric_preferred_mode,
                 startup_cfg.settings.lyric_locked,
                 startup_cfg.settings.lyric_auto_hide_on_fullscreen,

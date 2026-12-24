@@ -42,6 +42,10 @@ fn default_lyric_preferred_mode() -> String {
     "taskbar".to_string()
 }
 
+fn default_spectrum_mode() -> String {
+    "pillars".to_string()
+}
+
 fn default_theme_mode() -> String {
     "system".to_string()
 }
@@ -276,6 +280,10 @@ pub struct SettingsConfig {
     pub theme_mode: String,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_spectrum_mode")]
+    pub spectrum_mode: String,
+    #[serde(default)]
+    pub lyric_window_visible: bool,
     #[serde(default = "default_lyric_preferred_mode")]
     pub lyric_preferred_mode: String,
     #[serde(default = "default_taskbar_lyric_font_size")]
@@ -307,6 +315,8 @@ impl Default for SettingsConfig {
             gaussian_bokeh_background: true,
             theme_mode: default_theme_mode(),
             language: default_language(),
+            spectrum_mode: default_spectrum_mode(),
+            lyric_window_visible: false,
             lyric_preferred_mode: default_lyric_preferred_mode(),
             taskbar_lyric_font_size: default_taskbar_lyric_font_size(),
             desktop_lyric_font_size: default_desktop_lyric_font_size(),
@@ -347,6 +357,10 @@ impl SettingsConfig {
             self.language = trimmed_lang.to_string();
         } else {
             self.language = default_language();
+        }
+        match self.spectrum_mode.as_str() {
+            "pillars" | "ribbon" => {}
+            _ => self.spectrum_mode = default_spectrum_mode(),
         }
         match self.lyric_preferred_mode.as_str() {
             "taskbar" | "desktop" => {}

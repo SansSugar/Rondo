@@ -91,6 +91,7 @@ pub fn update_settings_config(
         let preserved_gapless = cfg.settings.gapless_playback;
         let preserved_ghk_enabled = cfg.settings.global_hotkeys_enabled;
         let preserved_ghk = cfg.settings.global_hotkeys.clone();
+        let preserved_lyric_visible = cfg.settings.lyric_window_visible;
         let preserved_lyric_mode = cfg.settings.lyric_preferred_mode.clone();
         let preserved_lyric_locked = cfg.settings.lyric_locked;
         let preserved_lyric_auto_hide = cfg.settings.lyric_auto_hide_on_fullscreen;
@@ -104,6 +105,7 @@ pub fn update_settings_config(
         cfg.settings.gapless_playback = preserved_gapless;
         cfg.settings.global_hotkeys_enabled = preserved_ghk_enabled;
         cfg.settings.global_hotkeys = preserved_ghk;
+        cfg.settings.lyric_window_visible = preserved_lyric_visible;
         cfg.settings.lyric_preferred_mode = preserved_lyric_mode;
         cfg.settings.lyric_locked = preserved_lyric_locked;
         cfg.settings.lyric_auto_hide_on_fullscreen = preserved_lyric_auto_hide;
