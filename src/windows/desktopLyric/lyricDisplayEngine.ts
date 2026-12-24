@@ -70,6 +70,11 @@ export function computeRenderDisplay(
     rawUntil = rawIdx + 1 < lyrics.length ? lyrics[rawIdx + 1].time_ms : Infinity;
   }
 
+  // 当句尾提前由人声模型收束时，需在越过 endMs 瞬间重新计算以切换到完成保持态
+  if (base.mode === "line" && !base.isCompletedHold && base.endMs < rawUntil && posMs < base.endMs) {
+    rawUntil = base.endMs;
+  }
+
   if (base.mode !== "line" || !base.currentLine) {
     return {
       base,

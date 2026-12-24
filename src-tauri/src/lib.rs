@@ -15,6 +15,7 @@ pub mod library;
 pub mod locale;
 pub mod single_instance;
 pub mod updater;
+pub mod vocal_vad;
 pub mod windows_integration;
 
 pub(crate) use app::startup::persist_and_flush_on_exit;
@@ -40,7 +41,7 @@ use ipc::{
     fetch_and_apply_online_cover, fetch_and_apply_online_lyric, get_app_config, get_audio_output_status,
     get_file_association_status, get_global_hotkey_status, get_library_playlists,
     get_library_tracks, get_monitored_folders, get_playback_queue_ids, get_player_snapshot,
-    get_playlist_tracks, get_recent_tracks, get_startup_bootstrap, get_track_lyrics, get_track_waveform,
+    get_playlist_tracks, get_recent_tracks, get_startup_bootstrap, get_track_lyrics, get_track_vocal_curve, get_track_waveform,
     list_audio_output_devices, open_windows_default_apps, pause_track, pick_folder, play_library_track,
     preload_next_library_track, probe_global_hotkey, reconfigure_audio_output, remove_monitored_folder, remove_recent_tracks,
     remove_track_from_playlist, remove_tracks_from_playlist, rename_library_playlist, reorder_playlist_tracks, reset_settings_config, resume_track,
@@ -280,6 +281,7 @@ pub fn run() {
                 prewarmed_media,
                 frontend_ready,
                 play_request_seq: Arc::new(AtomicU64::new(0)),
+                vocal_curve_seq: Arc::new(AtomicU64::new(0)),
                 app_paths: app_paths.clone(),
             };
 
@@ -388,6 +390,7 @@ pub fn run() {
             fetch_and_apply_online_cover,
             get_track_lyrics,
             get_track_waveform,
+            get_track_vocal_curve,
             adjust_track_lyric_offset,
             bind_track_lyric_dialog,
             bind_track_cover_dialog,

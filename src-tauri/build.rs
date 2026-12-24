@@ -13,6 +13,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../vendor/rondo_dsp_node.c");
     println!("cargo:rerun-if-changed=../vendor/rondo_device_enum.c");
     println!("cargo:rerun-if-changed=../vendor/rondo_waveform.c");
+    println!("cargo:rerun-if-changed=../vendor/rondo_vocal_decode.c");
     println!("cargo:rerun-if-changed=../vendor/miniaudio.h");
     println!("cargo:rerun-if-changed=../vendor/stb_vorbis.c");
 
@@ -22,6 +23,7 @@ fn main() {
         .file("../vendor/rondo_dsp_node.c")
         .file("../vendor/rondo_device_enum.c")
         .file("../vendor/rondo_waveform.c")
+        .file("../vendor/rondo_vocal_decode.c")
         .include("../vendor")
         .define("MA_NO_ENCODING", None)
         .define("MA_NO_GENERATION", None);
@@ -95,6 +97,7 @@ fn main() {
         "fetch_and_apply_online_cover",
         "get_track_lyrics",
         "get_track_waveform",
+        "get_track_vocal_curve",
         "adjust_track_lyric_offset",
         "bind_track_lyric_dialog",
         "bind_track_cover_dialog",

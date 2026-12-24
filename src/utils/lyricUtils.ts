@@ -2,16 +2,6 @@
  * 歌词解析、结构化间奏分析、卡拉 OK DOM 直写与双栖激活行聚合导出入口。
  */
 
-export {
-  isInstrumentalMarkerLine,
-  isIntroNonSingingLine,
-  isJapaneseText,
-  isLooseCreditLine,
-  isMetadataLine,
-  isTrackHeaderDashLine,
-  normalizeTrackToken,
-} from "./lyric/creditsAndRoles";
-
 export type { BackdropTone } from "./lyric/karaokeDom";
 export {
   KARAOKE_DARK_PLAYED_COLOR,
@@ -29,13 +19,14 @@ export type {
   InterludeStateInfo,
   LyricLineRole,
   LyricStructure,
+  VocalCurveData,
 } from "./lyric/interlude";
 export {
   analyzeLyricStructure,
-  estimateVocalDurationMs,
   findLyricIndexAt,
-  resolveInterludeState,
+  isJapaneseText,
   resolveInterludeStateFromStructure,
+  resolveLineVocalEndMs,
 } from "./lyric/interlude";
 
 export type { ActiveLyricDisplay, TaskbarLyricSegment } from "./lyric/activeDisplay";
@@ -51,4 +42,9 @@ export {
   subscribeLyricModelRoles,
   warmupLyricMetadataModel,
 } from "./lyric/metadataModelClient";
+export {
+  getCachedVocalCurve,
+  requestTrackVocalCurve,
+  subscribeVocalCurve,
+} from "./lyric/vocalCurveClient";
 export { useLyricStructure } from "./lyric/useLyricStructure";

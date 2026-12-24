@@ -52,6 +52,7 @@
     "allow-fetch-and-apply-online-cover",
     "allow-get-track-lyrics",
     "allow-get-track-waveform",
+    "allow-get-track-vocal-curve",
     "allow-adjust-track-lyric-offset",
     "allow-bind-track-lyric-dialog",
     "allow-bind-track-cover-dialog",

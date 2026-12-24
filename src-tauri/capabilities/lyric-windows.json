@@ -18,6 +18,7 @@
     "allow-start-realtime-stream",
     "allow-get-library-tracks",
     "allow-get-track-lyrics",
+    "allow-get-track-vocal-curve",
     "allow-extract-track-cover",
     "allow-sync-locale-texts"
   ]

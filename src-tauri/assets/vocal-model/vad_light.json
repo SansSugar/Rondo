@@ -1,0 +1,302 @@
+{
+  "name": "vad_light",
+  "arch": {
+    "in_dim": 80,
+    "conv_ch": 64,
+    "gru_hidden": 48,
+    "gru_layers": 2
+  },
+  "dsp": {
+    "sample_rate": 16000,
+    "n_fft": 1024,
+    "hop": 640,
+    "n_mels": 40,
+    "f_min": 60.0,
+    "f_max": 7600.0,
+    "label_frame_ms": 80,
+    "db_mid_offset": 50.0,
+    "db_mid_scale": 25.0,
+    "ms_diff_scale": 20.0,
+    "clip": 2.5
+  },
+  "tensors": [
+    {
+      "name": "conv1.weight",
+      "dtype": "i8",
+      "shape": [
+        64,
+        80,
+        3
+      ],
+      "offset": 0,
+      "length": 15360,
+      "scale": 0.007902120980690784
+    },
+    {
+      "name": "conv1.bias",
+      "dtype": "f32",
+      "shape": [
+        64
+      ],
+      "offset": 15360,
+      "length": 256,
+      "scale": 1.0
+    },
+    {
+      "name": "conv2.weight",
+      "dtype": "i8",
+      "shape": [
+        64,
+        64,
+        3
+      ],
+      "offset": 15616,
+      "length": 12288,
+      "scale": 0.006944263544608289
+    },
+    {
+      "name": "conv2.bias",
+      "dtype": "f32",
+      "shape": [
+        64
+      ],
+      "offset": 27904,
+      "length": 256,
+      "scale": 1.0
+    },
+    {
+      "name": "dw3.weight",
+      "dtype": "i8",
+      "shape": [
+        64,
+        1,
+        5
+      ],
+      "offset": 28160,
+      "length": 320,
+      "scale": 0.004693642845303994
+    },
+    {
+      "name": "dw3.bias",
+      "dtype": "f32",
+      "shape": [
+        64
+      ],
+      "offset": 28480,
+      "length": 256,
+      "scale": 1.0
+    },
+    {
+      "name": "pw3.weight",
+      "dtype": "i8",
+      "shape": [
+        64,
+        64,
+        1
+      ],
+      "offset": 28736,
+      "length": 4096,
+      "scale": 0.014056990465779943
+    },
+    {
+      "name": "pw3.bias",
+      "dtype": "f32",
+      "shape": [
+        64
+      ],
+      "offset": 32832,
+      "length": 256,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.weight_ih_l0",
+      "dtype": "i8",
+      "shape": [
+        144,
+        64
+      ],
+      "offset": 33088,
+      "length": 9216,
+      "scale": 0.004738351960820476
+    },
+    {
+      "name": "gru.weight_hh_l0",
+      "dtype": "i8",
+      "shape": [
+        144,
+        48
+      ],
+      "offset": 42304,
+      "length": 6912,
+      "scale": 0.005395518982504297
+    },
+    {
+      "name": "gru.bias_ih_l0",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 49216,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.bias_hh_l0",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 49792,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.weight_ih_l0_reverse",
+      "dtype": "i8",
+      "shape": [
+        144,
+        64
+      ],
+      "offset": 50368,
+      "length": 9216,
+      "scale": 0.005014037522744006
+    },
+    {
+      "name": "gru.weight_hh_l0_reverse",
+      "dtype": "i8",
+      "shape": [
+        144,
+        48
+      ],
+      "offset": 59584,
+      "length": 6912,
+      "scale": 0.00669009103549747
+    },
+    {
+      "name": "gru.bias_ih_l0_reverse",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 66496,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.bias_hh_l0_reverse",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 67072,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.weight_ih_l1",
+      "dtype": "i8",
+      "shape": [
+        144,
+        96
+      ],
+      "offset": 67648,
+      "length": 13824,
+      "scale": 0.005762047655000461
+    },
+    {
+      "name": "gru.weight_hh_l1",
+      "dtype": "i8",
+      "shape": [
+        144,
+        48
+      ],
+      "offset": 81472,
+      "length": 6912,
+      "scale": 0.005789166829717441
+    },
+    {
+      "name": "gru.bias_ih_l1",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 88384,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.bias_hh_l1",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 88960,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.weight_ih_l1_reverse",
+      "dtype": "i8",
+      "shape": [
+        144,
+        96
+      ],
+      "offset": 89536,
+      "length": 13824,
+      "scale": 0.006392781659374087
+    },
+    {
+      "name": "gru.weight_hh_l1_reverse",
+      "dtype": "i8",
+      "shape": [
+        144,
+        48
+      ],
+      "offset": 103360,
+      "length": 6912,
+      "scale": 0.004682898052095428
+    },
+    {
+      "name": "gru.bias_ih_l1_reverse",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 110272,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "gru.bias_hh_l1_reverse",
+      "dtype": "f32",
+      "shape": [
+        144
+      ],
+      "offset": 110848,
+      "length": 576,
+      "scale": 1.0
+    },
+    {
+      "name": "head.weight",
+      "dtype": "f32",
+      "shape": [
+        2,
+        96
+      ],
+      "offset": 111424,
+      "length": 768,
+      "scale": 1.0
+    },
+    {
+      "name": "head.bias",
+      "dtype": "f32",
+      "shape": [
+        2
+      ],
+      "offset": 112192,
+      "length": 8,
+      "scale": 1.0
+    }
+  ],
+  "bin_bytes": 112200
+}

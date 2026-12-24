@@ -15,6 +15,7 @@ import { DEFAULT_AMBIENT_PALETTE } from "../../utils/colorPaletteCore";
 import {
   applyFeatheredMaskProgress,
   subscribeLyricModelRoles,
+  subscribeVocalCurve,
 } from "../../utils/lyricUtils";
 import {
   clearLyricMeasureCache,
@@ -186,9 +187,16 @@ export function useLyricWindowSync(
   const [modelRolesVersion, setModelRolesVersion] = useState(0);
 
   useEffect(() => {
-    return subscribeLyricModelRoles(() => {
+    const unsubMeta = subscribeLyricModelRoles(() => {
       setModelRolesVersion((v) => v + 1);
     });
+    const unsubVocal = subscribeVocalCurve(() => {
+      setModelRolesVersion((v) => v + 1);
+    });
+    return () => {
+      unsubMeta();
+      unsubVocal();
+    };
   }, []);
 
   useEffect(() => {

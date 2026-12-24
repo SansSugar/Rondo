@@ -404,3 +404,59 @@ pub async fn get_track_waveform(
     .await
     .map_err(|e| format!("波形提取任务调度失败: {e}"))?
 }
+
+/// 获取曲目 80ms 分辨率人声活跃概率曲线（`0..=255`）。
+/// 优先读 SQLite 缓存；未命中时在后台低冲突串行解码并推理，快速切歌时自动跳过已被淘汰的旧请求。
+#[tauri::command]
+pub async fn get_track_vocal_curve(
+    app: tauri::AppHandle,
+    track_id: i64,
+    state: State<'_, AppAudioState>,
+) -> Result<Option<crate::vocal_vad::VocalCurveDto>, String> {
+    use std::sync::atomic::Ordering;
+
+    let db = state.db.clone();
+    let seq_counter = state.vocal_curve_seq.clone();
+    let my_seq = seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(Some((frame_ms, probs_u8))) = db.get_track_vocal_curve(track_id) {
+            return Ok(Some(crate::vocal_vad::VocalCurveDto {
+                track_id,
+                frame_ms,
+                probs_u8,
+            }));
+        }
+
+        // 若等待期间已切换至更新的曲目，直接放弃旧任务避免浪费 CPU
+        if seq_counter.load(Ordering::Relaxed) != my_seq {
+            return Ok(None);
+        }
+
+        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
+        let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
+        let file_path = track.file_path.clone();
+        let start_ms = track.cue_start_ms.unwrap_or(0);
+        let end_ms = track.cue_end_ms.unwrap_or(0);
+
+        if seq_counter.load(Ordering::Relaxed) != my_seq {
+            return Ok(None);
+        }
+
+        let probs_u8 = crate::vocal_vad::analyze_track_vocal_curve(&file_path, start_ms, end_ms)?;
+        let frame_ms = crate::vocal_vad::VOCAL_FRAME_MS;
+
+        if let Err(e) = db.save_track_vocal_curve(track_id, frame_ms, &probs_u8) {
+            tracing::warn!("缓存曲目 {} 人声曲线失败: {}", track_id, e);
+        }
+
+        let _ = app.emit("library://vocal-curve-ready", track_id);
+        Ok(Some(crate::vocal_vad::VocalCurveDto {
+            track_id,
+            frame_ms,
+            probs_u8,
+        }))
+    })
+    .await
+    .map_err(|e| format!("人声曲线分析任务调度失败: {e}"))?
+}

@@ -96,4 +96,12 @@ extern "C" {
         num_bins: c_uint,
         out_bins: *mut c_float,
     ) -> MaResult;
+    pub fn rondo_decode_stereo_16k(
+        file_path: *const c_char,
+        start_ms: c_uint,
+        end_ms: c_uint,
+        out_interleaved: *mut *mut c_float,
+        out_frames: *mut u64,
+    ) -> MaResult;
+    pub fn rondo_free_pcm_buffer(ptr: *mut c_float);
 }

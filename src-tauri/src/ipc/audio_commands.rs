@@ -28,6 +28,7 @@ pub struct AppAudioState {
     pub prewarmed_media: Arc<Mutex<Option<PrewarmedTrackMedia>>>,
     pub frontend_ready: Arc<AtomicBool>,
     pub play_request_seq: Arc<AtomicU64>,
+    pub vocal_curve_seq: Arc<AtomicU64>,
     pub app_paths: AppPaths,
 }
 

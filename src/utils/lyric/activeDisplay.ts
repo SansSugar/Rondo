@@ -15,11 +15,16 @@ import {
   findLyricIndexAt,
   LyricLineRole,
   LyricStructure,
+  VocalCurveData,
 } from "./interlude";
 import {
   getCachedLyricModelRoles,
   requestLyricModelRoles,
 } from "./metadataModelClient";
+import {
+  getCachedVocalCurve,
+  requestTrackVocalCurve,
+} from "./vocalCurveClient";
 
 export interface ActiveLyricDisplay {
   mode: "empty" | "line";
@@ -112,6 +117,7 @@ const structureCache = new WeakMap<
     trackId: number | null;
     durationMs: number;
     modelRoles: LyricLineRole[] | null;
+    vocalCurve: VocalCurveData | null;
     structure: LyricStructure;
   }
 >();
@@ -126,22 +132,27 @@ function getCachedStructure(
   if (!modelRoles) {
     requestLyricModelRoles(lyrics, currentTrack, durationMs);
   }
+  const vocalCurve = getCachedVocalCurve(trackId);
+  if (!vocalCurve && trackId) {
+    requestTrackVocalCurve(trackId);
+  }
   const hit = structureCache.get(lyrics);
   if (
     hit &&
     hit.trackId === trackId &&
     hit.durationMs === durationMs &&
-    hit.modelRoles === modelRoles
+    hit.modelRoles === modelRoles &&
+    hit.vocalCurve === vocalCurve
   ) {
     return hit.structure;
   }
   const structure = analyzeLyricStructure(
     lyrics,
-    currentTrack,
     durationMs,
-    modelRoles
+    modelRoles,
+    vocalCurve
   );
-  structureCache.set(lyrics, { trackId, durationMs, modelRoles, structure });
+  structureCache.set(lyrics, { trackId, durationMs, modelRoles, vocalCurve, structure });
   return structure;
 }
 
@@ -263,7 +274,12 @@ export function resolveActiveLyricDisplay(
   // 前奏/开场阶段：正常按时间轴展示元信息与唱词，仅在穿插空行或间奏标记行时保持前一条已完成文本
   if (inIntroPhase) {
     if (isDisplayableIntroRole(role)) {
-      return buildLineResult(curIdx, rawLineEnd);
+      const detectedEnd = structure.vocalEndMsByLine[curIdx];
+  if (detectedEnd > cur.time_ms && detectedEnd < rawLineEnd) {
+    return buildLineResult(curIdx, detectedEnd, positionMs >= detectedEnd);
+  }
+
+  return buildLineResult(curIdx, rawLineEnd);
     }
     const prevIdx = findPrevDisplayableBefore(structure, curIdx);
     if (prevIdx >= 0) {
@@ -308,6 +324,11 @@ export function resolveActiveLyricDisplay(
       startMs: cur.time_ms,
       endMs: rawLineEnd,
     };
+  }
+
+  const detectedEnd = structure.vocalEndMsByLine[curIdx];
+  if (detectedEnd > cur.time_ms && detectedEnd < rawLineEnd) {
+    return buildLineResult(curIdx, detectedEnd, positionMs >= detectedEnd);
   }
 
   return buildLineResult(curIdx, rawLineEnd);

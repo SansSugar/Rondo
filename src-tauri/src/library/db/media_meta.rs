@@ -42,6 +42,46 @@ impl LibraryDatabase {
         Ok(())
     }
 
+    /// 读取曲目缓存的人声活跃概率曲线 `(frame_ms, probs_u8)`；未命中或为空时返回 `Ok(None)`。
+    pub fn get_track_vocal_curve(&self, track_id: i64) -> SqlResult<Option<(u32, Vec<u8>)>> {
+        let conn = self.read_conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT frame_ms, probs_u8 FROM track_vocal_curves WHERE track_id = ?1",
+        )?;
+        let row_opt: Option<(i64, Vec<u8>)> = stmt
+            .query_row(params![track_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        match row_opt {
+            Some((frame_ms, probs)) if frame_ms > 0 && !probs.is_empty() => {
+                Ok(Some((frame_ms as u32, probs)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// 写入或覆盖曲目的人声活跃概率曲线缓存。
+    pub fn save_track_vocal_curve(
+        &self,
+        track_id: i64,
+        frame_ms: u32,
+        probs_u8: &[u8],
+    ) -> SqlResult<()> {
+        let now = current_timestamp() as i64;
+        let conn = self.conn.lock();
+        conn.execute(
+            r#"
+            INSERT INTO track_vocal_curves (track_id, frame_ms, probs_u8, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(track_id) DO UPDATE SET
+                frame_ms = excluded.frame_ms,
+                probs_u8 = excluded.probs_u8,
+                updated_at = excluded.updated_at
+            "#,
+            params![track_id, frame_ms as i64, probs_u8, now],
+        )?;
+        Ok(())
+    }
+
     /// 记录一次有效播放：使用严格单调递增毫秒时间戳覆盖更新同一 `track_id` 使其置顶去重，并裁剪保留最新 200 条记录。
     pub fn record_track_play(&self, track_id: i64) -> SqlResult<()> {
         let mut conn = self.conn.lock();

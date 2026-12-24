@@ -15,6 +15,7 @@ export interface KaraokeFocusTextProps {
   lines?: string[];
   lineTimeMs: number;
   nextLineTimeMs: number;
+  vocalEndMs?: number;
   accentColor: string;
   isDark?: boolean;
   isScrubbing: boolean;
@@ -29,6 +30,7 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
   lines,
   lineTimeMs,
   nextLineTimeMs,
+  vocalEndMs,
   accentColor,
   isDark = false,
   isScrubbing,
@@ -65,7 +67,11 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
       return;
     }
 
-    const lineSpan = Math.max(600, nextLineTimeMs - lineTimeMs);
+    const effectiveEndMs =
+      typeof vocalEndMs === "number" && vocalEndMs > lineTimeMs
+        ? Math.min(nextLineTimeMs, vocalEndMs)
+        : nextLineTimeMs;
+    const lineSpan = Math.max(600, effectiveEndMs - lineTimeMs);
 
     const weights = hasMultipleLines ? lines!.map((l) => estimateLyricTimingWeight(l)) : [1];
     const totalWeight = Math.max(0.5, weights.reduce((acc, w) => acc + w, 0));
@@ -153,6 +159,7 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
   }, [
     lineTimeMs,
     nextLineTimeMs,
+    vocalEndMs,
     accentColor,
     isDark,
     playedColor,

@@ -93,6 +93,22 @@ fn migrate_to_v3(tx: &Transaction<'_>) -> SqlResult<()> {
     Ok(())
 }
 
+/// 迁移至 v4：新增人声活跃概率曲线缓存表（80ms 一帧，单曲约 3 KB BLOB）。
+fn migrate_to_v4(tx: &Transaction<'_>) -> SqlResult<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS track_vocal_curves (
+            track_id INTEGER PRIMARY KEY,
+            frame_ms INTEGER NOT NULL,
+            probs_u8 BLOB NOT NULL,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY(track_id) REFERENCES tracks(id) ON DELETE CASCADE
+        );
+        "#,
+    )?;
+    Ok(())
+}
+
 impl LibraryDatabase {
     /// 打开或初始化 SQLite 数据库（启用 WAL、内存映射与 `user_version` 版本化一次性迁移），并建立 1 写 1 读分离通道。
     pub fn new<P: AsRef<Path>>(db_path: P) -> SqlResult<Self> {
@@ -233,6 +249,10 @@ impl LibraryDatabase {
 
             if current_ver < 3 {
                 migrate_to_v3(&tx)?;
+            }
+
+            if current_ver < 4 {
+                migrate_to_v4(&tx)?;
             }
 
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
