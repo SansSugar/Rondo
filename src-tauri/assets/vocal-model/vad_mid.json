@@ -1,12 +1,14 @@
 {
   "name": "vad_mid",
-  "version": 2,
+  "version": 3,
   "arch": {
     "in_dim": 80,
+    "n_mels": 40,
+    "c2d_1": 20,
+    "c2d_2": 32,
     "conv_ch": 80,
     "gru_hidden": 64,
     "gru_layers": 2,
-    "conv2_stride": 1,
     "dw3_dilation": 2,
     "out_dim": 3
   },
@@ -25,46 +27,93 @@
   },
   "tensors": [
     {
-      "name": "conv1.weight",
+      "name": "conv2d_1.weight",
       "dtype": "i8",
       "shape": [
-        80,
-        80,
+        20,
+        2,
+        3,
         3
       ],
       "offset": 0,
-      "length": 19200,
-      "scale": 0.01015646251167838
+      "length": 360,
+      "scale": 0.025356812739935446
     },
     {
-      "name": "conv1.bias",
+      "name": "conv2d_1.bias",
       "dtype": "f32",
       "shape": [
-        80
+        20
       ],
-      "offset": 19200,
-      "length": 320,
+      "offset": 360,
+      "length": 80,
       "scale": 1.0
     },
     {
-      "name": "conv2.weight",
+      "name": "conv2d_2.weight",
+      "dtype": "i8",
+      "shape": [
+        32,
+        20,
+        3,
+        3
+      ],
+      "offset": 440,
+      "length": 5760,
+      "scale": 0.006579935081361786
+    },
+    {
+      "name": "conv2d_2.bias",
+      "dtype": "f32",
+      "shape": [
+        32
+      ],
+      "offset": 6200,
+      "length": 128,
+      "scale": 1.0
+    },
+    {
+      "name": "conv2d_3.weight",
+      "dtype": "i8",
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "offset": 6328,
+      "length": 9216,
+      "scale": 0.003572499892843051
+    },
+    {
+      "name": "conv2d_3.bias",
+      "dtype": "f32",
+      "shape": [
+        32
+      ],
+      "offset": 15544,
+      "length": 128,
+      "scale": 1.0
+    },
+    {
+      "name": "proj.weight",
       "dtype": "i8",
       "shape": [
         80,
-        80,
-        3
+        160,
+        1
       ],
-      "offset": 19520,
-      "length": 19200,
-      "scale": 0.006904276337210588
+      "offset": 15672,
+      "length": 12800,
+      "scale": 0.004137659166741559
     },
     {
-      "name": "conv2.bias",
+      "name": "proj.bias",
       "dtype": "f32",
       "shape": [
         80
       ],
-      "offset": 38720,
+      "offset": 28472,
       "length": 320,
       "scale": 1.0
     },
@@ -76,9 +125,9 @@
         1,
         5
       ],
-      "offset": 39040,
+      "offset": 28792,
       "length": 400,
-      "scale": 0.005176459710429034
+      "scale": 0.006620633789873499
     },
     {
       "name": "dw3.bias",
@@ -86,7 +135,7 @@
       "shape": [
         80
       ],
-      "offset": 39440,
+      "offset": 29192,
       "length": 320,
       "scale": 1.0
     },
@@ -98,9 +147,9 @@
         80,
         1
       ],
-      "offset": 39760,
+      "offset": 29512,
       "length": 6400,
-      "scale": 0.017504235890906626
+      "scale": 0.009181911551107572
     },
     {
       "name": "pw3.bias",
@@ -108,7 +157,7 @@
       "shape": [
         80
       ],
-      "offset": 46160,
+      "offset": 35912,
       "length": 320,
       "scale": 1.0
     },
@@ -119,9 +168,9 @@
         192,
         80
       ],
-      "offset": 46480,
+      "offset": 36232,
       "length": 15360,
-      "scale": 0.005431071979793038
+      "scale": 0.004150734642359216
     },
     {
       "name": "gru.weight_hh_l0",
@@ -130,9 +179,9 @@
         192,
         64
       ],
-      "offset": 61840,
+      "offset": 51592,
       "length": 12288,
-      "scale": 0.0048301975558123255
+      "scale": 0.006327815412536381
     },
     {
       "name": "gru.bias_ih_l0",
@@ -140,7 +189,7 @@
       "shape": [
         192
       ],
-      "offset": 74128,
+      "offset": 63880,
       "length": 768,
       "scale": 1.0
     },
@@ -150,7 +199,7 @@
       "shape": [
         192
       ],
-      "offset": 74896,
+      "offset": 64648,
       "length": 768,
       "scale": 1.0
     },
@@ -161,9 +210,9 @@
         192,
         80
       ],
-      "offset": 75664,
+      "offset": 65416,
       "length": 15360,
-      "scale": 0.00486975345085925
+      "scale": 0.003906733877076877
     },
     {
       "name": "gru.weight_hh_l0_reverse",
@@ -172,9 +221,9 @@
         192,
         64
       ],
-      "offset": 91024,
+      "offset": 80776,
       "length": 12288,
-      "scale": 0.004878235144877997
+      "scale": 0.0062500552868279885
     },
     {
       "name": "gru.bias_ih_l0_reverse",
@@ -182,7 +231,7 @@
       "shape": [
         192
       ],
-      "offset": 103312,
+      "offset": 93064,
       "length": 768,
       "scale": 1.0
     },
@@ -192,7 +241,7 @@
       "shape": [
         192
       ],
-      "offset": 104080,
+      "offset": 93832,
       "length": 768,
       "scale": 1.0
     },
@@ -203,9 +252,9 @@
         192,
         128
       ],
-      "offset": 104848,
+      "offset": 94600,
       "length": 24576,
-      "scale": 0.004855591011798288
+      "scale": 0.005319928090403399
     },
     {
       "name": "gru.weight_hh_l1",
@@ -214,9 +263,9 @@
         192,
         64
       ],
-      "offset": 129424,
+      "offset": 119176,
       "length": 12288,
-      "scale": 0.004758560751366803
+      "scale": 0.006463520170196774
     },
     {
       "name": "gru.bias_ih_l1",
@@ -224,7 +273,7 @@
       "shape": [
         192
       ],
-      "offset": 141712,
+      "offset": 131464,
       "length": 768,
       "scale": 1.0
     },
@@ -234,7 +283,7 @@
       "shape": [
         192
       ],
-      "offset": 142480,
+      "offset": 132232,
       "length": 768,
       "scale": 1.0
     },
@@ -245,9 +294,9 @@
         192,
         128
       ],
-      "offset": 143248,
+      "offset": 133000,
       "length": 24576,
-      "scale": 0.004866055146915706
+      "scale": 0.007025950067625271
     },
     {
       "name": "gru.weight_hh_l1_reverse",
@@ -256,9 +305,9 @@
         192,
         64
       ],
-      "offset": 167824,
+      "offset": 157576,
       "length": 12288,
-      "scale": 0.007299960128904328
+      "scale": 0.00648435551350511
     },
     {
       "name": "gru.bias_ih_l1_reverse",
@@ -266,7 +315,7 @@
       "shape": [
         192
       ],
-      "offset": 180112,
+      "offset": 169864,
       "length": 768,
       "scale": 1.0
     },
@@ -276,7 +325,7 @@
       "shape": [
         192
       ],
-      "offset": 180880,
+      "offset": 170632,
       "length": 768,
       "scale": 1.0
     },
@@ -287,9 +336,9 @@
         3,
         128
       ],
-      "offset": 181648,
+      "offset": 171400,
       "length": 384,
-      "scale": 0.002413093574403778
+      "scale": 0.002752348897963997
     },
     {
       "name": "head.bias",
@@ -297,10 +346,10 @@
       "shape": [
         3
       ],
-      "offset": 182032,
+      "offset": 171784,
       "length": 12,
       "scale": 1.0
     }
   ],
-  "bin_bytes": 182044
+  "bin_bytes": 171796
 }

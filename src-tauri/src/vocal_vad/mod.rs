@@ -30,7 +30,7 @@ pub struct VocalCurveDto {
     pub flux_u8: Vec<u8>,
 }
 
-/// 静态嵌入的 40ms 双模型集成引擎（`0.4 * vad_light + 0.6 * vad_mid`，总计 287 KB INT8）。
+/// 静态嵌入的 40ms 2D-CRNN 双模型集成引擎（`0.4 * vad_light + 0.6 * vad_mid`，总计 266 KB INT8）。
 pub struct VocalVadEngine {
     light: VocalCrnnModel,
     mid: VocalCrnnModel,

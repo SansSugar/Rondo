@@ -13,7 +13,7 @@ use rusqlite::Connection;
 
 use crate::library::models::Track;
 
-pub(super) const SCHEMA_VERSION: i32 = 5;
+pub(super) const SCHEMA_VERSION: i32 = 6;
 
 /// 便携化 SQLite3 曲库访问层（对应 `./data/library.db`），采用 WAL 单写单读读写分离（1 写连接 + 1 只读连接，内存库复用同一连接）。
 pub struct LibraryDatabase {

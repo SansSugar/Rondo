@@ -116,6 +116,12 @@ fn migrate_to_v5(tx: &Transaction<'_>) -> SqlResult<()> {
     Ok(())
 }
 
+/// 迁移至 v6：人声模型升级至 v3 2D-CRNN，清空旧版 v2 曲线缓存以触发重新分析。
+fn migrate_to_v6(tx: &Transaction<'_>) -> SqlResult<()> {
+    tx.execute("DELETE FROM track_vocal_curves", [])?;
+    Ok(())
+}
+
 impl LibraryDatabase {
     /// 打开或初始化 SQLite 数据库（启用 WAL、内存映射与 `user_version` 版本化一次性迁移），并建立 1 写 1 读分离通道。
     pub fn new<P: AsRef<Path>>(db_path: P) -> SqlResult<Self> {
@@ -264,6 +270,10 @@ impl LibraryDatabase {
 
             if current_ver < 5 {
                 migrate_to_v5(&tx)?;
+            }
+
+            if current_ver < 6 {
+                migrate_to_v6(&tx)?;
             }
 
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
