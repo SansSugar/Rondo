@@ -4,10 +4,13 @@ import { subscribeStageFrame } from "../../../utils/framePacer";
 import { estimateLyricTimingWeight } from "../../../utils/lyricWrap";
 import {
   applyLineKaraokeStyle,
+  buildLineSweepMap,
+  evaluateLineSweep,
   KARAOKE_DARK_PLAYED_COLOR,
   KARAOKE_DARK_UNPLAYED_COLOR,
   KARAOKE_PLAYED_COLOR,
   KARAOKE_UNPLAYED_COLOR,
+  type VocalCurveData,
 } from "../../../utils/lyricUtils";
 
 export interface KaraokeFocusTextProps {
@@ -16,6 +19,7 @@ export interface KaraokeFocusTextProps {
   lineTimeMs: number;
   nextLineTimeMs: number;
   vocalEndMs?: number;
+  vocalCurve?: VocalCurveData | null;
   accentColor: string;
   isDark?: boolean;
   isScrubbing: boolean;
@@ -31,6 +35,7 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
   lineTimeMs,
   nextLineTimeMs,
   vocalEndMs,
+  vocalCurve,
   accentColor,
   isDark = false,
   isScrubbing,
@@ -40,6 +45,8 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
 }) => {
   const singleRef = useRef<HTMLSpanElement>(null);
   const lineRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  // 跨 effect 记住当前句屏幕已绘制进度：同句内若因模型曲线异步到达导致目标前跳，平滑追赶而非一帧瞬移
+  const renderedRef = useRef<{ lineKey: string; prog: number }>({ lineKey: "", prog: 0 });
 
   const hasMultipleLines = Boolean(lines && lines.length > 1);
   const lineCount = hasMultipleLines ? lines!.length : 1;
@@ -71,7 +78,8 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
       typeof vocalEndMs === "number" && vocalEndMs > lineTimeMs
         ? Math.min(nextLineTimeMs, vocalEndMs)
         : nextLineTimeMs;
-    const lineSpan = Math.max(600, effectiveEndMs - lineTimeMs);
+    const sweepEndMs = Math.max(lineTimeMs + 600, effectiveEndMs);
+    const sweepMap = buildLineSweepMap(text, lineTimeMs, sweepEndMs, vocalCurve);
 
     const weights = hasMultipleLines ? lines!.map((l) => estimateLyricTimingWeight(l)) : [1];
     const totalWeight = Math.max(0.5, weights.reduce((acc, w) => acc + w, 0));
@@ -83,34 +91,73 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
       acc += span;
     }
 
+    const lineKey = `${lineTimeMs}:${text}`;
+    const isSameLineUpgrade = renderedRef.current.lineKey === lineKey;
+
     let lastWrittenPos = -1;
     let lastDrawAt = 0;
+    let lastCatchupAt = performance.now();
+    let displayedProg = isSameLineUpgrade
+      ? renderedRef.current.prog
+      : evaluateLineSweep(sweepMap, realtimeBus.positionMs, lineTimeMs, sweepEndMs);
+    let catchingUp = false;
     const KARAOKE_MIN_INTERVAL_MS = 32; // ~30Hz 同相位扫掠，视觉平滑且将 DOM Paint/Raster 减半
 
-    const updateProgress = (posMs: number) => {
-      if (posMs === lastWrittenPos) return;
-      lastWrittenPos = posMs;
-      const elapsed = posMs - lineTimeMs;
-      const totalProgress = Math.min(Math.max(elapsed / lineSpan, 0), 1);
-
+    const renderProgress = (prog01: number) => {
+      renderedRef.current = { lineKey, prog: prog01 };
       if (!hasMultipleLines) {
-        applyLineKaraokeStyle(singleRef.current, totalProgress * 100, accentColor, isDark);
+        applyLineKaraokeStyle(singleRef.current, prog01 * 100, accentColor, isDark);
       } else {
         for (let i = 0; i < lines!.length; i++) {
           const { start, span } = intervals[i];
           const prog =
-            totalProgress <= start
+            prog01 <= start
               ? 0
-              : totalProgress >= start + span
+              : prog01 >= start + span
               ? 100
-              : ((totalProgress - start) / span) * 100;
+              : ((prog01 - start) / span) * 100;
           applyLineKaraokeStyle(lineRefs.current[i] ?? null, prog, accentColor, isDark);
         }
       }
     };
 
-    // 同步首帧样式，消除切行瞬间或唤醒瞬间残留旧渐变
-    updateProgress(realtimeBus.positionMs);
+    const updateProgress = (posMs: number, now: number = performance.now(), allowCatchup: boolean = false) => {
+      const targetProgress = evaluateLineSweep(sweepMap, posMs, lineTimeMs, sweepEndMs);
+      if (!allowCatchup && posMs === lastWrittenPos && !catchingUp) return;
+
+      const dt = Math.max(16, Math.min(120, now - lastCatchupAt));
+      lastCatchupAt = now;
+
+      // 同句内因模型曲线刚就绪导致的向前跳变：用 ~220ms 指数阻尼平滑追赶；向后跳（手动 Seek）或微小偏差直接对齐
+      if (allowCatchup && targetProgress - displayedProg > 0.03) {
+        catchingUp = true;
+      }
+      if (catchingUp) {
+        if (targetProgress <= displayedProg || targetProgress - displayedProg <= 0.008) {
+          displayedProg = targetProgress;
+          catchingUp = false;
+        } else {
+          const alpha = 1 - Math.exp(-dt / 75);
+          displayedProg = Math.min(targetProgress, displayedProg + (targetProgress - displayedProg) * alpha);
+        }
+      } else {
+        displayedProg = targetProgress;
+      }
+
+      lastWrittenPos = posMs;
+      renderProgress(displayedProg);
+    };
+
+    // 同步首帧样式：若是同一句升级曲线且正在播放，启动平滑追赶；否则立即对齐
+    const initTarget = evaluateLineSweep(sweepMap, realtimeBus.positionMs, lineTimeMs, sweepEndMs);
+    if (isSameLineUpgrade && realtimeBus.isPlaying && initTarget - displayedProg > 0.03) {
+      catchingUp = true;
+      renderProgress(displayedProg);
+    } else {
+      displayedProg = initTarget;
+      lastWrittenPos = realtimeBus.positionMs;
+      renderProgress(displayedProg);
+    }
 
     if (suspended) {
       return;
@@ -123,12 +170,12 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
     };
 
     const tickKaraoke = (now: number) => {
-      if (now - lastDrawAt >= KARAOKE_MIN_INTERVAL_MS) {
+      if (catchingUp || now - lastDrawAt >= KARAOKE_MIN_INTERVAL_MS) {
         lastDrawAt = now;
-        updateProgress(realtimeBus.positionMs);
+        updateProgress(realtimeBus.positionMs, now, false);
       }
-      if (!realtimeBus.isPlaying) {
-        updateProgress(realtimeBus.positionMs);
+      if (!realtimeBus.isPlaying && !catchingUp) {
+        updateProgress(realtimeBus.positionMs, now, false);
         stopFrame();
       }
     };
@@ -139,7 +186,7 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
       }
     };
 
-    if (realtimeBus.isPlaying) {
+    if (realtimeBus.isPlaying || catchingUp) {
       ensureFrame();
     }
 
@@ -148,7 +195,8 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
         ensureFrame();
       } else {
         // 暂停态下拖动 Seek 需立即同步静态染色
-        updateProgress(state.positionMs);
+        catchingUp = false;
+        updateProgress(state.positionMs, performance.now(), false);
       }
     });
 
@@ -157,9 +205,11 @@ export const KaraokeFocusText: React.FC<KaraokeFocusTextProps> = ({
       stopFrame();
     };
   }, [
+    text,
     lineTimeMs,
     nextLineTimeMs,
     vocalEndMs,
+    vocalCurve,
     accentColor,
     isDark,
     playedColor,

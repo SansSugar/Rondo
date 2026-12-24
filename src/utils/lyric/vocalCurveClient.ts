@@ -1,5 +1,5 @@
 /**
- * 曲目 80ms 人声活跃概率曲线前端调度客户端（LRU 缓存、跨窗口事件同步与失败静默降级）。
+ * 曲目 40ms 人声活跃度与音节通量双通道曲线前端调度客户端（LRU 缓存、跨窗口事件同步与失败静默降级）。
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -10,6 +10,7 @@ interface BackendVocalCurveDto {
   track_id: number;
   frame_ms: number;
   probs_u8: number[];
+  flux_u8?: number[];
 }
 
 const MAX_CACHE_SIZE = 64;
@@ -65,6 +66,10 @@ function fetchCurveNow(trackId: number): void {
       touchCache(dto.track_id, {
         frameMs: dto.frame_ms,
         probsU8: Uint8Array.from(dto.probs_u8),
+        fluxU8:
+          dto.flux_u8 && dto.flux_u8.length === dto.probs_u8.length
+            ? Uint8Array.from(dto.flux_u8)
+            : undefined,
       });
       notifyListeners();
     })
@@ -84,10 +89,23 @@ export function getCachedVocalCurve(trackId: number | null | undefined): VocalCu
   return hit;
 }
 
-export function requestTrackVocalCurve(trackId: number | null | undefined): void {
+export function requestTrackVocalCurve(
+  trackId: number | null | undefined,
+  immediate: boolean = false
+): void {
   if (!trackId || trackId <= 0) return;
   ensureEventBridge();
   if (cache.has(trackId) || inFlight.has(trackId)) return;
+
+  if (immediate) {
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+      pendingTrackId = null;
+    }
+    fetchCurveNow(trackId);
+    return;
+  }
 
   pendingTrackId = trackId;
   if (debounceTimer !== null) {

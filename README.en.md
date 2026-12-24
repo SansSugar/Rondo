@@ -39,7 +39,7 @@ Download the latest installer (`Rondo_<version>_x64-setup.exe`) from [Releases](
 - Switch between album sleeve and vinyl turntable views; background tones adapt dynamically to album artwork, with Light, Dark, and System themes.
 - Real-time audio spectrum with Bar and Wave styles; rendering pauses automatically when minimized or hidden to the tray.
 - Supports standard, bilingual, and word-by-word LRC lyrics, mouse-wheel lyric seeking, and saving manual timing offsets locally.
-- Built-in lightweight offline models automatically identify non-lyric credits and detect when each line finishes singing, keeping lyric sweeps and intro/interlude/outro cues tightly aligned with the vocals.
+- Built-in lightweight offline models automatically identify non-lyric credits and analyze vocal activity, phrasing pauses, sustained notes, and singing cadence—giving standard LRC files expressive, vocal-synced word-level sweep and accurate intro/interlude/outro cues.
 - Long-press to reorder bottom control bar buttons; waveform seek bar with section loop markers.
 
 <p align="center">

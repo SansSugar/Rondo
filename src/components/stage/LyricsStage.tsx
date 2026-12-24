@@ -512,6 +512,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                                       lineTimeMs={line.time_ms}
                                       nextLineTimeMs={nextLineTime}
                                       vocalEndMs={lyricStructure.vocalEndMsByLine[targetIdx]}
+                                      vocalCurve={lyricStructure.vocalCurve}
                                       accentColor={accentColor}
                                       isDark={isDark}
                                       isScrubbing={false}

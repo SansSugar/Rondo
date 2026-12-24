@@ -25,6 +25,7 @@ import {
   getCachedVocalCurve,
   requestTrackVocalCurve,
 } from "./vocalCurveClient";
+import { findSweepTimeForRatio, type LineSweepMap } from "./vocalSweep";
 
 export interface ActiveLyricDisplay {
   mode: "empty" | "line";
@@ -36,6 +37,7 @@ export interface ActiveLyricDisplay {
   startMs: number;
   endMs: number;
   isCompletedHold?: boolean;
+  vocalCurve?: VocalCurveData | null;
 }
 
 export interface TaskbarLyricSegment {
@@ -43,11 +45,18 @@ export interface TaskbarLyricSegment {
   text: string;
   startMs: number;
   endMs: number;
+  splitStartRatio: number;
+  splitEndRatio: number;
 }
 
 // 缓存单条最新折行分段，避免 62.5Hz 实时推流期间反复调用 wrapLyricText 与 Intl.Segmenter
 let cachedTaskbarWrapKey = "";
-let cachedTaskbarWrapVal: { part0: string; part1: string; midMs: number } | null = null;
+let cachedTaskbarWrapVal: {
+  part0: string;
+  part1: string;
+  midMs: number;
+  splitRatio: number;
+} | null = null;
 
 export function resolveTaskbarLyricSegment(
   text: string,
@@ -55,19 +64,28 @@ export function resolveTaskbarLyricSegment(
   endMs: number,
   posMs: number,
   maxTextWidth: number,
-  font: string | LyricMeasureOptions
+  font: string | LyricMeasureOptions,
+  lineSweepMap?: LineSweepMap | null
 ): TaskbarLyricSegment {
   const trimmed = (text || "").trim();
   const safeSpan = Math.max(150, endMs - startMs);
   if (!trimmed || safeSpan < 600 || maxTextWidth <= 40) {
-    return { segmentIndex: 0, text: trimmed, startMs, endMs };
+    return {
+      segmentIndex: 0,
+      text: trimmed,
+      startMs,
+      endMs,
+      splitStartRatio: 0,
+      splitEndRatio: 1,
+    };
   }
 
   const fontKey =
     typeof font === "string"
       ? font
       : `${font.font ?? `${font.fontWeight ?? "bold"}_${font.fontSize ?? 22}_${font.fontFamily ?? ""}`}_ls${font.letterSpacingEm ?? 0}_sc${font.scale ?? 1}`;
-  const cacheKey = `${trimmed}|${startMs}|${endMs}|${Math.round(maxTextWidth)}|${fontKey}`;
+  const sweepKey = lineSweepMap ? `${lineSweepMap.sampleStartMs}:${lineSweepMap.progress.length}` : "lin";
+  const cacheKey = `${trimmed}|${startMs}|${endMs}|${Math.round(maxTextWidth)}|${fontKey}|${sweepKey}`;
   if (cacheKey !== cachedTaskbarWrapKey) {
     cachedTaskbarWrapKey = cacheKey;
     const wrapOpts: string | LyricMeasureOptions =
@@ -84,14 +102,21 @@ export function resolveTaskbarLyricSegment(
         const w0 = estimateLyricTimingWeight(part0);
         const w1 = estimateLyricTimingWeight(part1);
         const splitRatio = w0 / (w0 + w1);
-        const midMs = Math.round(startMs + safeSpan * splitRatio);
-        cachedTaskbarWrapVal = { part0, part1, midMs };
+        const midMs = findSweepTimeForRatio(lineSweepMap, splitRatio, startMs, endMs);
+        cachedTaskbarWrapVal = { part0, part1, midMs, splitRatio };
       }
     }
   }
 
   if (!cachedTaskbarWrapVal) {
-    return { segmentIndex: 0, text: trimmed, startMs, endMs };
+    return {
+      segmentIndex: 0,
+      text: trimmed,
+      startMs,
+      endMs,
+      splitStartRatio: 0,
+      splitEndRatio: 1,
+    };
   }
 
   if (posMs < cachedTaskbarWrapVal.midMs) {
@@ -100,6 +125,8 @@ export function resolveTaskbarLyricSegment(
       text: cachedTaskbarWrapVal.part0,
       startMs,
       endMs: cachedTaskbarWrapVal.midMs,
+      splitStartRatio: 0,
+      splitEndRatio: cachedTaskbarWrapVal.splitRatio,
     };
   }
   return {
@@ -107,6 +134,8 @@ export function resolveTaskbarLyricSegment(
     text: cachedTaskbarWrapVal.part1,
     startMs: cachedTaskbarWrapVal.midMs,
     endMs,
+    splitStartRatio: cachedTaskbarWrapVal.splitRatio,
+    splitEndRatio: 1,
   };
 }
 
@@ -247,6 +276,7 @@ export function resolveActiveLyricDisplay(
       nextLineIndex: hasTrans ? -1 : nextIdx,
       startMs: line.time_ms,
       endMs,
+      vocalCurve: structure.vocalCurve,
       ...(isCompletedHold ? { isCompletedHold: true } : {}),
     };
   };

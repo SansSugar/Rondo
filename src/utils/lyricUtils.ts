@@ -47,4 +47,10 @@ export {
   requestTrackVocalCurve,
   subscribeVocalCurve,
 } from "./lyric/vocalCurveClient";
+export type { LineSweepMap } from "./lyric/vocalSweep";
+export {
+  buildLineSweepMap,
+  evaluateLineSweep,
+  findSweepTimeForRatio,
+} from "./lyric/vocalSweep";
 export { useLyricStructure } from "./lyric/useLyricStructure";

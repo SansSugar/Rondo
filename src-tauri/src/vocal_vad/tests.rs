@@ -2,14 +2,16 @@ use super::*;
 
 #[test]
 fn embedded_models_load_and_run_smoke() {
-    let engine = global_vad_engine().expect("embedded vocal VAD models should load cleanly");
-    // 2 秒静音 @ 16kHz 立体声交错 -> 26 个 80ms 输出帧；中段静音应接近 0，末帧受 Conv padding 影响与 Python 一致为 49/255
+    let engine = global_vad_engine().expect("embedded vocal VAD v2 models should load cleanly");
+    // 2 秒静音 @ 16kHz 立体声交错 -> 51 个 40ms 输出帧；中段静音的活跃概率与音节通量均应接近 0
     let silence = vec![0.0f32; 16_000 * 2 * 2];
-    let probs = engine.predict_interleaved_16k(&silence);
-    assert_eq!(probs.len(), 26);
-    let mid_max = probs[4..22].iter().copied().max().unwrap_or(255);
-    assert!(mid_max <= 10, "mid silence should be near zero, got {mid_max}/255");
-    assert_eq!(probs[25], 49, "Rust tail frame should match Python (49/255)");
+    let (probs, flux) = engine.predict_interleaved_16k(&silence);
+    assert_eq!(probs.len(), 51);
+    assert_eq!(flux.len(), 51);
+    let mid_max_p = probs[8..43].iter().copied().max().unwrap_or(255);
+    let mid_max_f = flux[8..43].iter().copied().max().unwrap_or(255);
+    assert!(mid_max_p <= 15, "mid silence prob should be near zero, got {mid_max_p}/255");
+    assert!(mid_max_f <= 15, "mid silence flux should be near zero, got {mid_max_f}/255");
 }
 
 #[test]

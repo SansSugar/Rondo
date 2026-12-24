@@ -15,6 +15,7 @@ use crate::ipc::bootstrap::PrewarmedTrackMedia;
 use crate::ipc::stream::{RealtimeFrame, StreamContext, StreamManager};
 use crate::library::db::LibraryDatabase;
 use crate::library::models::Track;
+use crate::vocal_vad::VocalCurveCoordinator;
 use crate::windows_integration::WindowsIntegrationManager;
 
 /// Tauri 托管的全局音频与曲库共享状态。
@@ -28,7 +29,7 @@ pub struct AppAudioState {
     pub prewarmed_media: Arc<Mutex<Option<PrewarmedTrackMedia>>>,
     pub frontend_ready: Arc<AtomicBool>,
     pub play_request_seq: Arc<AtomicU64>,
-    pub vocal_curve_seq: Arc<AtomicU64>,
+    pub vocal_coordinator: Arc<VocalCurveCoordinator>,
     pub app_paths: AppPaths,
 }
 

@@ -221,6 +221,14 @@ export function useLyricWindowSync(
   const trackRefCallbacks = useRef<Map<string, (el: HTMLSpanElement | null) => void>>(new Map());
   const overflowPxRef = useRef<number>(0);
   const syncDomAtCurrentStateRef = useRef<() => void>(() => {});
+  // 同句内记录已渲染进度，避免后台人声曲线中途到达时桌面/任务栏歌词一帧瞬移
+  const sweepSmoothRef = useRef<{
+    segKey: string;
+    hasMap: boolean;
+    renderedProg: number;
+    catchingUp: boolean;
+    lastAt: number;
+  }>({ segKey: "", hasMap: false, renderedProg: 0, catchingUp: false, lastAt: 0 });
 
   const trackId = currentTrack?.id ?? null;
   const isTranslationMode = display.base.secondaryIsTranslation;
@@ -470,6 +478,45 @@ export function useLyricWindowSync(
     taskbarMeasureFont,
   ]);
 
+  const resolveSmoothedSweepProg = (d: ResolvedRenderDisplay, posMs: number, now: number): number => {
+    const targetProg = computeLineSweepProgress(d, posMs);
+    const segKey = `${d.base.lineIndex}:${d.segmentIndex}:${d.primaryText}`;
+    const hasMap = Boolean(d.sweepMap);
+    const st = sweepSmoothRef.current;
+
+    if (st.segKey !== segKey || !realtimeBus.isPlaying) {
+      st.segKey = segKey;
+      st.hasMap = hasMap;
+      st.renderedProg = targetProg;
+      st.catchingUp = false;
+      st.lastAt = now;
+      return targetProg;
+    }
+
+    // 同一句内从无 sweepMap 升级为有 sweepMap 且目标明显超前：启动平滑追赶
+    if (!st.hasMap && hasMap && targetProg - st.renderedProg > 3) {
+      st.catchingUp = true;
+    }
+    st.hasMap = hasMap;
+
+    const dt = Math.max(16, Math.min(120, now - st.lastAt));
+    st.lastAt = now;
+
+    if (st.catchingUp) {
+      if (targetProg <= st.renderedProg || targetProg - st.renderedProg <= 0.8) {
+        st.renderedProg = targetProg;
+        st.catchingUp = false;
+      } else {
+        const alpha = 1 - Math.exp(-dt / 75);
+        st.renderedProg = Math.min(targetProg, st.renderedProg + (targetProg - st.renderedProg) * alpha);
+      }
+      return st.renderedProg;
+    }
+
+    st.renderedProg = targetProg;
+    return targetProg;
+  };
+
   syncDomAtCurrentStateRef.current = () => {
     const {
       display: d,
@@ -490,7 +537,7 @@ export function useLyricWindowSync(
     }
 
     const posMs = realtimeBus.positionMs;
-    const prog = computeLineSweepProgress(d, posMs);
+    const prog = resolveSmoothedSweepProg(d, posMs, performance.now());
 
     if (!trackEl) {
       applyFeatheredMaskProgress(highlightEl, prog, inVertical);
@@ -521,7 +568,7 @@ export function useLyricWindowSync(
 
   // 60fps 进度订阅：隐藏保活期直接跳过；落在当前行/分段有效区间内时仅执行遮罩进度直写
   useEffect(() => {
-    const applySweepAt = (posMs: number) => {
+    const applySweepAt = (posMs: number, now: number) => {
       const {
         display: d,
         isTaskbar: inTaskbar,
@@ -530,7 +577,7 @@ export function useLyricWindowSync(
       } = latestRenderRef.current;
       if (d.base.mode !== "line" || !keyNow) return;
 
-      const prog = computeLineSweepProgress(d, posMs);
+      const prog = resolveSmoothedSweepProg(d, posMs, now);
       applySweepDom(
         highlightRefsMap.current.get(keyNow) ?? null,
         trackRefsMap.current.get(keyNow) ?? null,
@@ -547,15 +594,16 @@ export function useLyricWindowSync(
     const LYRIC_SWEEP_MIN_INTERVAL_MS = 32; // ~30Hz 遮罩推进，肉眼平滑且将透明副窗 Paint/Swap 减半
 
     if (latestWinStateRef.current.effectiveVisible) {
-      applySweepAt(lastTickPos);
-      lastSweepWriteAt = performance.now();
+      const now = performance.now();
+      applySweepAt(lastTickPos, now);
+      lastSweepWriteAt = now;
     }
 
     const unsub = realtimeBus.subscribe((state) => {
       if (!latestWinStateRef.current.effectiveVisible) {
         return;
       }
-      if (state.positionMs === lastTickPos && state.durationMs === lastTickDur) {
+      if (state.positionMs === lastTickPos && state.durationMs === lastTickDur && !sweepSmoothRef.current.catchingUp) {
         return;
       }
       lastTickPos = state.positionMs;
@@ -591,9 +639,14 @@ export function useLyricWindowSync(
         }
       }
       const now = performance.now();
-      if (rangeSwitched || !state.isPlaying || now - lastSweepWriteAt >= LYRIC_SWEEP_MIN_INTERVAL_MS) {
+      if (
+        rangeSwitched ||
+        sweepSmoothRef.current.catchingUp ||
+        !state.isPlaying ||
+        now - lastSweepWriteAt >= LYRIC_SWEEP_MIN_INTERVAL_MS
+      ) {
         lastSweepWriteAt = now;
-        applySweepAt(state.positionMs);
+        applySweepAt(state.positionMs, now);
       }
     });
 

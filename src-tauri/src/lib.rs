@@ -281,7 +281,7 @@ pub fn run() {
                 prewarmed_media,
                 frontend_ready,
                 play_request_seq: Arc::new(AtomicU64::new(0)),
-                vocal_curve_seq: Arc::new(AtomicU64::new(0)),
+                vocal_coordinator: Arc::new(vocal_vad::VocalCurveCoordinator::new()),
                 app_paths: app_paths.clone(),
             };
 

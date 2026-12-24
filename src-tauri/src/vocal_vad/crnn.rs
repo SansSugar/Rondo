@@ -7,6 +7,24 @@ struct ModelArch {
     conv_ch: usize,
     gru_hidden: usize,
     gru_layers: usize,
+    #[serde(default = "default_conv2_stride")]
+    conv2_stride: usize,
+    #[serde(default = "default_dw3_dilation")]
+    dw3_dilation: usize,
+    #[serde(default = "default_out_dim")]
+    out_dim: usize,
+}
+
+fn default_conv2_stride() -> usize {
+    1
+}
+
+fn default_dw3_dilation() -> usize {
+    2
+}
+
+fn default_out_dim() -> usize {
+    3
 }
 
 #[derive(Deserialize)]
@@ -35,22 +53,25 @@ struct GruLayerWeights {
     b_hh_rev: Vec<f32>,
 }
 
-/// 折叠 BatchNorm 后的纯 Rust `TinyVocalCRNN` 推理实例（零外部推理运行时依赖）。
+/// 折叠 BatchNorm 后的纯 Rust `TinyVocalCRNN v2` 推理实例（40ms 帧率、3 输出头，零外部运行时依赖）。
 pub struct VocalCrnnModel {
     in_dim: usize,
     conv_ch: usize,
     gru_hidden: usize,
+    conv2_stride: usize,
+    dw3_dilation: usize,
+    out_dim: usize,
     conv1_w: Vec<f32>, // [conv_ch, in_dim, 3]
     conv1_b: Vec<f32>,
-    conv2_w: Vec<f32>, // [conv_ch, conv_ch, 3] stride=2
+    conv2_w: Vec<f32>, // [conv_ch, conv_ch, 3]
     conv2_b: Vec<f32>,
     dw3_w: Vec<f32>,   // [conv_ch, 1, 5] groups=conv_ch
     dw3_b: Vec<f32>,
     pw3_w: Vec<f32>,   // [conv_ch, conv_ch, 1]
     pw3_b: Vec<f32>,
     gru_layers: Vec<GruLayerWeights>,
-    head_w: Vec<f32>,  // [2, gru_hidden * 2]
-    head_b: Vec<f32>,  // [2]
+    head_w: Vec<f32>,  // [out_dim, gru_hidden * 2]
+    head_b: Vec<f32>,  // [out_dim]
 }
 
 #[inline]
@@ -137,13 +158,15 @@ fn conv1d_nct(
     (out_len, out)
 }
 
-fn depthwise_conv1d_k5_p2(
+fn depthwise_conv1d_k5_dilated(
     input: &[f32],
     ch: usize,
     len: usize,
     weight: &[f32],
     bias: &[f32],
+    dilation: usize,
 ) -> Vec<f32> {
+    let pad = 2 * dilation;
     let mut out = vec![0.0f32; ch * len];
     for c in 0..ch {
         let b = bias[c];
@@ -153,9 +176,9 @@ fn depthwise_conv1d_k5_p2(
         for t in 0..len {
             let mut acc = b;
             for k in 0..5 {
-                let pos = t + k;
-                if pos >= 2 && pos - 2 < len {
-                    acc += w[k] * x[pos - 2];
+                let pos = t + k * dilation;
+                if pos >= pad && pos - pad < len {
+                    acc += w[k] * x[pos - pad];
                 }
             }
             y[t] = acc;
@@ -248,6 +271,9 @@ impl VocalCrnnModel {
             in_dim: meta.arch.in_dim,
             conv_ch: meta.arch.conv_ch,
             gru_hidden: meta.arch.gru_hidden,
+            conv2_stride: meta.arch.conv2_stride.max(1),
+            dw3_dilation: meta.arch.dw3_dilation.max(1),
+            out_dim: meta.arch.out_dim.max(2),
             conv1_w: take("conv1.weight")?,
             conv1_b: take("conv1.bias")?,
             conv2_w: take("conv2.weight")?,
@@ -262,7 +288,7 @@ impl VocalCrnnModel {
         })
     }
 
-    /// 输入 `(num_frames, flattened [T * 80])`，输出每 80ms 帧的 `[logit_active, logit_ratio]`（长度 `out_frames * 2`）。
+    /// 输入 `(num_frames, flattened [T * 80])`，输出每 40ms 帧的 `out_dim` 维 logits（`[logit_active, logit_ratio, logit_flux]`）。
     pub fn forward_logits(&self, feat_t_by_c: &[f32], num_frames: usize) -> Vec<f32> {
         if num_frames == 0 {
             return Vec::new();
@@ -296,11 +322,18 @@ impl VocalCrnnModel {
             &self.conv2_b,
             self.conv_ch,
             3,
-            2,
+            self.conv2_stride,
             1,
             true,
         );
-        let h_dw = depthwise_conv1d_k5_p2(&h2, self.conv_ch, l2, &self.dw3_w, &self.dw3_b);
+        let h_dw = depthwise_conv1d_k5_dilated(
+            &h2,
+            self.conv_ch,
+            l2,
+            &self.dw3_w,
+            &self.dw3_b,
+            self.dw3_dilation,
+        );
         let (seq_len, h3) = conv1d_nct(
             &h_dw,
             self.conv_ch,
@@ -324,9 +357,9 @@ impl VocalCrnnModel {
         }
 
         let mut cur_dim = self.conv_ch;
-        let out_dim = self.gru_hidden * 2;
+        let gru_out_dim = self.gru_hidden * 2;
         for layer in &self.gru_layers {
-            let mut next_buf = vec![0.0f32; seq_len * out_dim];
+            let mut next_buf = vec![0.0f32; seq_len * gru_out_dim];
             run_gru_direction(
                 &gru_in,
                 seq_len,
@@ -354,31 +387,36 @@ impl VocalCrnnModel {
                 self.gru_hidden,
             );
             gru_in = next_buf;
-            cur_dim = out_dim;
+            cur_dim = gru_out_dim;
         }
 
-        let mut logits = vec![0.0f32; seq_len * 2];
+        let od = self.out_dim;
+        let mut logits = vec![0.0f32; seq_len * od];
         for t in 0..seq_len {
-            let h_row = &gru_in[t * out_dim..(t + 1) * out_dim];
-            for k in 0..2 {
-                let w_row = &self.head_w[k * out_dim..(k + 1) * out_dim];
+            let h_row = &gru_in[t * gru_out_dim..(t + 1) * gru_out_dim];
+            for k in 0..od {
+                let w_row = &self.head_w[k * gru_out_dim..(k + 1) * gru_out_dim];
                 let mut acc = self.head_b[k];
                 for (&w, &hv) in w_row.iter().zip(h_row.iter()) {
                     acc += w * hv;
                 }
-                logits[t * 2 + k] = acc;
+                logits[t * od + k] = acc;
             }
         }
         logits
     }
 
-    pub fn forward_active_probs(&self, feat_t_by_c: &[f32], num_frames: usize) -> Vec<f32> {
+    /// 返回每 40ms 帧的 `(p_vocal, p_flux)`（范围 `[0.0, 1.0]`）。
+    pub fn forward_active_and_flux(&self, feat_t_by_c: &[f32], num_frames: usize) -> (Vec<f32>, Vec<f32>) {
         let logits = self.forward_logits(feat_t_by_c, num_frames);
-        let seq_len = logits.len() / 2;
-        let mut probs = Vec::with_capacity(seq_len);
+        let od = self.out_dim;
+        let seq_len = logits.len() / od;
+        let mut active = Vec::with_capacity(seq_len);
+        let mut flux = Vec::with_capacity(seq_len);
         for t in 0..seq_len {
-            probs.push(sigmoid(logits[t * 2]));
+            active.push(sigmoid(logits[t * od]));
+            flux.push(if od >= 3 { sigmoid(logits[t * od + 2]) } else { 0.0 });
         }
-        probs
+        (active, flux)
     }
 }

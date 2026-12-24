@@ -4,6 +4,7 @@ import type { PlayerSnapshot } from "../../types/audio";
 import { usePlayerStore } from "../usePlayerStore";
 import { toast } from "../useToastStore";
 import { sortTracksForView } from "../../utils/trackSort";
+import { requestTrackVocalCurve } from "../../utils/lyric/vocalCurveClient";
 import {
   BUILTIN_QUEUE_CONTEXT,
   normalizeQueueContextKey,
@@ -90,6 +91,8 @@ export const createPlaybackSlice: LibrarySliceCreator<PlaybackSlice> = (set, get
 
       const expectedDurationMs = resolveTrackExpectedDurationMs(track);
       usePlayerStore.getState().prepareTrackSwitch(expectedDurationMs, track.id);
+      // 切歌第 0ms 即与封面/歌词/音频并行触发人声曲线查缓存与推理，不等舞台渲染与防抖
+      requestTrackVocalCurve(track.id, true);
 
       let nextCover: string | null = null;
       let nextLyrics: LyricLine[] = [];

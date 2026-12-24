@@ -93,7 +93,7 @@ fn migrate_to_v3(tx: &Transaction<'_>) -> SqlResult<()> {
     Ok(())
 }
 
-/// 迁移至 v4：新增人声活跃概率曲线缓存表（80ms 一帧，单曲约 3 KB BLOB）。
+/// 迁移至 v4：新增人声活跃概率曲线缓存表。
 fn migrate_to_v4(tx: &Transaction<'_>) -> SqlResult<()> {
     tx.execute_batch(
         r#"
@@ -106,6 +106,13 @@ fn migrate_to_v4(tx: &Transaction<'_>) -> SqlResult<()> {
         );
         "#,
     )?;
+    Ok(())
+}
+
+/// 迁移至 v5：扩展 40ms 双通道人声曲线表（新增抗颤音音节通量 `flux_u8` 列并清空旧版 80ms 单通道缓存）。
+fn migrate_to_v5(tx: &Transaction<'_>) -> SqlResult<()> {
+    ensure_column(tx, "track_vocal_curves", "flux_u8", "BLOB")?;
+    tx.execute("DELETE FROM track_vocal_curves", [])?;
     Ok(())
 }
 
@@ -253,6 +260,10 @@ impl LibraryDatabase {
 
             if current_ver < 4 {
                 migrate_to_v4(&tx)?;
+            }
+
+            if current_ver < 5 {
+                migrate_to_v5(&tx)?;
             }
 
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

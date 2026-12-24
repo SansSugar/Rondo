@@ -1,10 +1,14 @@
 {
   "name": "vad_light",
+  "version": 2,
   "arch": {
     "in_dim": 80,
     "conv_ch": 64,
     "gru_hidden": 48,
-    "gru_layers": 2
+    "gru_layers": 2,
+    "conv2_stride": 1,
+    "dw3_dilation": 2,
+    "out_dim": 3
   },
   "dsp": {
     "sample_rate": 16000,
@@ -13,7 +17,7 @@
     "n_mels": 40,
     "f_min": 60.0,
     "f_max": 7600.0,
-    "label_frame_ms": 80,
+    "label_frame_ms": 40,
     "db_mid_offset": 50.0,
     "db_mid_scale": 25.0,
     "ms_diff_scale": 20.0,
@@ -30,7 +34,7 @@
       ],
       "offset": 0,
       "length": 15360,
-      "scale": 0.007902120980690784
+      "scale": 0.008111928391644336
     },
     {
       "name": "conv1.bias",
@@ -52,7 +56,7 @@
       ],
       "offset": 15616,
       "length": 12288,
-      "scale": 0.006944263544608289
+      "scale": 0.006506362768608754
     },
     {
       "name": "conv2.bias",
@@ -74,7 +78,7 @@
       ],
       "offset": 28160,
       "length": 320,
-      "scale": 0.004693642845303994
+      "scale": 0.005073017492069034
     },
     {
       "name": "dw3.bias",
@@ -96,7 +100,7 @@
       ],
       "offset": 28736,
       "length": 4096,
-      "scale": 0.014056990465779943
+      "scale": 0.012993152685991423
     },
     {
       "name": "pw3.bias",
@@ -117,7 +121,7 @@
       ],
       "offset": 33088,
       "length": 9216,
-      "scale": 0.004738351960820476
+      "scale": 0.005869756064077062
     },
     {
       "name": "gru.weight_hh_l0",
@@ -128,7 +132,7 @@
       ],
       "offset": 42304,
       "length": 6912,
-      "scale": 0.005395518982504297
+      "scale": 0.005994520318789745
     },
     {
       "name": "gru.bias_ih_l0",
@@ -159,7 +163,7 @@
       ],
       "offset": 50368,
       "length": 9216,
-      "scale": 0.005014037522744006
+      "scale": 0.005914347378287729
     },
     {
       "name": "gru.weight_hh_l0_reverse",
@@ -170,7 +174,7 @@
       ],
       "offset": 59584,
       "length": 6912,
-      "scale": 0.00669009103549747
+      "scale": 0.005560803131794367
     },
     {
       "name": "gru.bias_ih_l0_reverse",
@@ -201,7 +205,7 @@
       ],
       "offset": 67648,
       "length": 13824,
-      "scale": 0.005762047655000461
+      "scale": 0.0069686517002075675
     },
     {
       "name": "gru.weight_hh_l1",
@@ -212,7 +216,7 @@
       ],
       "offset": 81472,
       "length": 6912,
-      "scale": 0.005789166829717441
+      "scale": 0.005593476802345336
     },
     {
       "name": "gru.bias_ih_l1",
@@ -243,7 +247,7 @@
       ],
       "offset": 89536,
       "length": 13824,
-      "scale": 0.006392781659374087
+      "scale": 0.007711296475778414
     },
     {
       "name": "gru.weight_hh_l1_reverse",
@@ -254,7 +258,7 @@
       ],
       "offset": 103360,
       "length": 6912,
-      "scale": 0.004682898052095428
+      "scale": 0.00760918480204785
     },
     {
       "name": "gru.bias_ih_l1_reverse",
@@ -278,25 +282,25 @@
     },
     {
       "name": "head.weight",
-      "dtype": "f32",
+      "dtype": "i8",
       "shape": [
-        2,
+        3,
         96
       ],
       "offset": 111424,
-      "length": 768,
-      "scale": 1.0
+      "length": 288,
+      "scale": 0.0033333914017114113
     },
     {
       "name": "head.bias",
       "dtype": "f32",
       "shape": [
-        2
+        3
       ],
-      "offset": 112192,
-      "length": 8,
+      "offset": 111712,
+      "length": 12,
       "scale": 1.0
     }
   ],
-  "bin_bytes": 112200
+  "bin_bytes": 111724
 }

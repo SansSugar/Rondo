@@ -1,7 +1,10 @@
 import {
   ActiveLyricDisplay,
   applyFeatheredMaskProgress,
+  buildLineSweepMap,
+  evaluateLineSweep,
   findLyricIndexAt,
+  LineSweepMap,
   resolveActiveLyricDisplay,
   resolveTaskbarLyricSegment,
 } from "../../utils/lyricUtils";
@@ -14,6 +17,10 @@ export interface ResolvedRenderDisplay {
   primaryText: string;
   startMs: number;
   endMs: number;
+  /** Level 2.5 句内逐字扫掠进度查找表（无曲线或过短句为 null，自动回退线性扫掠） */
+  sweepMap: LineSweepMap | null;
+  sweepRatioStart: number;
+  sweepRatioEnd: number;
   /** 当前展示条目在时间轴上的稳定有效区间 [validFromMs, validUntilMs)，区间内 60fps 回调仅直写遮罩进度 */
   validFromMs: number;
   validUntilMs: number;
@@ -21,6 +28,11 @@ export interface ResolvedRenderDisplay {
 
 export function computeLineSweepProgress(d: ResolvedRenderDisplay, posMs: number): number {
   if (d.base.isCompletedHold) return 100;
+  if (d.sweepMap) {
+    const total = evaluateLineSweep(d.sweepMap, posMs, d.base.startMs, d.base.endMs);
+    const span = Math.max(1e-4, d.sweepRatioEnd - d.sweepRatioStart);
+    return Math.max(0, Math.min(100, ((total - d.sweepRatioStart) / span) * 100));
+  }
   return Math.max(
     0,
     Math.min(100, ((posMs - d.startMs) / Math.max(150, d.endMs - d.startMs)) * 100)
@@ -82,12 +94,17 @@ export function computeRenderDisplay(
       primaryText: base.currentLine?.text?.trim() ?? "",
       startMs: base.startMs,
       endMs: base.endMs,
+      sweepMap: null,
+      sweepRatioStart: 0,
+      sweepRatioEnd: 1,
       validFromMs: rawFrom,
       validUntilMs: rawUntil,
     };
   }
 
   const fullText = base.currentLine.text.trim();
+  const sweepMap = buildLineSweepMap(fullText, base.startMs, base.endMs, base.vocalCurve);
+
   if (!isTaskbarMode) {
     return {
       base,
@@ -95,6 +112,9 @@ export function computeRenderDisplay(
       primaryText: fullText,
       startMs: base.startMs,
       endMs: base.endMs,
+      sweepMap,
+      sweepRatioStart: 0,
+      sweepRatioEnd: 1,
       validFromMs: rawFrom,
       validUntilMs: rawUntil,
     };
@@ -107,7 +127,8 @@ export function computeRenderDisplay(
     base.endMs,
     effectivePos,
     maxTextWidth,
-    fontOpt
+    fontOpt,
+    sweepMap
   );
 
   const validFromMs = base.isCompletedHold ? rawFrom : Math.max(rawFrom, seg.startMs);
@@ -119,6 +140,9 @@ export function computeRenderDisplay(
     primaryText: seg.text,
     startMs: seg.startMs,
     endMs: seg.endMs,
+    sweepMap,
+    sweepRatioStart: seg.splitStartRatio,
+    sweepRatioEnd: seg.splitEndRatio,
     validFromMs,
     validUntilMs,
   };
@@ -127,5 +151,5 @@ export function computeRenderDisplay(
 export function buildDisplayKey(d: ResolvedRenderDisplay): string {
   const b = d.base;
   const lineKey = b.currentLine ? `${b.currentLine.time_ms}:${b.currentLine.text}` : "";
-  return `${b.mode}|${b.lineIndex}|${lineKey}|${d.segmentIndex}|${d.primaryText}|${b.secondaryText ?? ""}|${b.secondaryIsTranslation ? 1 : 0}|${b.nextLineIndex}|${d.startMs}|${d.endMs}|${b.isCompletedHold ? 1 : 0}`;
+  return `${b.mode}|${b.lineIndex}|${lineKey}|${d.segmentIndex}|${d.primaryText}|${b.secondaryText ?? ""}|${b.secondaryIsTranslation ? 1 : 0}|${b.nextLineIndex}|${d.startMs}|${d.endMs}|${b.isCompletedHold ? 1 : 0}|${d.sweepMap ? 1 : 0}`;
 }

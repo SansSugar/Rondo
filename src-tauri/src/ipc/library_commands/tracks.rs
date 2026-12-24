@@ -152,6 +152,7 @@ pub async fn play_library_track(
     let win_integration = state.win_integration.clone();
     let stream_mgr = state.stream_mgr.clone();
     let play_request_seq = state.play_request_seq.clone();
+    let vocal_coordinator = state.vocal_coordinator.clone();
 
     let my_seq = match request_seq {
         Some(seq) if seq > 0 => {
@@ -217,6 +218,15 @@ pub async fn play_library_track(
 
         let _ = app.emit("player://track-changed", &track);
 
+        // 切歌稳定后在后台单核慢速巡航预热播放列表后续未缓存曲目
+        vocal_coordinator.schedule_queue_prewarm(
+            app.clone(),
+            db.clone(),
+            config_mgr.clone(),
+            track.id,
+            None,
+        );
+
         Ok(Some(snapshot))
     })
     .await
@@ -272,11 +282,14 @@ pub async fn clear_recent_tracks(
 /// 预加载下一曲至 C 层备用槽位，供尾帧无缝衔接；传入 `None` 或关闭无缝切换时自动清空备用槽位。
 #[tauri::command]
 pub async fn preload_next_library_track(
+    app: tauri::AppHandle,
     track_id: Option<i64>,
     state: State<'_, AppAudioState>,
 ) -> Result<bool, String> {
     let db = state.db.clone();
     let engine = state.engine.clone();
+    let config_mgr = state.config_mgr.clone();
+    let vocal_coordinator = state.vocal_coordinator.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let Some(tid) = track_id else {
@@ -323,14 +336,27 @@ pub async fn preload_next_library_track(
         let replay_gain =
             crate::library::metadata::read_replay_gain_info(Path::new(&track.file_path));
 
-        let mut eng = engine.lock();
-        eng.preload_next_track_with_replay_gain(
-            track.id,
-            &track.file_path,
-            cue_bounds,
-            replay_gain,
-        )
-        .map_err(|e| e.to_string())?;
+        let next_tid = track.id;
+        let current_tid = {
+            let mut eng = engine.lock();
+            eng.preload_next_track_with_replay_gain(
+                track.id,
+                &track.file_path,
+                cue_bounds,
+                replay_gain,
+            )
+            .map_err(|e| e.to_string())?;
+            eng.current_track_id().unwrap_or(0)
+        };
+
+        // 队列更新或预加载下一曲时，将下一曲置顶进慢速巡航预热窗口
+        vocal_coordinator.schedule_queue_prewarm(
+            app,
+            db,
+            config_mgr,
+            current_tid,
+            Some(next_tid),
+        );
         Ok(true)
     })
     .await
@@ -405,57 +431,21 @@ pub async fn get_track_waveform(
     .map_err(|e| format!("波形提取任务调度失败: {e}"))?
 }
 
-/// 获取曲目 80ms 分辨率人声活跃概率曲线（`0..=255`）。
-/// 优先读 SQLite 缓存；未命中时在后台低冲突串行解码并推理，快速切歌时自动跳过已被淘汰的旧请求。
+/// 获取曲目 40ms 分辨率人声活跃度与音节通量双通道曲线（`0..=255`）。
+/// 优先读 SQLite 缓存；未命中时双核并行推理，同曲多窗口请求自动去重，快速切歌自动淘汰旧请求。
 #[tauri::command]
 pub async fn get_track_vocal_curve(
     app: tauri::AppHandle,
     track_id: i64,
     state: State<'_, AppAudioState>,
 ) -> Result<Option<crate::vocal_vad::VocalCurveDto>, String> {
-    use std::sync::atomic::Ordering;
-
     let db = state.db.clone();
-    let seq_counter = state.vocal_curve_seq.clone();
-    let my_seq = seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
+    let coordinator = state.vocal_coordinator.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(Some((frame_ms, probs_u8))) = db.get_track_vocal_curve(track_id) {
-            return Ok(Some(crate::vocal_vad::VocalCurveDto {
-                track_id,
-                frame_ms,
-                probs_u8,
-            }));
-        }
-
-        // 若等待期间已切换至更新的曲目，直接放弃旧任务避免浪费 CPU
-        if seq_counter.load(Ordering::Relaxed) != my_seq {
-            return Ok(None);
-        }
-
-        let track_opt = db.get_track_by_id(track_id).map_err(|e| e.to_string())?;
-        let track = track_opt.ok_or_else(|| format_i18n("libraryTrackNotFound"))?;
-        let file_path = track.file_path.clone();
-        let start_ms = track.cue_start_ms.unwrap_or(0);
-        let end_ms = track.cue_end_ms.unwrap_or(0);
-
-        if seq_counter.load(Ordering::Relaxed) != my_seq {
-            return Ok(None);
-        }
-
-        let probs_u8 = crate::vocal_vad::analyze_track_vocal_curve(&file_path, start_ms, end_ms)?;
-        let frame_ms = crate::vocal_vad::VOCAL_FRAME_MS;
-
-        if let Err(e) = db.save_track_vocal_curve(track_id, frame_ms, &probs_u8) {
-            tracing::warn!("缓存曲目 {} 人声曲线失败: {}", track_id, e);
-        }
-
-        let _ = app.emit("library://vocal-curve-ready", track_id);
-        Ok(Some(crate::vocal_vad::VocalCurveDto {
-            track_id,
-            frame_ms,
-            probs_u8,
-        }))
+        coordinator.fetch_or_compute_foreground(&app, &db, track_id, || {
+            format_i18n("libraryTrackNotFound")
+        })
     })
     .await
     .map_err(|e| format!("人声曲线分析任务调度失败: {e}"))?

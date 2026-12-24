@@ -10,6 +10,8 @@ export type InterludePlacement = "above" | "below" | "in-place" | "";
 export interface VocalCurveData {
   frameMs: number;
   probsU8: Uint8Array | number[];
+  /** 40ms 抗颤音 SuperFlux 音节切换强度（`0..=255`），供 Level 2.5 句内逐字扫掠重映射 */
+  fluxU8?: Uint8Array | number[];
 }
 
 export interface InterludeSpan {
@@ -30,6 +32,8 @@ export interface LyricStructure {
   nextSingingIdxByLine: number[];
   /** 每句由本地人声模型实测收尾点（未就绪或非唱词行值为 -1，前端回退至下句起始点） */
   vocalEndMsByLine: number[];
+  /** 当前曲目的 40ms 双通道人声曲线引用（未就绪为 null），供主舞台与双栖歌词共享 */
+  vocalCurve: VocalCurveData | null;
   spans: InterludeSpan[];
 }
 
@@ -164,6 +168,7 @@ export function analyzeLyricStructure(
       prevSingingIdxByLine: [],
       nextSingingIdxByLine: [],
       vocalEndMsByLine: [],
+      vocalCurve: vocalCurveOverride ?? null,
       spans: [],
     };
   }
@@ -349,6 +354,7 @@ export function analyzeLyricStructure(
     prevSingingIdxByLine,
     nextSingingIdxByLine,
     vocalEndMsByLine,
+    vocalCurve: vocalCurveOverride ?? null,
     spans,
   };
 }
