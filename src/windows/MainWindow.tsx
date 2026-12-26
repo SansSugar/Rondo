@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { motion, AnimatePresence } from "framer-motion";
 import { usePlayerStore } from "../stores/usePlayerStore";
 import { realtimeBus } from "../stores/realtimeBus";
-import { subscribeStageFrame } from "../utils/framePacer";
+import { boostNativeFrameRate, subscribeStageFrame } from "../utils/framePacer";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { useSettingsStore } from "../stores/useSettingsStore";
 import { toast } from "../stores/useToastStore";
@@ -167,17 +167,45 @@ export const MainWindow: React.FC = () => {
   const panel = useStagePanelCoordinator();
   const isStageSuspended = isWindowSuspended || panel.isPanelOccludingStage;
 
-  // 仅向独立散景背景叶子节点写入 --bass-energy（0.02 节流 + 指数平滑），绝不写入主舞台父容器
-  const bokehRef = useRef<HTMLDivElement>(null);
+  // 自动切歌或大面板状态变更时直通显示器原生刷新率，保证封面、唱臂、舞台与面板过渡无跳帧
+  const prevSwitchSeqRef = useRef<number>(switchSeq);
+  useEffect(() => {
+    if (switchSeq !== prevSwitchSeqRef.current) {
+      prevSwitchSeqRef.current = switchSeq;
+      boostNativeFrameRate(950);
+    }
+  }, [switchSeq]);
+
+  const prevActivePanelRef = useRef(panel.activePanel);
+  useEffect(() => {
+    if (panel.activePanel !== prevActivePanelRef.current) {
+      prevActivePanelRef.current = panel.activePanel;
+      boostNativeFrameRate(950);
+    }
+  }, [panel.activePanel]);
+
+  // 直接向 3 枚散景光斑叶子节点写入 GPU scale3d（0.02 节流 + 指数平滑），消除父容器 CSS 变量继承重算
+  const blob1Ref = useRef<HTMLDivElement>(null);
+  const blob2Ref = useRef<HTMLDivElement>(null);
+  const blob3Ref = useRef<HTMLDivElement>(null);
   const smoothedBokehEnergyRef = useRef<number>(0);
   const lastWrittenBokehEnergyRef = useRef<number>(0);
 
   useEffect(() => {
+    const applyBlobScales = (energy: number) => {
+      const s1 = (1 + energy * 0.16).toFixed(4);
+      const s2 = (1 + energy * 0.14).toFixed(4);
+      const s3 = (1 + energy * 0.12).toFixed(4);
+      if (blob1Ref.current) blob1Ref.current.style.transform = `scale3d(${s1}, ${s1}, 1)`;
+      if (blob2Ref.current) blob2Ref.current.style.transform = `scale3d(${s2}, ${s2}, 1)`;
+      if (blob3Ref.current) blob3Ref.current.style.transform = `scale3d(${s3}, ${s3}, 1)`;
+    };
+
     if (!gaussianBokehBackground || panel.activePanel || isWindowSuspended) {
       if (lastWrittenBokehEnergyRef.current !== 0) {
         smoothedBokehEnergyRef.current = 0;
         lastWrittenBokehEnergyRef.current = 0;
-        bokehRef.current?.style.setProperty("--bass-energy", "0");
+        applyBlobScales(0);
       }
       return;
     }
@@ -190,7 +218,7 @@ export const MainWindow: React.FC = () => {
     };
 
     const tickBokeh = () => {
-      if (!bokehRef.current) return;
+      if (!blob1Ref.current && !blob2Ref.current && !blob3Ref.current) return;
 
       let rawEnergy = 0;
       if (realtimeBus.spectrumLength > 0 && realtimeBus.isPlaying) {
@@ -214,7 +242,7 @@ export const MainWindow: React.FC = () => {
         Math.abs(nextVal - lastWrittenBokehEnergyRef.current) >= 0.02
       ) {
         lastWrittenBokehEnergyRef.current = nextVal;
-        bokehRef.current.style.setProperty("--bass-energy", nextVal.toFixed(2));
+        applyBlobScales(nextVal);
       }
 
       if (!realtimeBus.isPlaying && nextVal === 0) {
@@ -290,16 +318,15 @@ export const MainWindow: React.FC = () => {
     >
       {gaussianBokehBackground && (
         <motion.div
-          ref={bokehRef}
           key={`bokeh-pulse-${switchSeq}`}
           initial={false}
           animate={switchSeq > 0 ? { scale: [1, 1.05, 1] } : undefined}
           transition={{ duration: 0.9, ease: [0.25, 1, 0.5, 1] }}
           className="window-dynamic-bokeh-bg"
         >
-          <div className="bokeh-light-blob-1" />
-          <div className="bokeh-light-blob-2" />
-          <div className="bokeh-light-blob-3" />
+          <div ref={blob1Ref} className="bokeh-light-blob-1" />
+          <div ref={blob2Ref} className="bokeh-light-blob-2" />
+          <div ref={blob3Ref} className="bokeh-light-blob-3" />
         </motion.div>
       )}
 

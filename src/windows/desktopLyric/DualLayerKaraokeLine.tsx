@@ -9,6 +9,10 @@ export const LYRIC_SPRING = {
 
 export const MICRO_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
+export const DUAL_KARAOKE_FEATHER_PX = 14;
+const HORIZONTAL_CLIP_MASK = `linear-gradient(90deg, #000 0%, #000 calc(100% - ${DUAL_KARAOKE_FEATHER_PX}px), transparent 100%)`;
+const VERTICAL_CLIP_MASK = `linear-gradient(180deg, #000 0%, #000 calc(100% - ${DUAL_KARAOKE_FEATHER_PX}px), transparent 100%)`;
+
 // 桌面与任务栏统一使用多层紧贴暗影替代 text-stroke，保留衬线细笔画的同时在浅白与复杂背景上稳固边缘
 export const DESKTOP_OPTICAL_SHADOW =
   "0 0 1.5px rgba(15, 23, 42, 0.96), 0 0 3px rgba(15, 23, 42, 0.86), 0 1px 3px rgba(15, 23, 42, 0.88), 0 2px 10px rgba(15, 23, 42, 0.48)";
@@ -34,7 +38,10 @@ export interface DualLayerKaraokeLineProps {
   trackRef?: (el: HTMLSpanElement | null) => void;
 }
 
-/** 双层叠加歌词行：底层渲染基色与阴影，顶层通过 60fps mask-image 遮罩推进高亮色，避免阴影污染。 */
+/**
+ * 双层叠加歌词行：底层渲染基色与阴影，顶层采用纯 GPU 反向滑窗（外层静态羽化遮罩正向 translate3d +
+ * 内层等量反向 translate3d），避免逐帧重写 mask-image 触发透明副窗 CPU Paint 与 DWM 重绘。
+ */
 export const DualLayerKaraokeLine: React.FC<DualLayerKaraokeLineProps> = ({
   text,
   fontSize,
@@ -110,7 +117,7 @@ export const DualLayerKaraokeLine: React.FC<DualLayerKaraokeLineProps> = ({
       >
         <span
           lang={isJa ? "ja" : "zh-CN"}
-          className="block font-serif tracking-wide whitespace-nowrap leading-tight"
+          className="block font-serif tracking-wide whitespace-nowrap leading-tight text-left"
           style={{
             ...sharedFontStyle,
             color: baseColor,
@@ -122,17 +129,52 @@ export const DualLayerKaraokeLine: React.FC<DualLayerKaraokeLineProps> = ({
         <span
           ref={highlightRef}
           aria-hidden="true"
-          lang={isJa ? "ja" : "zh-CN"}
-          className={`absolute inset-0 block font-serif tracking-wide whitespace-nowrap leading-tight pointer-events-none select-none ${
+          className={`absolute block overflow-hidden pointer-events-none select-none ${
             isPrimary ? "" : "opacity-0"
           }`}
-          style={{
-            ...sharedFontStyle,
-            color: highlightColor,
-            textShadow: highlightShadow,
-          }}
+          style={
+            vertical
+              ? {
+                  left: "-8px",
+                  right: "-8px",
+                  top: 0,
+                  bottom: `-${DUAL_KARAOKE_FEATHER_PX}px`,
+                  paddingLeft: "8px",
+                  paddingRight: "8px",
+                  maskImage: VERTICAL_CLIP_MASK,
+                  WebkitMaskImage: VERTICAL_CLIP_MASK,
+                  willChange: "transform, opacity",
+                  opacity: 0,
+                  transform: "translate3d(0, -100%, 0)",
+                }
+              : {
+                  top: "-8px",
+                  bottom: "-8px",
+                  left: 0,
+                  right: `-${DUAL_KARAOKE_FEATHER_PX}px`,
+                  paddingTop: "8px",
+                  paddingBottom: "8px",
+                  maskImage: HORIZONTAL_CLIP_MASK,
+                  WebkitMaskImage: HORIZONTAL_CLIP_MASK,
+                  willChange: "transform, opacity",
+                  opacity: 0,
+                  transform: "translate3d(-100%, 0, 0)",
+                }
+          }
         >
-          {text}
+          <span
+            lang={isJa ? "ja" : "zh-CN"}
+            className="block font-serif tracking-wide whitespace-nowrap leading-tight text-left"
+            style={{
+              ...sharedFontStyle,
+              color: highlightColor,
+              textShadow: highlightShadow,
+              willChange: "transform",
+              transform: "translate3d(0px, 0px, 0px)",
+            }}
+          >
+            {text}
+          </span>
         </span>
       </span>
     </div>

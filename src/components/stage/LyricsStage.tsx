@@ -434,8 +434,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                         ? targetY + Math.sign(entryDelta) * 44
                         : targetY;
 
-                    const initialFilter = isScrubbing ? "none" : "blur(2px)";
-                    const animateFilter = targetBlur > 0 ? `blur(${targetBlur}px)` : "none";
+                    const staticBlurFilter = targetBlur > 0 ? `blur(${targetBlur}px)` : undefined;
                     const lineTransition = isScrubbing
                       ? {
                           type: "spring" as const,
@@ -469,7 +468,6 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                                   scale: targetScale,
                                   rotateX: targetRotateX,
                                   opacity: 0,
-                                  filter: initialFilter,
                                 }
                           }
                           animate={{
@@ -477,12 +475,13 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                             scale: targetScale,
                             rotateX: targetRotateX,
                             opacity: targetOpacity,
-                            filter: animateFilter,
-                            // 终态无模糊时强制剥离 Framer Motion 残留的 filter: blur(0px)，消除中心 3 行多余离屏 RenderSurface
-                            transitionEnd: targetBlur === 0 ? { filter: "none" } : undefined,
                           }}
                           transition={lineTransition}
-                          style={{ transformOrigin: "center center" }}
+                          // 远端行保持静态景深模糊而不参与逐帧 filter 插值，避免切行期离屏高斯模糊每帧重光栅化
+                          style={{
+                            transformOrigin: "center center",
+                            filter: staticBlurFilter,
+                          }}
                           onClick={() => handleFocusLineSeek(line.time_ms, targetIdx, isFocus)}
                           className={`pointer-events-auto group flex flex-col items-center justify-center text-center py-1 px-6 w-full cursor-default ${
                             isFocus ? "z-10" : "z-0"
@@ -528,7 +527,7 @@ export const LyricsStage: React.FC<LyricsStageProps> = ({
                                         overflowWrap: "break-word",
                                         ...(isJa ? { lineBreak: "strict" as const } : {}),
                                       }}
-                                      className={`relative z-10 inline-block text-center transition-colors duration-150 leading-snug tracking-wide text-xl md:text-[22px] ${
+                                      className={`relative z-10 inline-block text-center leading-snug tracking-wide text-xl md:text-[22px] ${
                                         isFocus
                                           ? "font-bold text-[#0F172A] dark:text-slate-100"
                                           : Math.abs(offset) === 1

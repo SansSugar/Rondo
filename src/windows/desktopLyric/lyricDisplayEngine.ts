@@ -1,6 +1,5 @@
 import {
   ActiveLyricDisplay,
-  applyFeatheredMaskProgress,
   buildLineSweepMap,
   evaluateLineSweep,
   findLyricIndexAt,
@@ -10,6 +9,7 @@ import {
 } from "../../utils/lyricUtils";
 import { LyricMeasureOptions } from "../../utils/lyricWrap";
 import { LyricLine, Track } from "../../types/library";
+import { DUAL_KARAOKE_FEATHER_PX } from "./DualLayerKaraokeLine";
 
 export interface ResolvedRenderDisplay {
   base: ActiveLyricDisplay;
@@ -39,15 +39,54 @@ export function computeLineSweepProgress(d: ResolvedRenderDisplay, posMs: number
   );
 }
 
+export function applyGpuDualLayerSweep(
+  clipEl: HTMLSpanElement | null,
+  prog: number,
+  spanPx: number,
+  vertical: boolean
+): void {
+  if (!clipEl) return;
+  const innerEl = clipEl.firstElementChild as HTMLElement | null;
+  if (!innerEl) return;
+
+  if (prog <= 0 || spanPx <= 0) {
+    clipEl.style.opacity = "0";
+    clipEl.style.transform = vertical ? "translate3d(0, -100%, 0)" : "translate3d(-100%, 0, 0)";
+    innerEl.style.transform = vertical ? "translate3d(0, 100%, 0)" : "translate3d(100%, 0, 0)";
+    return;
+  }
+
+  clipEl.style.opacity = "1";
+  if (prog >= 100) {
+    clipEl.style.transform = "translate3d(0px, 0px, 0px)";
+    innerEl.style.transform = "translate3d(0px, 0px, 0px)";
+    return;
+  }
+
+  const ratio = prog / 100;
+  const totalSpan = spanPx + DUAL_KARAOKE_FEATHER_PX;
+  const shift = -(1 - ratio) * totalSpan;
+  const sStr = shift.toFixed(2);
+  const invStr = (-shift).toFixed(2);
+  if (vertical) {
+    clipEl.style.transform = `translate3d(0px, ${sStr}px, 0px)`;
+    innerEl.style.transform = `translate3d(0px, ${invStr}px, 0px)`;
+  } else {
+    clipEl.style.transform = `translate3d(${sStr}px, 0px, 0px)`;
+    innerEl.style.transform = `translate3d(${invStr}px, 0px, 0px)`;
+  }
+}
+
 export function applySweepDom(
   highlightEl: HTMLSpanElement | null,
   trackEl: HTMLSpanElement | null,
   prog: number,
   overflowPx: number,
   inTaskbar: boolean,
-  inVertical: boolean
+  inVertical: boolean,
+  spanPx: number = 0
 ) {
-  applyFeatheredMaskProgress(highlightEl, prog, inVertical);
+  applyGpuDualLayerSweep(highlightEl, prog, spanPx, inVertical);
   if (!trackEl) return;
 
   if (overflowPx > 2) {

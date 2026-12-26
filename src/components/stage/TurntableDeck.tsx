@@ -305,6 +305,8 @@ const TurntableDeckInner: React.FC<TurntableDeckProps> = ({
             style={{
               boxShadow: pulseGlow,
               opacity: explicitGlowOpacity,
+              willChange: "opacity",
+              transform: "translateZ(0)",
             }}
           />
         </motion.div>

@@ -409,6 +409,8 @@ export const ControlIsland: React.FC<ControlIslandProps> = ({
           className="pointer-events-none absolute inset-0 rounded-[26px]"
           style={{
             opacity: 0,
+            willChange: "opacity",
+            transform: "translateZ(0)",
             boxShadow: isDark
               ? "0 24px 52px -10px rgba(0, 0, 0, 0.32), 0 0 32px var(--ambient-glow, rgba(217, 119, 6, 0.22))"
               : "0 22px 48px -10px rgba(15, 23, 42, 0.08), 0 0 28px var(--ambient-glow, rgba(217, 119, 6, 0.18))",

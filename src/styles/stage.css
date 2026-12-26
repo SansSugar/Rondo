@@ -24,7 +24,7 @@
     color-mix(in srgb, var(--ambient-blob1, hsla(38, 52%, 88%, 0.92)) 18%, transparent) 84%,
     transparent 100%
   );
-  transform: scale(calc(1 + var(--bass-energy, 0) * 0.16)) translateZ(0);
+  transform: scale3d(1, 1, 1);
   will-change: transform;
 }
 
@@ -43,7 +43,7 @@
     color-mix(in srgb, var(--ambient-blob2, hsla(215, 46%, 90%, 0.88)) 18%, transparent) 84%,
     transparent 100%
   );
-  transform: scale(calc(1 + var(--bass-energy, 0) * 0.14)) translateZ(0);
+  transform: scale3d(1, 1, 1);
   will-change: transform;
 }
 
@@ -62,7 +62,7 @@
     color-mix(in srgb, var(--ambient-blob3, hsla(218, 35%, 92%, 0.78)) 16%, transparent) 84%,
     transparent 100%
   );
-  transform: scale(calc(1 + var(--bass-energy, 0) * 0.12)) translateZ(0);
+  transform: scale3d(1, 1, 1);
   will-change: transform;
 }
 
@@ -125,8 +125,6 @@
   font-family: inherit;
   color: var(--ambient-accent, #B45309);
   background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.95);
   padding: 1.5px 8px;
   border-radius: 999px;

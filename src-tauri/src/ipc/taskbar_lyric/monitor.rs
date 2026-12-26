@@ -38,8 +38,10 @@ impl LyricWindowManager {
                 let mut slow_tick_counter: u32 = 0;
                 while !mgr.monitor_stop.load(Ordering::Acquire) {
                     let env_triggered = mgr.env_dirty.swap(false, Ordering::AcqRel);
-                    let sleep_opt =
-                        mgr.tick_monitor(&app, env_triggered || slow_tick_counter % 8 == 0);
+                    // WinEvent/WM_SETTINGCHANGE 立即触发零延迟检查；无事件稳态期将兜底注册表/RPC 与跨进程 UIA 探测拉长至 ~275ms / ~1.8s
+                    let run_fast_env = env_triggered || slow_tick_counter % 5 == 0;
+                    let run_slow_env = env_triggered || slow_tick_counter % 32 == 0;
+                    let sleep_opt = mgr.tick_monitor(&app, run_fast_env, run_slow_env);
                     slow_tick_counter = slow_tick_counter.wrapping_add(1);
 
                     if mgr.monitor_stop.load(Ordering::Acquire) {
@@ -134,7 +136,12 @@ impl LyricWindowManager {
     }
 
     // 后台监护单步执行（不阻塞 UI 线程），返回下一周期建议休眠毫秒数；None 表示进入无超时深度休眠
-    fn tick_monitor(&self, app: &AppHandle, run_slow_checks: bool) -> Option<u64> {
+    fn tick_monitor(
+        &self,
+        app: &AppHandle,
+        run_fast_env_checks: bool,
+        run_slow_checks: bool,
+    ) -> Option<u64> {
         let (visible_flag, is_exiting_visibility) = {
             let rt = self.inner.lock();
             (rt.state.visible, rt.visibility_exit_deadline.is_some())
@@ -249,8 +256,15 @@ impl LyricWindowManager {
             return Some(16);
         }
 
-        self.check_fullscreen_fast(app);
-        let in_transition = self.check_taskbar_transition_fast(app);
+        let already_in_transition = self.inner.lock().transition_started_at.is_some();
+        if run_fast_env_checks || already_in_transition {
+            self.check_fullscreen_fast(app);
+        }
+        let in_transition = if run_fast_env_checks || already_in_transition {
+            self.check_taskbar_transition_fast(app)
+        } else {
+            false
+        };
         let animating_slide = self.step_slide_animation(app);
 
         let (deadline_expired, has_pending_timers) = {

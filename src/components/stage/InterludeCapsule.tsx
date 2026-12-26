@@ -1,6 +1,6 @@
-import React from "react";
-import { motion } from "framer-motion";
+import React, { useEffect, useRef } from "react";
 import type { BackdropTone } from "../../utils/lyricUtils";
+import { subscribeStageFrame } from "../../utils/framePacer";
 import { useTranslation } from "../../i18n";
 
 export interface InterludeCapsuleProps {
@@ -16,34 +16,13 @@ export interface InterludeCapsuleProps {
 }
 
 const DOT_THRESHOLDS = [0.25, 0.55, 0.85] as const;
-const HORIZONTAL_DOT_WAVE = { x: 0, y: [0, -3.2, 0], scale: [0.95, 1.18, 0.95] };
-const VERTICAL_DOT_WAVE = { x: [0, 2.2, 0], y: 0, scale: [0.95, 1.18, 0.95] };
-const IDLE_DOT_POSE = { x: 0, y: 0, scale: 1 };
-const DOT_WAVE_TRANSITIONS = DOT_THRESHOLDS.map((_, dotIdx) => ({
-  x: {
-    duration: 0.68,
-    repeat: Infinity,
-    ease: "easeInOut" as const,
-    delay: dotIdx * 0.16,
-  },
-  y: {
-    duration: 0.68,
-    repeat: Infinity,
-    ease: "easeInOut" as const,
-    delay: dotIdx * 0.16,
-  },
-  scale: {
-    duration: 0.68,
-    repeat: Infinity,
-    ease: "easeInOut" as const,
-    delay: dotIdx * 0.16,
-  },
-}));
-const DOT_IDLE_TRANSITION = { duration: 0.2, ease: "easeOut" as const };
+const DOT_CYCLE_MS = 680;
+const DOT_PHASE_DELAY_MS = 160;
 
 /**
  * 歌词舞台间奏进度胶囊组件。
- * 将 backdrop-filter 背景层与前景动画分层隔离，避免子元素动画触发背景模糊重采样。
+ * 将 backdrop-filter 背景层与前景动画分层隔离，且 3 枚呼吸圆点由 60Hz 同相位节拍器驱动纯 GPU transform，
+ * 避免常驻 WAAPI 动画在高刷屏上以 160Hz 拖累全窗 Commit/DrawFrame。
  */
 export const InterludeCapsule: React.FC<InterludeCapsuleProps> = ({
   label,
@@ -60,6 +39,44 @@ export const InterludeCapsule: React.FC<InterludeCapsuleProps> = ({
   const displayRemainSec = Math.max(1, remainSec).toString().padStart(2, "0");
   const isDark = tone === "dark";
   const hasCjkLabel = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(label);
+
+  const dotRefs = useRef<Array<HTMLSpanElement | null>>([null, null, null]);
+  const startTimeRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!isPlaying) {
+      for (let i = 0; i < DOT_THRESHOLDS.length; i++) {
+        const el = dotRefs.current[i];
+        if (el) {
+          el.style.transform = "translate3d(0px, 0px, 0px) scale(1)";
+        }
+      }
+      return;
+    }
+
+    startTimeRef.current = performance.now();
+    const unsub = subscribeStageFrame((now) => {
+      const elapsed = now - startTimeRef.current;
+      for (let i = 0; i < DOT_THRESHOLDS.length; i++) {
+        const el = dotRefs.current[i];
+        if (!el) continue;
+        const shifted = elapsed - i * DOT_PHASE_DELAY_MS;
+        // 0 -> 1 -> 0 平滑余弦波，与原 easeInOut 关键帧 [0, peak, 0] 等效
+        const phase = shifted <= 0 ? 0 : ((shifted % DOT_CYCLE_MS) / DOT_CYCLE_MS) * Math.PI * 2;
+        const wave = 0.5 - 0.5 * Math.cos(phase);
+        const scale = 0.95 + 0.23 * wave;
+        if (vertical) {
+          const tx = (2.2 * wave).toFixed(2);
+          el.style.transform = `translate3d(${tx}px, 0px, 0px) scale(${scale.toFixed(3)})`;
+        } else {
+          const ty = (-3.2 * wave).toFixed(2);
+          el.style.transform = `translate3d(0px, ${ty}px, 0px) scale(${scale.toFixed(3)})`;
+        }
+      }
+    });
+
+    return unsub;
+  }, [isPlaying, vertical]);
 
   const glassStyle: React.CSSProperties = isDark
     ? {
@@ -123,19 +140,16 @@ export const InterludeCapsule: React.FC<InterludeCapsuleProps> = ({
           const targetColor = isLit ? accentColor : unlitColor;
 
           return (
-            <motion.span
+            <span
               key={dotIdx}
-              animate={
-                isPlaying
-                  ? vertical
-                    ? VERTICAL_DOT_WAVE
-                    : HORIZONTAL_DOT_WAVE
-                  : IDLE_DOT_POSE
-              }
-              transition={isPlaying ? DOT_WAVE_TRANSITIONS[dotIdx] : DOT_IDLE_TRANSITION}
+              ref={(el) => {
+                dotRefs.current[dotIdx] = el;
+              }}
               style={{
                 backgroundColor: targetColor,
                 transition: "background-color 250ms ease-out",
+                willChange: "transform",
+                transform: "translate3d(0px, 0px, 0px) scale(1)",
               }}
               className="w-1.5 h-1.5 rounded-full block transform-gpu"
             />

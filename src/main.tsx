@@ -1,7 +1,7 @@
+// 必须作为首个 import：利用 ESM 静态求值顺序抢在 Framer Motion 捕获 requestAnimationFrame 之前安装全局节拍器
+import "./utils/framePacer";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "@fontsource-variable/inter";
-import "@fontsource-variable/noto-serif-sc";
 import App from "./App";
 import "./index.css";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";

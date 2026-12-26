@@ -16,14 +16,13 @@
   min-height: 88px;
   max-height: 88px;
   border-radius: 26px;
+  /* 底部控制岛正下方仅为 700px 级预羽化径向散景柔光（无锐利几何体），省略冗余 backdrop-filter: blur(36px) 并以微提饱和度补偿 saturate(210%)，光学等价且消除 60fps 大面积 GPU 高斯卷积 */
   background: linear-gradient(
     155deg,
     rgba(255, 255, 255, 0.72) 0%,
-    hsla(var(--ambient-hue, 38), calc(38% * var(--ambient-sat, 1)), 96%, 0.56) 52%,
+    hsla(var(--ambient-hue, 38), calc(46% * var(--ambient-sat, 1)), 96%, 0.56) 52%,
     rgba(255, 255, 255, 0.64) 100%
   );
-  backdrop-filter: blur(36px) saturate(210%);
-  -webkit-backdrop-filter: blur(36px) saturate(210%);
   border: 1px solid rgba(255, 255, 255, 0.86);
   box-shadow:
     0 22px 46px -12px rgba(15, 23, 42, 0.095),
@@ -68,7 +67,7 @@
   background: linear-gradient(
     155deg,
     rgba(24, 31, 48, 0.72) 0%,
-    hsla(var(--ambient-hue, 38), calc(28% * var(--ambient-sat, 1)), 14%, 0.66) 55%,
+    hsla(var(--ambient-hue, 38), calc(36% * var(--ambient-sat, 1)), 15%, 0.64) 55%,
     rgba(16, 22, 36, 0.76) 100%
   );
   border: 1px solid rgba(255, 255, 255, 0.14);

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { LyricLine } from "../../../types/library";
+import { boostLyricScrollFrameRate } from "../../../utils/framePacer";
 
 export interface UseLyricWheelScrubOptions {
   trackId: number | undefined;
@@ -95,6 +96,8 @@ export function useLyricWheelScrub({
       epochRef.current += 1;
     }
     prevCenterIndexRef.current = viewCenterIndex;
+    // 主界面歌词自动滚动或手动滚轮滚动期间，在 >=120Hz 屏上临时提频至最高 120Hz（低刷屏自动保持 60Hz）
+    boostLyricScrollFrameRate(800);
   }
 
   const prevTrackIdForResetRef = useRef<number | undefined>(trackId);
@@ -137,6 +140,7 @@ export function useLyricWheelScrub({
   }, [clearLeaveTimer, clearSeekLock]);
 
   const triggerSnapBack = useCallback(() => {
+    boostLyricScrollFrameRate(800);
     setIsScrubbing(false);
     setScrubIndex(activeLyricIndexRef.current);
     stepDeltaRef.current = 0;
@@ -215,6 +219,7 @@ export function useLyricWheelScrub({
 
       if (clampedSteps === 0) return;
 
+      boostLyricScrollFrameRate(800);
       pendingWheelStepsRef.current += clampedSteps;
 
       if (wheelRafRef.current === null) {

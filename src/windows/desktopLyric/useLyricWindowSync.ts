@@ -12,8 +12,8 @@ import {
   LyricWindowState,
 } from "../../types/lyric";
 import { DEFAULT_AMBIENT_PALETTE } from "../../utils/colorPaletteCore";
+import { boostNativeFrameRate } from "../../utils/framePacer";
 import {
-  applyFeatheredMaskProgress,
   subscribeLyricModelRoles,
   subscribeVocalCurve,
 } from "../../utils/lyricUtils";
@@ -24,6 +24,7 @@ import {
 } from "../../utils/lyricWrap";
 import { getStoredIdlePoeticTheme, IdlePoeticTheme } from "../../utils/poetryQuotes";
 import {
+  applyGpuDualLayerSweep,
   applySweepDom,
   buildDisplayKey,
   computeLineSweepProgress,
@@ -220,6 +221,7 @@ export function useLyricWindowSync(
   const highlightRefCallbacks = useRef<Map<string, (el: HTMLSpanElement | null) => void>>(new Map());
   const trackRefCallbacks = useRef<Map<string, (el: HTMLSpanElement | null) => void>>(new Map());
   const overflowPxRef = useRef<number>(0);
+  const primarySpanPxRef = useRef<number>(0);
   const syncDomAtCurrentStateRef = useRef<() => void>(() => {});
   // 同句内记录已渲染进度，避免后台人声曲线中途到达时桌面/任务栏歌词一帧瞬移
   const sweepSmoothRef = useRef<{
@@ -540,7 +542,7 @@ export function useLyricWindowSync(
     const prog = resolveSmoothedSweepProg(d, posMs, performance.now());
 
     if (!trackEl) {
-      applyFeatheredMaskProgress(highlightEl, prog, inVertical);
+      applyGpuDualLayerSweep(highlightEl, prog, primarySpanPxRef.current, inVertical);
       if (overflowPxRef.current !== 0) {
         overflowPxRef.current = 0;
         setOverflowPx(0);
@@ -548,25 +550,22 @@ export function useLyricWindowSync(
       return;
     }
 
+    const measuredSpan = inVertical ? trackEl.scrollHeight : trackEl.scrollWidth;
+    primarySpanPxRef.current = measuredSpan;
+
     const over = inTaskbar
-      ? Math.max(
-          0,
-          Math.ceil(
-            (inVertical ? trackEl.scrollHeight : trackEl.scrollWidth) -
-              taskbarTextBoxLengthRef.current
-          )
-        )
-      : Math.max(0, Math.ceil(trackEl.scrollWidth - desktopBoxWidthRef.current));
+      ? Math.max(0, Math.ceil(measuredSpan - taskbarTextBoxLengthRef.current))
+      : Math.max(0, Math.ceil(measuredSpan - desktopBoxWidthRef.current));
 
     if (over !== overflowPxRef.current) {
       overflowPxRef.current = over;
       setOverflowPx(over);
     }
 
-    applySweepDom(highlightEl, trackEl, prog, over, inTaskbar, inVertical);
+    applySweepDom(highlightEl, trackEl, prog, over, inTaskbar, inVertical, measuredSpan);
   };
 
-  // 60fps 进度订阅：隐藏保活期直接跳过；落在当前行/分段有效区间内时仅执行遮罩进度直写
+  // 60fps 进度订阅：隐藏保活期直接跳过；落在当前行/分段有效区间内时仅执行纯 GPU 滑窗位移
   useEffect(() => {
     const applySweepAt = (posMs: number, now: number) => {
       const {
@@ -584,7 +583,8 @@ export function useLyricWindowSync(
         prog,
         overflowPxRef.current,
         inTaskbar,
-        inVertical
+        inVertical,
+        primarySpanPxRef.current
       );
     };
 
@@ -654,6 +654,9 @@ export function useLyricWindowSync(
   }, [currentLyrics, currentTrack, isTaskbar, taskbarMeasureFont]);
 
   useLayoutEffect(() => {
+    if (winState.effectiveVisible) {
+      boostNativeFrameRate(650);
+    }
     syncDomAtCurrentStateRef.current();
   }, [
     display,

@@ -15,6 +15,7 @@ use crate::windows_integration::WindowsIntegrationManager;
 
 const RECENT_PLAY_THRESHOLD_MS: u64 = 30_000;
 const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const AUX_FRAME_INTERVAL: Duration = Duration::from_millis(40);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const ENDED_NOTIFY_THROTTLE: Duration = Duration::from_millis(1500);
 const DEVICE_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -207,6 +208,9 @@ impl StreamManager {
                     let mut prev_active_channels: Vec<(u64, bool)> = Vec::with_capacity(4);
                     let mut curr_active_channels: Vec<(u64, bool)> = Vec::with_capacity(4);
                     let mut last_sent_meta: Option<FrameMetaKey> = None;
+                    let mut last_aux_sent_at = Instant::now() - AUX_FRAME_INTERVAL;
+                    let mut last_aux_meta: Option<(Option<i64>, bool, bool, u32)> = None;
+                    let mut last_aux_pos_ms: u32 = 0;
                     let mut last_health_poll = Instant::now() - DEVICE_HEALTH_POLL_INTERVAL;
                     let mut last_win_tick_at = Instant::now() - WIN_INTEGRATION_TICK_INTERVAL;
                     let mut last_win_tick_state: Option<(bool, bool)> = None;
@@ -484,6 +488,16 @@ impl StreamManager {
                                     None
                                 };
 
+                                let aux_meta_now = (track_id, is_playing, is_ended, duration_ms);
+                                let aux_seek_jump =
+                                    position_ms.abs_diff(last_aux_pos_ms) > 120;
+                                let should_send_aux = active_set_changed
+                                    || last_aux_meta != Some(aux_meta_now)
+                                    || aux_seek_jump
+                                    || start_time.duration_since(last_aux_sent_at)
+                                        >= AUX_FRAME_INTERVAL;
+                                let mut sent_any_aux = false;
+
                                 dead_channels.clear();
                                 for (label, cid, active, ch) in &channel_snapshot {
                                     let send_res = if label.as_ref() == "main" {
@@ -494,7 +508,8 @@ impl StreamManager {
                                         } else {
                                             None
                                         }
-                                    } else if *active {
+                                    } else if *active && should_send_aux {
+                                        sent_any_aux = true;
                                         Some(ch.send(lite_frame.clone()))
                                     } else {
                                         None
@@ -502,6 +517,11 @@ impl StreamManager {
                                     if matches!(send_res, Some(Err(_))) {
                                         dead_channels.push((Arc::clone(label), *cid));
                                     }
+                                }
+                                if sent_any_aux {
+                                    last_aux_sent_at = start_time;
+                                    last_aux_meta = Some(aux_meta_now);
+                                    last_aux_pos_ms = position_ms;
                                 }
                                 if !dead_channels.is_empty() {
                                     let mut chans = channels.lock();

@@ -14,6 +14,14 @@ function resolveCurrentWindowLabel(): string {
 
 const initialWindowLabel = resolveCurrentWindowLabel();
 
+// 按窗口职责按需加载可变字体，避免纯图标工具栏 (`lyric-toolbar`) 与双栖歌词窗加载冗余字体包
+if (initialWindowLabel === "main") {
+  void import("@fontsource-variable/inter");
+  void import("@fontsource-variable/noto-serif-sc");
+} else if (initialWindowLabel === "desktop-lyric") {
+  void import("@fontsource-variable/noto-serif-sc");
+}
+
 // 主窗口在模块顶层第 0ms 即并发抢跑：唱机贴图预解码 + 原子冷启动快照 IPC + 首屏 Store 水合，不阻塞副窗口轻量化加载
 let mainWindowReadyPromise: Promise<void> | null = null;
 if (initialWindowLabel === "main") {
