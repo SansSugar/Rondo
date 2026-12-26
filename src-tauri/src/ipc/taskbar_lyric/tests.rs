@@ -501,3 +501,15 @@ fn inactive_xaml_host_is_not_treated_as_taskbar_popup() {
     assert!(is_active_xaml_taskbar_popup(false, true, false, 320, 400, 32, 24));
     assert!(is_active_xaml_taskbar_popup(false, false, true, 320, 400, 32, 24));
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn lyric_tool_exstyle_strips_appwindow_and_keeps_tool_noactivate() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    assert_ne!(win32_impl::STRIP_NONCLIENT_EXSTYLE & WS_EX_APPWINDOW.0, 0);
+    assert_ne!(win32_impl::ADD_TOOL_EXSTYLE & WS_EX_TOOLWINDOW.0, 0);
+    assert_ne!(win32_impl::ADD_TOOL_EXSTYLE & WS_EX_NOACTIVATE.0, 0);
+}

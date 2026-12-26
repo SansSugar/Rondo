@@ -2,7 +2,6 @@ use std::ffi::c_void;
 use std::mem::size_of;
 
 use tauri::WebviewWindow;
-use windows::core::w;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO,
@@ -11,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowRect, IsWindow, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
@@ -107,15 +106,6 @@ pub fn clear_window_owner_by_raw_hwnd(raw_hwnd: isize) {
         let hwnd = HWND(raw_hwnd as *mut c_void);
         if IsWindow(hwnd).as_bool() {
             SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
-        }
-    }
-}
-
-pub fn find_taskbar_hwnd_raw() -> isize {
-    unsafe {
-        match FindWindowW(w!("Shell_TrayWnd"), None) {
-            Ok(hwnd) if !hwnd.0.is_null() && IsWindowVisible(hwnd).as_bool() => hwnd.0 as isize,
-            _ => 0,
         }
     }
 }

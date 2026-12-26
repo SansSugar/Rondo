@@ -372,9 +372,11 @@ impl LyricWindowManager {
                 }
                 next_toolbar_ignore_cursor = Some(want_tb_ignore);
             }
+            // 拖拽吸附预览期间不绑定跨进程 Shell_TrayWnd（防止隐式 AttachThreadInput 干扰主窗任务栏最小化），
+            // 仅在常规悬停控制栏模式下绑定同线程的歌词窗口作为 Owner 以维持叠放顺序
             #[cfg(target_os = "windows")]
             let desired_tb_owner = if is_snap_preview {
-                win32_impl::find_taskbar_hwnd_raw()
+                0
             } else if lyric_hwnd_cached != 0 {
                 lyric_hwnd_cached
             } else {

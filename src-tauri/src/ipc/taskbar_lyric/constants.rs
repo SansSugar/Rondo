@@ -35,6 +35,7 @@ pub(super) const HOVER_REVEAL_LOCKED_MS: u64 = 900;
 pub(super) const HOVER_LEAVE_GRACE_MS: u64 = 50;
 pub(super) const SLOT_HYSTERESIS_PHYS: i32 = 8;
 pub(super) const TOPMOST_REASSERT_THROTTLE_MS: u64 = 180;
+pub(super) const TASKBAR_REASSERT_EVENT_THROTTLE_MS: u64 = 32;
 pub(super) const SLOT_TRANSITION_MIN_SETTLE_MS: u64 = 260;
 pub(super) const SLOT_TRANSITION_MAX_SETTLE_MS: u64 = 640;
 pub(super) const SLOT_SLIDE_DURATION_MS: f64 = 160.0;

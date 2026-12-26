@@ -41,7 +41,8 @@ impl LyricWindowManager {
                     // WinEvent/WM_SETTINGCHANGE 立即触发零延迟检查；无事件稳态期将兜底注册表/RPC 与跨进程 UIA 探测拉长至 ~275ms / ~1.8s
                     let run_fast_env = env_triggered || slow_tick_counter % 5 == 0;
                     let run_slow_env = env_triggered || slow_tick_counter % 32 == 0;
-                    let sleep_opt = mgr.tick_monitor(&app, run_fast_env, run_slow_env);
+                    let sleep_opt =
+                        mgr.tick_monitor(&app, env_triggered, run_fast_env, run_slow_env);
                     slow_tick_counter = slow_tick_counter.wrapping_add(1);
 
                     if mgr.monitor_stop.load(Ordering::Acquire) {
@@ -80,7 +81,7 @@ impl LyricWindowManager {
         }
     }
 
-    /// 退出前优雅停止监控线程，并在主线程注销 WinEventHook 及解除歌词与工具栏双窗口的跨进程任务栏 owner 绑定。
+    /// 退出前优雅停止监控线程，并在主线程注销 WinEventHook 及清理工具栏窗口的同线程 owner 绑定。
     pub fn shutdown(&self, app: &AppHandle) {
         self.monitor_stop.store(true, Ordering::Release);
         self.wake_monitor();
@@ -91,31 +92,25 @@ impl LyricWindowManager {
 
         #[cfg(target_os = "windows")]
         {
-            let (hooks, lyric_hwnd, had_lyric_owner, toolbar_hwnd, had_toolbar_owner) = {
+            let (hooks, toolbar_hwnd, had_toolbar_owner) = {
                 let mut rt = self.inner.lock();
                 rt.win_hook_installed = false;
                 rt.hooked_explorer_pid = 0;
                 let hooks = std::mem::take(&mut rt.win_event_hooks);
-                let l_hwnd = rt.lyric_hwnd;
-                let had_l = rt.last_lyric_owner_hwnd != 0;
-                rt.last_lyric_owner_hwnd = 0;
                 let t_hwnd = rt.toolbar_hwnd;
                 let had_t = rt.last_toolbar_owner_hwnd != 0;
                 rt.last_toolbar_owner_hwnd = 0;
-                (hooks, l_hwnd, had_l, t_hwnd, had_t)
+                (hooks, t_hwnd, had_t)
             };
 
             let do_cleanup = move || {
                 win32_impl::unhook_zorder_event_hooks(&hooks);
-                if had_lyric_owner && lyric_hwnd != 0 {
-                    win32_impl::clear_window_owner_by_raw_hwnd(lyric_hwnd);
-                }
                 if had_toolbar_owner && toolbar_hwnd != 0 {
                     win32_impl::clear_window_owner_by_raw_hwnd(toolbar_hwnd);
                 }
             };
 
-            // UnhookWinEvent 与跨进程 owner 清理须在安装线程（Tauri 主线程）执行
+            // UnhookWinEvent 与窗口 owner 清理须在安装线程（Tauri 主线程）执行
             if std::thread::current().id() == self.main_thread_id {
                 do_cleanup();
             } else {
@@ -139,6 +134,7 @@ impl LyricWindowManager {
     fn tick_monitor(
         &self,
         app: &AppHandle,
+        env_triggered: bool,
         run_fast_env_checks: bool,
         run_slow_checks: bool,
     ) -> Option<u64> {
@@ -286,21 +282,7 @@ impl LyricWindowManager {
             self.request_ui_apply(app);
         }
 
-        let force_slow = {
-            let mut rt = self.inner.lock();
-            if rt.force_slow_check {
-                rt.force_slow_check = false;
-                true
-            } else {
-                false
-            }
-        };
-
-        if !in_transition && (run_slow_checks || force_slow) {
-            self.run_slow_environment_checks(app);
-        }
-
-        // 主动 Z-Order 监护：任务栏模式防任务栏压盖，桌面置顶模式防切窗/恢复窗口抢占置顶序
+        // 前置于跨进程 UIA 慢检：点击任务栏触发 WinEvent 时先以纯 Win32 轻量恢复任务栏歌词置顶序，避免等 UIA 阻塞造成压盖闪烁
         #[cfg(target_os = "windows")]
         {
             let fg = win32_impl::get_foreground_hwnd_raw();
@@ -326,8 +308,13 @@ impl LyricWindowManager {
                     && !rt.state.snap_docking
                     && !rt.state.slot_transitioning
                     && rt.lyric_hwnd != 0;
-                let throttled_ok = rt.last_topmost_reassert_at.elapsed()
-                    >= Duration::from_millis(TOPMOST_REASSERT_THROTTLE_MS);
+                let throttle_ms = if is_tb && env_triggered {
+                    TASKBAR_REASSERT_EVENT_THROTTLE_MS
+                } else {
+                    TOPMOST_REASSERT_THROTTLE_MS
+                };
+                let throttled_ok =
+                    rt.last_topmost_reassert_at.elapsed() >= Duration::from_millis(throttle_ms);
                 (
                     active_guard,
                     is_tb,
@@ -362,28 +349,45 @@ impl LyricWindowManager {
                     self.request_topmost_reassert(app);
                 }
             }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = env_triggered;
 
-            if run_slow_checks {
-                let (should_be_vis, l_hwnd) = {
-                    let rt = self.inner.lock();
-                    (
-                        rt.state.effective_visible
-                            && !rt.state.visibility_exiting
-                            && !rt.state.slot_transitioning
-                            && !rt.is_dragging
-                            && !rt.state.snap_docking,
-                        rt.lyric_hwnd,
-                    )
-                };
-                if should_be_vis
-                    && l_hwnd != 0
-                    && (!win32_impl::is_window_visible_by_raw_hwnd(l_hwnd)
-                        || win32_impl::is_window_cloaked_by_raw_hwnd(l_hwnd))
-                {
-                    tracing::debug!("检测到歌词窗口处于异常隐藏或 cloaked 状态，触发强制重同步");
-                    self.force_win32_resync.store(true, Ordering::Release);
-                    self.request_ui_apply(app);
-                }
+        let force_slow = {
+            let mut rt = self.inner.lock();
+            if rt.force_slow_check {
+                rt.force_slow_check = false;
+                true
+            } else {
+                false
+            }
+        };
+
+        if !in_transition && (run_slow_checks || force_slow) {
+            self.run_slow_environment_checks(app);
+        }
+
+        #[cfg(target_os = "windows")]
+        if run_slow_checks {
+            let (should_be_vis, l_hwnd) = {
+                let rt = self.inner.lock();
+                (
+                    rt.state.effective_visible
+                        && !rt.state.visibility_exiting
+                        && !rt.state.slot_transitioning
+                        && !rt.is_dragging
+                        && !rt.state.snap_docking,
+                    rt.lyric_hwnd,
+                )
+            };
+            if should_be_vis
+                && l_hwnd != 0
+                && (!win32_impl::is_window_visible_by_raw_hwnd(l_hwnd)
+                    || win32_impl::is_window_cloaked_by_raw_hwnd(l_hwnd))
+            {
+                tracing::debug!("检测到歌词窗口处于异常隐藏或 cloaked 状态，触发强制重同步");
+                self.force_win32_resync.store(true, Ordering::Release);
+                self.request_ui_apply(app);
             }
         }
 

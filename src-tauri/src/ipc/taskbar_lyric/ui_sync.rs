@@ -120,7 +120,6 @@ impl LyricWindowManager {
             keep_tb_for_exit,
             cursor_in_unlock_zone,
             lyric_hwnd_cached,
-            prev_lyric_owner,
             prev_toolbar_owner,
             target_lyric_rect,
             prev_lyric_rect,
@@ -218,7 +217,6 @@ impl LyricWindowManager {
                 keep_for_exit,
                 rt.cursor_in_toolbar_unlock_zone,
                 rt.lyric_hwnd,
-                rt.last_lyric_owner_hwnd,
                 rt.last_toolbar_owner_hwnd,
                 lyric_rect,
                 rt.last_lyric_rect,
@@ -285,17 +283,8 @@ impl LyricWindowManager {
         let mut next_lyric_vis = prev_lyric_vis;
         let mut next_ignore_cursor = prev_ignore_cursor;
         let mut next_lyric_topmost = prev_lyric_topmost;
-        let mut next_lyric_owner = prev_lyric_owner;
 
         if !state_snapshot.effective_visible {
-            #[cfg(target_os = "windows")]
-            {
-                let actual_lyric_owner = win32_impl::get_window_owner_raw(&lyric_win);
-                if prev_lyric_owner != 0 || actual_lyric_owner != 0 {
-                    win32_impl::set_window_owner_raw(&lyric_win, 0);
-                }
-                next_lyric_owner = 0;
-            }
             #[cfg(target_os = "windows")]
             let is_vis = win32_impl::is_window_visible_raw(&lyric_win);
             #[cfg(not(target_os = "windows"))]
@@ -308,35 +297,9 @@ impl LyricWindowManager {
             }
             next_lyric_vis = Some(false);
         } else {
-            #[cfg(target_os = "windows")]
-            let desired_lyric_owner = if state_snapshot.effective_mode == "taskbar"
-                && !is_dragging
-                && !state_snapshot.snap_docking
-            {
-                win32_impl::find_taskbar_hwnd_raw()
-            } else {
-                0
-            };
-            #[cfg(not(target_os = "windows"))]
-            let desired_lyric_owner = 0;
-
-            #[cfg(target_os = "windows")]
-            let actual_lyric_owner = win32_impl::get_window_owner_raw(&lyric_win);
-            #[cfg(target_os = "windows")]
-            let owner_changed = force_resync
-                || desired_lyric_owner != prev_lyric_owner
-                || desired_lyric_owner != actual_lyric_owner;
-            #[cfg(target_os = "windows")]
-            if owner_changed {
-                if actual_lyric_owner != desired_lyric_owner
-                    && win32_impl::is_window_visible_raw(&lyric_win)
-                {
-                    win32_impl::hide_window_raw(&lyric_win);
-                }
-                win32_impl::set_window_owner_raw(&lyric_win, desired_lyric_owner);
-                next_lyric_owner = desired_lyric_owner;
-            }
-
+            // 严禁跨进程将歌词副窗 GWLP_HWNDPARENT 设为 Shell_TrayWnd：
+            // 跨线程 Owner 会隐式触发 AttachThreadInput，使共享主 UI 线程的 main 主窗与任务栏共用输入队列，
+            // 导致点击任务栏图标时焦点先行切至任务栏、无法单次最小化主窗；任务栏叠放统一交由无激活 TOPMOST 与 WinEvent 护卫维护。
             let insert_lyric_topmost = !suppress_for_taskbar_popup
                 && (state_snapshot.effective_mode == "taskbar"
                     || is_dragging
@@ -415,7 +378,7 @@ impl LyricWindowManager {
                 }
             }
             #[cfg(target_os = "windows")]
-            if (owner_changed || force_resync || (preview_zorder_touched && !lyric_zorder_updated))
+            if (force_resync || (preview_zorder_touched && !lyric_zorder_updated))
                 && want_topmost
                 && !suppress_for_taskbar_popup
             {
@@ -467,7 +430,6 @@ impl LyricWindowManager {
             rt.last_lyric_visible = next_lyric_vis;
             rt.last_ignore_cursor = next_ignore_cursor;
             rt.last_lyric_topmost = next_lyric_topmost;
-            rt.last_lyric_owner_hwnd = next_lyric_owner;
             rt.last_toolbar_rect = next_toolbar_rect;
             rt.last_toolbar_visible = next_toolbar_vis;
             rt.last_toolbar_ignore_cursor = next_toolbar_ignore_cursor;

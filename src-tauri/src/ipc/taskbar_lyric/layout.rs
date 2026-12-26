@@ -119,7 +119,6 @@ impl LyricWindowManager {
         rt.last_toolbar_ignore_cursor = None;
         rt.last_lyric_topmost = None;
         rt.last_toolbar_topmost = None;
-        rt.last_lyric_owner_hwnd = 0;
         rt.last_toolbar_owner_hwnd = 0;
     }
 

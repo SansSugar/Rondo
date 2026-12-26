@@ -466,14 +466,6 @@ impl LyricWindowManager {
             }
 
             #[cfg(target_os = "windows")]
-            let owner_changed = rt.state.effective_visible
-                && rt.state.effective_mode == "taskbar"
-                && !rt.is_dragging
-                && win32_impl::find_taskbar_hwnd_raw() != rt.last_lyric_owner_hwnd;
-            #[cfg(not(target_os = "windows"))]
-            let owner_changed = false;
-
-            #[cfg(target_os = "windows")]
             let actual_lyric_rect_drifted = rt.state.effective_visible
                 && !rt.state.slot_transitioning
                 && !rt.is_dragging
@@ -491,8 +483,7 @@ impl LyricWindowManager {
             need_ui_sync = prev_state != next_state
                 || (rt.last_lyric_rect != expected_lyric_rect && rt.slide_anim.is_none())
                 || actual_lyric_rect_drifted
-                || self.force_win32_resync.load(Ordering::Acquire)
-                || owner_changed;
+                || self.force_win32_resync.load(Ordering::Acquire);
         }
 
         self.emit_state_if_needed(app);
